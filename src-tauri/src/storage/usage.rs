@@ -51,14 +51,18 @@ impl Db {
             r#"SELECT
                 COALESCE(SUM(COALESCE(total_tokens, 0)), 0) AS total_tokens,
                 COALESCE(SUM(
-                    ((CAST(input_tokens AS REAL) / 1000000.0) * input_price_per_million) +
-                    ((CAST(output_tokens AS REAL) / 1000000.0) * output_price_per_million)
+                    CASE
+                        WHEN input_tokens IS NOT NULL
+                         AND output_tokens IS NOT NULL
+                         AND input_price_per_million IS NOT NULL
+                         AND output_price_per_million IS NOT NULL
+                        THEN ((CAST(input_tokens AS REAL) / 1000000.0) * input_price_per_million) +
+                             ((CAST(output_tokens AS REAL) / 1000000.0) * output_price_per_million)
+                        ELSE 0.0
+                    END
                 ), 0.0) AS estimated_cost_usd
             FROM usage_records
-            WHERE input_tokens IS NOT NULL
-              AND output_tokens IS NOT NULL
-              AND input_price_per_million IS NOT NULL
-              AND output_price_per_million IS NOT NULL"#,
+            "#,
         )
         .fetch_one(self.pool())
         .await

@@ -1,10 +1,11 @@
 use serde::{Deserialize, Serialize};
+use std::fmt;
 
 use crate::error::{AppError, AppResult};
 
 use super::Db;
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Deserialize)]
 pub struct SettingsInput {
     pub github_token: Option<String>,
     pub chat_provider: Option<String>,
@@ -19,19 +20,58 @@ pub struct SettingsInput {
     pub output_price_per_million: Option<f64>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+impl fmt::Debug for SettingsInput {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SettingsInput")
+            .field("github_token", &"<redacted>")
+            .field("chat_provider", &self.chat_provider)
+            .field("chat_base_url", &self.chat_base_url)
+            .field("chat_api_key", &"<redacted>")
+            .field("chat_model", &self.chat_model)
+            .field("embedding_provider", &self.embedding_provider)
+            .field("embedding_base_url", &self.embedding_base_url)
+            .field("embedding_api_key", &"<redacted>")
+            .field("embedding_model", &self.embedding_model)
+            .field("input_price_per_million", &self.input_price_per_million)
+            .field("output_price_per_million", &self.output_price_per_million)
+            .finish()
+    }
+}
+
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 pub struct AppSettings {
+    #[serde(skip_serializing)]
     pub github_token: Option<String>,
     pub chat_provider: Option<String>,
     pub chat_base_url: Option<String>,
+    #[serde(skip_serializing)]
     pub chat_api_key: Option<String>,
     pub chat_model: Option<String>,
     pub embedding_provider: Option<String>,
     pub embedding_base_url: Option<String>,
+    #[serde(skip_serializing)]
     pub embedding_api_key: Option<String>,
     pub embedding_model: Option<String>,
     pub input_price_per_million: Option<f64>,
     pub output_price_per_million: Option<f64>,
+}
+
+impl fmt::Debug for AppSettings {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("AppSettings")
+            .field("github_token", &"<redacted>")
+            .field("chat_provider", &self.chat_provider)
+            .field("chat_base_url", &self.chat_base_url)
+            .field("chat_api_key", &"<redacted>")
+            .field("chat_model", &self.chat_model)
+            .field("embedding_provider", &self.embedding_provider)
+            .field("embedding_base_url", &self.embedding_base_url)
+            .field("embedding_api_key", &"<redacted>")
+            .field("embedding_model", &self.embedding_model)
+            .field("input_price_per_million", &self.input_price_per_million)
+            .field("output_price_per_million", &self.output_price_per_million)
+            .finish()
+    }
 }
 
 impl Db {

@@ -1,4 +1,4 @@
-use startools_lib::storage::{Db, RepositoryInput, SettingsInput, UsageInput};
+use startools_lib::storage::{AppSettings, Db, RepositoryInput, SettingsInput, UsageInput};
 
 #[tokio::test]
 async fn settings_round_trip_stores_local_plaintext_credentials() {
@@ -82,4 +82,68 @@ async fn usage_records_sum_cost() {
     let total = db.usage_totals().await.unwrap();
     assert_eq!(total.total_tokens, 1_500);
     assert_eq!(total.estimated_cost_usd, 0.006);
+}
+
+#[tokio::test]
+async fn usage_totals_keep_token_sum_when_pricing_or_breakdown_is_missing() {
+    let db = Db::in_memory().await.unwrap();
+    db.insert_usage(UsageInput {
+        task_id: None,
+        provider: "openai-compatible".to_string(),
+        model: "gpt-test".to_string(),
+        input_tokens: None,
+        output_tokens: None,
+        total_tokens: Some(250),
+        raw_usage_json: None,
+        input_price_per_million: None,
+        output_price_per_million: None,
+    })
+    .await
+    .unwrap();
+    db.insert_usage(UsageInput {
+        task_id: None,
+        provider: "openai-compatible".to_string(),
+        model: "gpt-test".to_string(),
+        input_tokens: Some(100),
+        output_tokens: Some(50),
+        total_tokens: Some(125),
+        raw_usage_json: None,
+        input_price_per_million: None,
+        output_price_per_million: None,
+    })
+    .await
+    .unwrap();
+
+    let total = db.usage_totals().await.unwrap();
+    assert_eq!(total.total_tokens, 375);
+    assert_eq!(total.estimated_cost_usd, 0.0);
+}
+
+#[test]
+fn app_settings_serialization_omits_secrets_and_debug_redacts_them() {
+    let settings = AppSettings {
+        github_token: Some("gho_local".to_string()),
+        chat_provider: Some("openai-compatible".to_string()),
+        chat_base_url: Some("https://api.example.test/v1".to_string()),
+        chat_api_key: Some("sk-local".to_string()),
+        chat_model: Some("gpt-test".to_string()),
+        embedding_provider: Some("openai-compatible".to_string()),
+        embedding_base_url: Some("https://api.example.test/v1".to_string()),
+        embedding_api_key: Some("emb-local".to_string()),
+        embedding_model: Some("text-embedding-test".to_string()),
+        input_price_per_million: Some(1.0),
+        output_price_per_million: Some(3.0),
+    };
+
+    let value = serde_json::to_value(&settings).unwrap();
+    assert_eq!(value["chat_model"], "gpt-test");
+    assert!(value.get("github_token").is_none());
+    assert!(value.get("chat_api_key").is_none());
+    assert!(value.get("embedding_api_key").is_none());
+
+    let debug = format!("{settings:?}");
+    assert!(debug.contains("<redacted>"));
+    assert!(!debug.contains("gho_local"));
+    assert!(!debug.contains("sk-local"));
+    assert!(!debug.contains("emb-local"));
 }
