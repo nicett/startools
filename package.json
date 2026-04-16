@@ -1,7 +1,7 @@
 {
   "scripts": {
-    "dev": "npm --prefix frontend run tauri dev",
-    "build": "npm --prefix frontend run tauri build",
+    "dev": "npm --prefix frontend exec tauri -- dev --config src-tauri/tauri.conf.json",
+    "build": "npm --prefix frontend exec tauri -- build --config src-tauri/tauri.conf.json",
     "frontend:dev": "npm --prefix frontend run dev",
     "frontend:build": "npm --prefix frontend run build",
     "frontend:test": "npm --prefix frontend run test -- --run",
