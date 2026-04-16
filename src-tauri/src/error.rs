@@ -17,14 +17,21 @@ pub enum AppError {
 
 #[derive(Debug, Serialize)]
 pub struct CommandError {
+    pub kind: String,
     pub message: String,
 }
 
 impl From<AppError> for CommandError {
     fn from(value: AppError) -> Self {
-        Self {
-            message: value.to_string(),
-        }
+        let kind = match &value {
+            AppError::Storage(_) => "storage",
+            AppError::GitHub(_) => "github",
+            AppError::Ai(_) => "ai",
+            AppError::Search(_) => "search",
+            AppError::Config(_) => "config",
+        };
+
+        Self { kind: kind.to_string(), message: value.to_string() }
     }
 }
 
