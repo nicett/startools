@@ -1,5 +1,6 @@
 .superpowers/
 .playwright-mcp/
+.worktrees/
 
 node_modules/
 dist/
