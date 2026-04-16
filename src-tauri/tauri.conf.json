@@ -2,7 +2,7 @@
   "$schema": "../frontend/node_modules/@tauri-apps/cli/config.schema.json",
   "productName": "StarTools",
   "version": "0.1.0",
-  "identifier": "com.startools.app",
+  "identifier": "com.startools.desktop",
   "build": {
     "beforeDevCommand": "npm --prefix frontend run dev",
     "beforeBuildCommand": "npm --prefix frontend run build",
