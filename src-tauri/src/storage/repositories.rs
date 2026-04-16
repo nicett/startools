@@ -1,0 +1,138 @@
+use crate::{
+    domain::Repository,
+    error::{AppError, AppResult},
+};
+
+use super::Db;
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct RepositoryInput {
+    pub account_id: i64,
+    pub github_id: i64,
+    pub owner: String,
+    pub name: String,
+    pub description: Option<String>,
+    pub primary_language: Option<String>,
+    pub stars: i64,
+    pub forks: i64,
+    pub html_url: String,
+}
+
+impl Db {
+    pub async fn upsert_account(&self, github_login: &str, github_token: &str) -> AppResult<i64> {
+        sqlx::query(
+            r#"INSERT INTO accounts (github_login, github_token)
+            VALUES (?1, ?2)
+            ON CONFLICT(github_login) DO UPDATE SET
+                github_token = excluded.github_token,
+                updated_at = CURRENT_TIMESTAMP"#,
+        )
+        .bind(github_login)
+        .bind(github_token)
+        .execute(self.pool())
+        .await
+        .map_err(|err| AppError::Storage(err.to_string()))?;
+
+        let (id,) = sqlx::query_as::<_, (i64,)>("SELECT id FROM accounts WHERE github_login = ?1")
+            .bind(github_login)
+            .fetch_one(self.pool())
+            .await
+            .map_err(|err| AppError::Storage(err.to_string()))?;
+
+        Ok(id)
+    }
+
+    pub async fn upsert_repository(&self, input: RepositoryInput) -> AppResult<i64> {
+        sqlx::query(
+            r#"INSERT INTO repositories (
+                account_id, github_id, owner, name, description, primary_language, stars, forks, html_url
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+            ON CONFLICT(account_id, github_id) DO UPDATE SET
+                owner = excluded.owner,
+                name = excluded.name,
+                description = excluded.description,
+                primary_language = excluded.primary_language,
+                stars = excluded.stars,
+                forks = excluded.forks,
+                html_url = excluded.html_url,
+                synced_at = CURRENT_TIMESTAMP"#,
+        )
+        .bind(input.account_id)
+        .bind(input.github_id)
+        .bind(input.owner)
+        .bind(input.name)
+        .bind(input.description)
+        .bind(input.primary_language)
+        .bind(input.stars)
+        .bind(input.forks)
+        .bind(input.html_url)
+        .execute(self.pool())
+        .await
+        .map_err(|err| AppError::Storage(err.to_string()))?;
+
+        let (id,) = sqlx::query_as::<_, (i64,)>("SELECT id FROM repositories WHERE account_id = ?1 AND github_id = ?2")
+            .bind(input.account_id)
+            .bind(input.github_id)
+            .fetch_one(self.pool())
+            .await
+            .map_err(|err| AppError::Storage(err.to_string()))?;
+
+        Ok(id)
+    }
+
+    pub async fn get_repository(&self, id: i64) -> AppResult<Option<Repository>> {
+        let row = sqlx::query_as::<
+            _,
+            (
+                i64,
+                i64,
+                i64,
+                String,
+                String,
+                Option<String>,
+                Option<String>,
+                i64,
+                i64,
+                String,
+            ),
+        >(
+            r#"SELECT id, account_id, github_id, owner, name, description, primary_language, stars, forks, html_url
+            FROM repositories
+            WHERE id = ?1"#,
+        )
+        .bind(id)
+        .fetch_optional(self.pool())
+        .await
+        .map_err(|err| AppError::Storage(err.to_string()))?;
+
+        let Some(
+            (
+                id,
+                account_id,
+                github_id,
+                owner,
+                name,
+                description,
+                primary_language,
+                stars,
+                forks,
+                html_url,
+            ),
+        ) = row else {
+            return Ok(None);
+        };
+
+        Ok(Some(Repository {
+            id,
+            account_id,
+            github_id,
+            owner,
+            name,
+            description,
+            primary_language,
+            stars,
+            forks,
+            html_url,
+        }))
+    }
+}

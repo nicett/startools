@@ -1,0 +1,46 @@
+pub mod migrations;
+pub mod repositories;
+pub mod settings;
+pub mod usage;
+
+use sqlx::{sqlite::SqlitePoolOptions, SqlitePool};
+
+use crate::error::{AppError, AppResult};
+
+pub use repositories::RepositoryInput;
+pub use settings::{AppSettings, SettingsInput};
+pub use usage::{UsageInput, UsageTotals};
+
+#[derive(Clone)]
+pub struct Db {
+    pool: SqlitePool,
+}
+
+impl Db {
+    pub async fn in_memory() -> AppResult<Self> {
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .map_err(|err| AppError::Storage(err.to_string()))?;
+        let db = Self { pool };
+        migrations::run(&db.pool).await?;
+        Ok(db)
+    }
+
+    pub async fn connect(path: &str) -> AppResult<Self> {
+        let url = format!("sqlite://{path}?mode=rwc");
+        let pool = SqlitePoolOptions::new()
+            .max_connections(5)
+            .connect(&url)
+            .await
+            .map_err(|err| AppError::Storage(err.to_string()))?;
+        let db = Self { pool };
+        migrations::run(&db.pool).await?;
+        Ok(db)
+    }
+
+    pub fn pool(&self) -> &SqlitePool {
+        &self.pool
+    }
+}
