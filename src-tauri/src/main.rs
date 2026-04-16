@@ -1,3 +1,3 @@
 fn main() {
-  startools::run();
+  startools_lib::run();
 }
