@@ -1,6 +1,10 @@
+pub mod collections;
+
 use crate::ai::{RepoAnalysisInput, RepoAnalyzer};
 use crate::error::{AppError, AppResult};
 use crate::storage::{Db, UsageInput};
+
+pub use collections::{upsert_collection_draft, CollectionDraft, CollectionItemDraft};
 
 pub async fn analyze_repository<A: RepoAnalyzer>(
     db: &Db,

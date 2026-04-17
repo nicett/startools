@@ -70,6 +70,21 @@ pub async fn run(pool: &SqlitePool) -> AppResult<()> {
             indexed_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
             UNIQUE(entity_type, entity_id, document_kind)
         )"#,
+        r#"CREATE TABLE IF NOT EXISTS collections (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            title TEXT NOT NULL UNIQUE,
+            description TEXT NOT NULL,
+            summary_json TEXT NOT NULL,
+            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+        )"#,
+        r#"CREATE TABLE IF NOT EXISTS collection_items (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            collection_id INTEGER NOT NULL,
+            repository_id INTEGER NOT NULL,
+            reason TEXT NOT NULL,
+            UNIQUE(collection_id, repository_id)
+        )"#,
         r#"CREATE TABLE IF NOT EXISTS usage_records (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             task_id INTEGER,
