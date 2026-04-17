@@ -39,8 +39,16 @@ pub struct DashboardPayload {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SettingsPayload {
     pub github_configured: bool,
+    pub chat_provider: Option<String>,
     pub chat_model: Option<String>,
+    pub chat_configured: bool,
+    pub chat_base_url: Option<String>,
+    pub embedding_provider: Option<String>,
     pub embedding_model: Option<String>,
+    pub embedding_configured: bool,
+    pub embedding_base_url: Option<String>,
+    pub input_price_per_million: Option<f64>,
+    pub output_price_per_million: Option<f64>,
     pub local_credentials_notice: String,
 }
 
@@ -73,8 +81,16 @@ impl SettingsPayload {
     pub fn empty() -> Self {
         Self {
             github_configured: false,
+            chat_provider: None,
             chat_model: None,
+            chat_configured: false,
+            chat_base_url: None,
+            embedding_provider: None,
             embedding_model: None,
+            embedding_configured: false,
+            embedding_base_url: None,
+            input_price_per_million: None,
+            output_price_per_million: None,
             local_credentials_notice: "Credentials are stored locally on this machine and are not uploaded to an application backend.".to_string(),
         }
     }
@@ -110,16 +126,57 @@ pub async fn load_settings_payload(db: &Db) -> AppResult<SettingsPayload> {
     let settings = db.get_settings().await?;
 
     Ok(match settings {
-        Some(settings) => SettingsPayload {
-            github_configured: settings
+        Some(settings) => {
+            let github_configured = settings
                 .github_token
                 .as_deref()
                 .map(str::trim)
-                .is_some_and(|token| !token.is_empty()),
-            chat_model: settings.chat_model,
-            embedding_model: settings.embedding_model,
-            local_credentials_notice: SettingsPayload::empty().local_credentials_notice,
-        },
+                .is_some_and(|token| !token.is_empty());
+            let chat_configured = settings
+                .chat_api_key
+                .as_deref()
+                .map(str::trim)
+                .is_some_and(|key| !key.is_empty())
+                && settings
+                    .chat_provider
+                    .as_deref()
+                    .map(str::trim)
+                    .is_some_and(|provider| !provider.is_empty())
+                && settings
+                    .chat_model
+                    .as_deref()
+                    .map(str::trim)
+                    .is_some_and(|model| !model.is_empty());
+            let embedding_configured = settings
+                .embedding_api_key
+                .as_deref()
+                .map(str::trim)
+                .is_some_and(|key| !key.is_empty())
+                && settings
+                    .embedding_provider
+                    .as_deref()
+                    .map(str::trim)
+                    .is_some_and(|provider| !provider.is_empty())
+                && settings
+                    .embedding_model
+                    .as_deref()
+                    .map(str::trim)
+                    .is_some_and(|model| !model.is_empty());
+            SettingsPayload {
+                github_configured,
+                chat_provider: settings.chat_provider,
+                chat_model: settings.chat_model,
+                chat_configured,
+                chat_base_url: settings.chat_base_url,
+                embedding_provider: settings.embedding_provider,
+                embedding_model: settings.embedding_model,
+                embedding_configured,
+                embedding_base_url: settings.embedding_base_url,
+                input_price_per_million: settings.input_price_per_million,
+                output_price_per_million: settings.output_price_per_million,
+                local_credentials_notice: SettingsPayload::empty().local_credentials_notice,
+            }
+        }
         None => SettingsPayload::empty(),
     })
 }

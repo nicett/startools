@@ -19,14 +19,33 @@ export interface DashboardPayload {
 
 export interface SettingsPayload {
   github_configured: boolean;
+  chat_provider: string | null;
   chat_model: string | null;
+  chat_configured: boolean;
+  chat_base_url: string | null;
+  embedding_provider: string | null;
   embedding_model: string | null;
+  embedding_configured: boolean;
+  embedding_base_url: string | null;
+  input_price_per_million: number | null;
+  output_price_per_million: number | null;
   local_credentials_notice: string;
 }
 
 export interface SaveSettingsInput {
   github_client_id?: string | null;
   github_client_secret?: string | null;
+  github_token?: string | null;
+  chat_provider?: string | null;
+  chat_base_url?: string | null;
+  chat_api_key?: string | null;
+  chat_model?: string | null;
+  embedding_provider?: string | null;
+  embedding_base_url?: string | null;
+  embedding_api_key?: string | null;
+  embedding_model?: string | null;
+  input_price_per_million?: number | null;
+  output_price_per_million?: number | null;
 }
 
 export interface SyncStarsResult {

@@ -46,19 +46,64 @@ fn empty_settings_payload_serializes_with_all_frontend_keys() {
     assert_eq!(
         keys,
         std::collections::BTreeSet::from([
+            "chat_base_url",
+            "chat_configured",
             "chat_model",
+            "chat_provider",
+            "embedding_base_url",
+            "embedding_configured",
             "embedding_model",
+            "embedding_provider",
             "github_configured",
+            "input_price_per_million",
             "local_credentials_notice",
+            "output_price_per_million",
         ])
     );
     assert_eq!(json["github_configured"], false);
+    assert_eq!(json["chat_provider"], serde_json::Value::Null);
     assert_eq!(json["chat_model"], serde_json::Value::Null);
+    assert_eq!(json["chat_configured"], false);
+    assert_eq!(json["chat_base_url"], serde_json::Value::Null);
+    assert_eq!(json["embedding_provider"], serde_json::Value::Null);
     assert_eq!(json["embedding_model"], serde_json::Value::Null);
+    assert_eq!(json["embedding_configured"], false);
+    assert_eq!(json["embedding_base_url"], serde_json::Value::Null);
+    assert_eq!(json["input_price_per_million"], serde_json::Value::Null);
+    assert_eq!(json["output_price_per_million"], serde_json::Value::Null);
     assert!(json["local_credentials_notice"]
         .as_str()
         .unwrap()
         .contains("stored locally"));
+}
+
+#[test]
+fn settings_payload_serializes_ai_status_without_secrets() {
+    let payload = SettingsPayload {
+        github_configured: true,
+        chat_provider: Some("openai-compatible".to_string()),
+        chat_model: Some("gpt-4o-mini".to_string()),
+        chat_configured: true,
+        chat_base_url: Some("https://api.example.test/v1".to_string()),
+        embedding_provider: Some("openai-compatible".to_string()),
+        embedding_model: Some("text-embedding-3-small".to_string()),
+        embedding_configured: true,
+        embedding_base_url: Some("https://api.example.test/v1".to_string()),
+        input_price_per_million: Some(0.15),
+        output_price_per_million: Some(0.60),
+        local_credentials_notice: "Credentials are stored locally on this machine.".to_string(),
+    };
+
+    let json = serde_json::to_value(payload).unwrap();
+    let object = json.as_object().unwrap();
+
+    assert_eq!(json["chat_provider"], "openai-compatible");
+    assert_eq!(json["chat_model"], "gpt-4o-mini");
+    assert_eq!(json["chat_configured"], true);
+    assert_eq!(json["embedding_configured"], true);
+    assert_eq!(json["input_price_per_million"], 0.15);
+    assert!(object.get("chat_api_key").is_none());
+    assert!(object.get("embedding_api_key").is_none());
 }
 
 #[tokio::test]
@@ -136,7 +181,14 @@ async fn settings_helper_ignores_blank_token_and_preserves_models() {
     let payload = load_settings_payload(&db).await.unwrap();
 
     assert!(!payload.github_configured);
+    assert_eq!(payload.chat_provider.as_deref(), Some("openai-compatible"));
+    assert!(!payload.chat_configured);
     assert_eq!(payload.chat_model.as_deref(), Some("gpt-4.1-mini"));
+    assert_eq!(
+        payload.embedding_provider.as_deref(),
+        Some("openai-compatible")
+    );
+    assert!(!payload.embedding_configured);
     assert_eq!(
         payload.embedding_model.as_deref(),
         Some("text-embedding-3-small")
