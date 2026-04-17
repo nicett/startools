@@ -23,3 +23,14 @@ export interface SettingsPayload {
   embedding_model: string | null;
   local_credentials_notice: string;
 }
+
+export interface SearchResultItem {
+  id: string;
+  entityType: "repository" | "collection";
+  title: string;
+  summary: string;
+  matchSource:
+    | "repo_analysis_summary"
+    | "repo_readme_summary"
+    | "collection_summary";
+}
