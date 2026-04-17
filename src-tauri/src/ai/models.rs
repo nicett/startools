@@ -23,7 +23,7 @@ impl RepoAnalysisInput {
             self.owner,
             self.name,
             prompt_optional(self.description.as_deref()),
-            if self.topics.is_empty() { "MISSING".to_string() } else { self.topics.join(", ") },
+            prompt_topics(&self.topics),
             prompt_optional(self.primary_language.as_deref()),
             self.stars,
             self.forks,
@@ -31,6 +31,20 @@ impl RepoAnalysisInput {
             prompt_optional(self.readme_summary.as_deref()),
             prompt_optional(self.activity_summary.as_deref()),
         )
+    }
+}
+
+fn prompt_topics(topics: &[String]) -> String {
+    let topics = topics
+        .iter()
+        .map(|topic| topic.trim())
+        .filter(|topic| !topic.is_empty())
+        .collect::<Vec<_>>();
+
+    if topics.is_empty() {
+        "MISSING".to_string()
+    } else {
+        topics.join(", ")
     }
 }
 

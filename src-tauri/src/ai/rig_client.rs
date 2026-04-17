@@ -1,11 +1,22 @@
 use crate::error::{AppError, AppResult};
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct RigChatConfig {
     pub provider: String,
     pub base_url: Option<String>,
     pub api_key: String,
     pub model: String,
+}
+
+impl std::fmt::Debug for RigChatConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RigChatConfig")
+            .field("provider", &self.provider)
+            .field("base_url", &self.base_url)
+            .field("api_key", &"<redacted>")
+            .field("model", &self.model)
+            .finish()
+    }
 }
 
 impl RigChatConfig {
