@@ -63,7 +63,7 @@ pub async fn load_settings_payload(db: &Db) -> AppResult<SettingsPayload> {
     })
 }
 
-fn command_error_with_message(error: AppError, message: &str) -> CommandError {
+fn sanitize_command_error(error: AppError, message: &str) -> CommandError {
     let mut error = CommandError::from(error);
     error.message = message.to_string();
     error
@@ -73,12 +73,44 @@ fn command_error_with_message(error: AppError, message: &str) -> CommandError {
 pub async fn get_dashboard(state: State<'_, AppState>) -> Result<DashboardPayload, CommandError> {
     load_dashboard_payload(&state.db)
         .await
-        .map_err(|error| command_error_with_message(error, "Failed to load dashboard data"))
+        .map_err(|error| sanitize_command_error(error, "Failed to load dashboard data"))
 }
 
 #[tauri::command]
 pub async fn get_settings(state: State<'_, AppState>) -> Result<SettingsPayload, CommandError> {
     load_settings_payload(&state.db)
         .await
-        .map_err(|error| command_error_with_message(error, "Failed to load settings"))
+        .map_err(|error| sanitize_command_error(error, "Failed to load settings"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::sanitize_command_error;
+    use crate::error::AppError;
+
+    #[test]
+    fn sanitize_command_error_preserves_kind_and_replaces_storage_details() {
+        let error = sanitize_command_error(
+            AppError::Storage("sqlite open failed at C:\\secret\\app.sqlite".to_string()),
+            "Failed to load dashboard data",
+        );
+
+        assert_eq!(error.kind, "storage");
+        assert_eq!(error.message, "Failed to load dashboard data");
+        assert!(!error.message.contains("C:\\secret\\app.sqlite"));
+        assert!(!error.message.contains("sqlite open failed"));
+    }
+
+    #[test]
+    fn sanitize_command_error_preserves_kind_and_replaces_config_details() {
+        let error = sanitize_command_error(
+            AppError::Config("invalid base dir /private/backend/path".to_string()),
+            "Failed to load settings",
+        );
+
+        assert_eq!(error.kind, "config");
+        assert_eq!(error.message, "Failed to load settings");
+        assert!(!error.message.contains("/private/backend/path"));
+        assert!(!error.message.contains("invalid base dir"));
+    }
 }
