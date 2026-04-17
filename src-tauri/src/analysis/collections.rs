@@ -16,14 +16,12 @@ pub struct CollectionDraft {
 }
 
 pub async fn upsert_collection_draft(db: &Db, draft: CollectionDraft) -> AppResult<i64> {
-    let collection_id = db
-        .upsert_collection(&draft.title, &draft.description, draft.summary_json)
-        .await?;
+    let items = draft
+        .items
+        .into_iter()
+        .map(|item| (item.repository_id, item.reason))
+        .collect::<Vec<_>>();
 
-    for item in draft.items {
-        db.upsert_collection_item(collection_id, item.repository_id, &item.reason)
-            .await?;
-    }
-
-    Ok(collection_id)
+    db.save_collection_draft(&draft.title, &draft.description, draft.summary_json, &items)
+        .await
 }

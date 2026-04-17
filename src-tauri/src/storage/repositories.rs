@@ -4,6 +4,8 @@ use crate::{
     error::{AppError, AppResult},
 };
 
+use std::collections::HashSet;
+
 use super::{usage::insert_usage_with_connection, Db, UsageInput};
 
 #[derive(Debug, Clone, PartialEq)]
@@ -244,66 +246,32 @@ impl Db {
         }))
     }
 
-    pub async fn upsert_collection(
+    pub async fn save_collection_draft(
         &self,
         title: &str,
         description: &str,
         summary_json: serde_json::Value,
+        items: &[(i64, String)],
     ) -> AppResult<i64> {
-        let summary_json_text = serde_json::to_string(&summary_json).map_err(|err| {
+        validate_collection_items(title, items)?;
+
+        let mut tx = self.pool().begin().await.map_err(|err| {
             AppError::Storage(format!(
-                "serialize collection summary JSON for title '{title}': {err}"
+                "begin save collection draft transaction for '{title}': {err}"
             ))
         })?;
 
-        sqlx::query(
-            r#"INSERT INTO collections (title, description, summary_json)
-            VALUES (?1, ?2, ?3)
-            ON CONFLICT(title) DO UPDATE SET
-                description = excluded.description,
-                summary_json = excluded.summary_json,
-                updated_at = CURRENT_TIMESTAMP"#,
-        )
-        .bind(title)
-        .bind(description)
-        .bind(summary_json_text)
-        .execute(self.pool())
-        .await
-        .map_err(|err| AppError::Storage(format!("upsert collection '{title}': {err}")))?;
+        let collection_id =
+            upsert_collection_with_connection(&mut *tx, title, description, summary_json).await?;
+        replace_collection_items_with_connection(&mut *tx, collection_id, items).await?;
 
-        let (id,) = sqlx::query_as::<_, (i64,)>("SELECT id FROM collections WHERE title = ?1")
-            .bind(title)
-            .fetch_one(self.pool())
-            .await
-            .map_err(|err| AppError::Storage(format!("get collection id for '{title}': {err}")))?;
-
-        Ok(id)
-    }
-
-    pub async fn upsert_collection_item(
-        &self,
-        collection_id: i64,
-        repository_id: i64,
-        reason: &str,
-    ) -> AppResult<()> {
-        sqlx::query(
-            r#"INSERT INTO collection_items (collection_id, repository_id, reason)
-            VALUES (?1, ?2, ?3)
-            ON CONFLICT(collection_id, repository_id) DO UPDATE SET
-                reason = excluded.reason"#,
-        )
-        .bind(collection_id)
-        .bind(repository_id)
-        .bind(reason)
-        .execute(self.pool())
-        .await
-        .map_err(|err| {
+        tx.commit().await.map_err(|err| {
             AppError::Storage(format!(
-                "upsert collection item for collection {collection_id} and repository {repository_id}: {err}"
+                "commit save collection draft transaction for '{title}': {err}"
             ))
         })?;
 
-        Ok(())
+        Ok(collection_id)
     }
 
     pub async fn get_collection(&self, collection_id: i64) -> AppResult<Option<CollectionRow>> {
@@ -404,6 +372,94 @@ async fn upsert_repo_analysis_with_connection(
             "upsert repo analysis for repository {repository_id}: {err}"
         ))
     })?;
+
+    Ok(())
+}
+
+fn validate_collection_items(title: &str, items: &[(i64, String)]) -> AppResult<()> {
+    let mut seen_repository_ids = HashSet::with_capacity(items.len());
+
+    for (repository_id, _) in items {
+        if !seen_repository_ids.insert(*repository_id) {
+            return Err(AppError::Storage(format!(
+                "duplicate repository_id {repository_id} in collection draft '{title}'"
+            )));
+        }
+    }
+
+    Ok(())
+}
+
+async fn upsert_collection_with_connection(
+    conn: &mut sqlx::SqliteConnection,
+    title: &str,
+    description: &str,
+    summary_json: serde_json::Value,
+) -> AppResult<i64> {
+    let summary_json_text = serde_json::to_string(&summary_json).map_err(|err| {
+        AppError::Storage(format!(
+            "serialize collection summary JSON for title '{title}': {err}"
+        ))
+    })?;
+
+    sqlx::query(
+        r#"INSERT INTO collections (title, description, summary_json)
+        VALUES (?1, ?2, ?3)
+        ON CONFLICT(title) DO UPDATE SET
+            description = excluded.description,
+            summary_json = excluded.summary_json,
+            updated_at = CURRENT_TIMESTAMP"#,
+    )
+    .bind(title)
+    .bind(description)
+    .bind(summary_json_text)
+    .execute(&mut *conn)
+    .await
+    .map_err(|err| AppError::Storage(format!("upsert collection '{title}': {err}")))?;
+
+    let (id,) = sqlx::query_as::<_, (i64,)>("SELECT id FROM collections WHERE title = ?1")
+        .bind(title)
+        .fetch_one(&mut *conn)
+        .await
+        .map_err(|err| AppError::Storage(format!("get collection id for '{title}': {err}")))?;
+
+    Ok(id)
+}
+
+async fn replace_collection_items_with_connection(
+    conn: &mut sqlx::SqliteConnection,
+    collection_id: i64,
+    items: &[(i64, String)],
+) -> AppResult<()> {
+    sqlx::query(
+        r#"DELETE FROM collection_items
+        WHERE collection_id = ?1"#,
+    )
+    .bind(collection_id)
+    .execute(&mut *conn)
+    .await
+    .map_err(|err| {
+        AppError::Storage(format!(
+            "clear collection items for collection {collection_id}: {err}"
+        ))
+    })?;
+
+    for (repository_id, reason) in items {
+        sqlx::query(
+            r#"INSERT INTO collection_items (collection_id, repository_id, reason)
+            VALUES (?1, ?2, ?3)"#,
+        )
+        .bind(collection_id)
+        .bind(*repository_id)
+        .bind(reason)
+        .execute(&mut *conn)
+        .await
+        .map_err(|err| {
+            AppError::Storage(format!(
+                "insert collection item for collection {collection_id} and repository {repository_id}: {err}"
+            ))
+        })?;
+    }
 
     Ok(())
 }
