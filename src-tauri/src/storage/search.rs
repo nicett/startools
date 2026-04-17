@@ -2,12 +2,48 @@ use crate::{
     error::{AppError, AppResult},
     search::{VectorDocumentInput, VectorDocumentKind, VectorDocumentRow},
 };
+use std::str::FromStr;
 
 use super::Db;
 
 impl Db {
     pub async fn upsert_vector_document(&self, input: VectorDocumentInput) -> AppResult<()> {
-        let document_kind = serialize_document_kind(input.document_kind)?;
+        let VectorDocumentInput {
+            entity_type,
+            entity_id,
+            document_kind,
+            vector_doc_id,
+            source_text,
+        } = input;
+        let document_kind = document_kind.as_str();
+        let mut tx = self.pool().begin().await.map_err(|err| {
+            AppError::Storage(format!(
+                "begin upsert vector document transaction for {}:{}:{}: {err}",
+                entity_type, entity_id, document_kind
+            ))
+        })?;
+
+        sqlx::query(
+            r#"DELETE FROM vector_documents
+            WHERE vector_doc_id = ?1
+              AND NOT (
+                  entity_type = ?2
+                  AND entity_id = ?3
+                  AND document_kind = ?4
+              )"#,
+        )
+        .bind(&vector_doc_id)
+        .bind(&entity_type)
+        .bind(entity_id)
+        .bind(document_kind)
+        .execute(&mut *tx)
+        .await
+        .map_err(|err| {
+            AppError::Storage(format!(
+                "delete conflicting vector document '{}' before upsert for {}:{}:{}: {err}",
+                vector_doc_id, entity_type, entity_id, document_kind
+            ))
+        })?;
 
         sqlx::query(
             r#"INSERT INTO vector_documents (
@@ -18,14 +54,26 @@ impl Db {
                 source_text = excluded.source_text,
                 indexed_at = CURRENT_TIMESTAMP"#,
         )
-        .bind(input.entity_type)
-        .bind(input.entity_id)
+        .bind(&entity_type)
+        .bind(entity_id)
         .bind(document_kind)
-        .bind(input.vector_doc_id)
-        .bind(input.source_text)
-        .execute(self.pool())
+        .bind(&vector_doc_id)
+        .bind(&source_text)
+        .execute(&mut *tx)
         .await
-        .map_err(|err| AppError::Storage(format!("upsert vector document: {err}")))?;
+        .map_err(|err| {
+            AppError::Storage(format!(
+                "upsert vector document for {}:{}:{} with id '{}': {err}",
+                entity_type, entity_id, document_kind, vector_doc_id
+            ))
+        })?;
+
+        tx.commit().await.map_err(|err| {
+            AppError::Storage(format!(
+                "commit upsert vector document transaction for {}:{}:{} with id '{}': {err}",
+                entity_type, entity_id, document_kind, vector_doc_id
+            ))
+        })?;
 
         Ok(())
     }
@@ -39,7 +87,7 @@ impl Db {
             r#"SELECT entity_type, entity_id, document_kind, vector_doc_id, source_text
             FROM vector_documents
             WHERE entity_type = ?1 AND entity_id = ?2
-            ORDER BY id ASC"#,
+            ORDER BY document_kind ASC, vector_doc_id ASC"#,
         )
         .bind(entity_type)
         .bind(entity_id)
@@ -67,13 +115,7 @@ impl Db {
     }
 }
 
-fn serialize_document_kind(kind: VectorDocumentKind) -> AppResult<String> {
-    serde_json::to_string(&kind)
-        .map(|value| value.trim_matches('"').to_string())
-        .map_err(|err| AppError::Storage(format!("serialize vector document kind: {err}")))
-}
-
 fn deserialize_document_kind(value: &str) -> AppResult<VectorDocumentKind> {
-    serde_json::from_str(&format!("\"{value}\""))
+    VectorDocumentKind::from_str(value)
         .map_err(|err| AppError::Storage(format!("parse vector document kind '{value}': {err}")))
 }
