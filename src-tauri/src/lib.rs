@@ -1,6 +1,7 @@
 pub mod domain;
 pub mod error;
 pub mod storage;
+pub mod tasks;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {

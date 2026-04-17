@@ -1,6 +1,7 @@
 pub mod migrations;
 pub mod repositories;
 pub mod settings;
+pub mod tasks;
 pub mod usage;
 
 use sqlx::{sqlite::SqlitePoolOptions, SqlitePool};
@@ -9,6 +10,7 @@ use crate::error::{AppError, AppResult};
 
 pub use repositories::RepositoryInput;
 pub use settings::{AppSettings, SettingsInput};
+pub use tasks::{NewTask, StoredTask};
 pub use usage::{UsageInput, UsageTotals};
 
 #[derive(Clone)]
