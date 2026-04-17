@@ -22,15 +22,22 @@ impl RepoAnalysisInput {
             "Analyze this GitHub repository and return strict JSON.\nowner: {}\nname: {}\ndescription: {}\ntopics: {}\nprimary_language: {}\nstars: {}\nforks: {}\nlicense: {}\nreadme_summary: {}\nactivity_summary: {}",
             self.owner,
             self.name,
-            self.description.as_deref().unwrap_or("MISSING"),
+            prompt_optional(self.description.as_deref()),
             if self.topics.is_empty() { "MISSING".to_string() } else { self.topics.join(", ") },
-            self.primary_language.as_deref().unwrap_or("MISSING"),
+            prompt_optional(self.primary_language.as_deref()),
             self.stars,
             self.forks,
-            self.license.as_deref().unwrap_or("MISSING"),
-            self.readme_summary.as_deref().unwrap_or("MISSING"),
-            self.activity_summary.as_deref().unwrap_or("MISSING"),
+            prompt_optional(self.license.as_deref()),
+            prompt_optional(self.readme_summary.as_deref()),
+            prompt_optional(self.activity_summary.as_deref()),
         )
+    }
+}
+
+fn prompt_optional(value: Option<&str>) -> &str {
+    match value {
+        Some(value) if !value.trim().is_empty() => value,
+        _ => "MISSING",
     }
 }
 

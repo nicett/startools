@@ -44,3 +44,26 @@ fn prompt_marks_missing_context_explicitly() {
     assert!(prompt.contains("description: MISSING"));
     assert!(prompt.contains("readme_summary: MISSING"));
 }
+
+#[test]
+fn prompt_marks_empty_optional_context_as_missing() {
+    let input = RepoAnalysisInput {
+        owner: "owner".to_string(),
+        name: "repo".to_string(),
+        description: Some("".to_string()),
+        topics: vec![],
+        primary_language: Some("   ".to_string()),
+        stars: 10,
+        forks: 1,
+        license: Some("\t".to_string()),
+        readme_summary: Some("\n  ".to_string()),
+        activity_summary: Some("  \r\n".to_string()),
+    };
+
+    let prompt = input.to_prompt();
+    assert!(prompt.contains("description: MISSING"));
+    assert!(prompt.contains("primary_language: MISSING"));
+    assert!(prompt.contains("license: MISSING"));
+    assert!(prompt.contains("readme_summary: MISSING"));
+    assert!(prompt.contains("activity_summary: MISSING"));
+}
