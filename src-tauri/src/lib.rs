@@ -1,5 +1,7 @@
-pub mod analysis;
 pub mod ai;
+pub mod analysis;
+pub mod app_state;
+pub mod commands;
 pub mod domain;
 pub mod error;
 pub mod github;
@@ -7,10 +9,31 @@ pub mod search;
 pub mod storage;
 pub mod tasks;
 
+use std::fs;
+
+use app_state::AppState;
+use tauri::Manager;
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-  tauri::Builder::default()
-    .plugin(tauri_plugin_opener::init())
-    .run(tauri::generate_context!())
-    .expect("error while running tauri application");
+    tauri::Builder::default()
+        .setup(|app| {
+            let app_data_dir = app.path().app_local_data_dir()?;
+            fs::create_dir_all(&app_data_dir)?;
+
+            let db_path = app_data_dir.join("startools.sqlite");
+            let db =
+                tauri::async_runtime::block_on(storage::Db::connect(&db_path.to_string_lossy()))
+                    .map_err(|err| -> Box<dyn std::error::Error> { Box::new(err) })?;
+
+            app.manage(AppState::new(db));
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            commands::get_dashboard,
+            commands::get_settings
+        ])
+        .plugin(tauri_plugin_opener::init())
+        .run(tauri::generate_context!())
+        .expect("error while running tauri application");
 }
