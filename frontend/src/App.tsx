@@ -1,7 +1,7 @@
 import { CollectionGallery } from "./components/CollectionGallery";
 import type { CollectionSummary } from "./types";
 
-const demoCollections: CollectionSummary[] = [];
+const collections: CollectionSummary[] = [];
 
 export function App() {
   return (
@@ -11,7 +11,7 @@ export function App() {
           <p className="text-sm text-muted-foreground">GitHub Star AI Manager</p>
           <h1 className="text-3xl font-semibold tracking-normal">StarTools</h1>
         </header>
-        <CollectionGallery collections={demoCollections} isAnalyzing={true} />
+        <CollectionGallery collections={collections} isAnalyzing={false} />
       </section>
     </main>
   );
