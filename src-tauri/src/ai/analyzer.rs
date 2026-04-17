@@ -14,6 +14,9 @@ pub struct AiResponse<T> {
 
 #[async_trait]
 pub trait RepoAnalyzer: Send + Sync {
+    fn provider(&self) -> &str;
+    fn model(&self) -> &str;
+
     async fn analyze_repo(
         &self,
         input: RepoAnalysisInput,

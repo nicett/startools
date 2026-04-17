@@ -1,7 +1,20 @@
+use async_trait::async_trait;
+use rig::{
+    completion::{AssistantContent, CompletionModel},
+    providers::{anthropic, openai},
+    OneOrMany,
+};
+use serde_json::json;
+
 use crate::{
     domain::UsageRecord,
     error::{AppError, AppResult},
     storage::AppSettings,
+};
+
+use super::{
+    parse_repo_analysis, prompts::REPO_ANALYSIS_SYSTEM_PROMPT, AiResponse, RepoAnalysisInput,
+    RepoAnalysisOutput, RepoAnalyzer,
 };
 
 #[derive(Clone)]
@@ -107,9 +120,191 @@ pub fn map_anthropic_usage(
     }
 }
 
+pub fn assistant_text(choice: OneOrMany<AssistantContent>) -> AppResult<String> {
+    let text = choice
+        .into_iter()
+        .filter_map(|content| match content {
+            AssistantContent::Text(text) => Some(text.text),
+            AssistantContent::ToolCall(_) => None,
+        })
+        .collect::<Vec<_>>()
+        .join("");
+
+    if text.trim().is_empty() {
+        return Err(AppError::Ai(
+            "chat model response did not contain text".to_string(),
+        ));
+    }
+
+    Ok(text)
+}
+
+#[derive(Clone, Debug)]
+pub struct RigRepoAnalyzer {
+    config: RigChatConfig,
+}
+
+impl RigRepoAnalyzer {
+    pub fn new(config: RigChatConfig) -> Self {
+        Self { config }
+    }
+
+    pub async fn test_chat(&self) -> AppResult<String> {
+        match self.config.provider.trim() {
+            "openai" | "openai-compatible" => {
+                let client = openai_client(&self.config)?;
+                let model = client.completion_model(&self.config.model);
+                let response = model
+                    .completion_request("Return exactly: ok")
+                    .preamble("You are a health check endpoint.".to_string())
+                    .temperature(0.0)
+                    .send()
+                    .await
+                    .map_err(|err| {
+                        AppError::Ai(format!("OpenAI-compatible chat request failed: {err}"))
+                    })?;
+                assistant_text(response.choice)
+            }
+            "anthropic" => {
+                let client = anthropic_client(&self.config);
+                let model = client.completion_model(&self.config.model);
+                let response = model
+                    .completion_request("Return exactly: ok")
+                    .preamble("You are a health check endpoint.".to_string())
+                    .temperature(0.0)
+                    .send()
+                    .await
+                    .map_err(|err| AppError::Ai(format!("Anthropic chat request failed: {err}")))?;
+                assistant_text(response.choice)
+            }
+            provider => Err(AppError::Config(format!(
+                "unsupported chat provider '{provider}'"
+            ))),
+        }
+    }
+}
+
+#[async_trait]
+impl RepoAnalyzer for RigRepoAnalyzer {
+    fn provider(&self) -> &str {
+        self.config.provider.trim()
+    }
+
+    fn model(&self) -> &str {
+        self.config.model.trim()
+    }
+
+    async fn analyze_repo(
+        &self,
+        input: RepoAnalysisInput,
+    ) -> AppResult<AiResponse<RepoAnalysisOutput>> {
+        let prompt = input.to_prompt();
+
+        match self.config.provider.trim() {
+            "openai" | "openai-compatible" => {
+                let client = openai_client(&self.config)?;
+                let model = client.completion_model(&self.config.model);
+                let response = model
+                    .completion_request(prompt)
+                    .preamble(REPO_ANALYSIS_SYSTEM_PROMPT.to_string())
+                    .temperature(0.0)
+                    .additional_params(json!({ "response_format": { "type": "json_object" } }))
+                    .send()
+                    .await
+                    .map_err(|err| {
+                        AppError::Ai(format!(
+                            "OpenAI-compatible repository analysis failed: {err}"
+                        ))
+                    })?;
+                let usage = response.raw_response.usage.as_ref().map(|usage| {
+                    map_openai_usage(
+                        usage.prompt_tokens,
+                        usage.total_tokens,
+                        self.config.input_price_per_million,
+                        self.config.output_price_per_million,
+                    )
+                });
+                let raw_usage_json = response.raw_response.usage.as_ref().map(|usage| {
+                    json!({
+                        "prompt_tokens": usage.prompt_tokens,
+                        "total_tokens": usage.total_tokens,
+                    })
+                });
+                let text = assistant_text(response.choice)?;
+                Ok(AiResponse {
+                    output: parse_repo_analysis(&text)?,
+                    usage,
+                    raw_usage_json,
+                })
+            }
+            "anthropic" => {
+                let client = anthropic_client(&self.config);
+                let model = client.completion_model(&self.config.model);
+                let response = model
+                    .completion_request(prompt)
+                    .preamble(REPO_ANALYSIS_SYSTEM_PROMPT.to_string())
+                    .temperature(0.0)
+                    .send()
+                    .await
+                    .map_err(|err| {
+                        AppError::Ai(format!("Anthropic repository analysis failed: {err}"))
+                    })?;
+                let usage = map_anthropic_usage(
+                    response.raw_response.usage.input_tokens,
+                    response.raw_response.usage.cache_read_input_tokens,
+                    response.raw_response.usage.cache_creation_input_tokens,
+                    response.raw_response.usage.output_tokens,
+                    self.config.input_price_per_million,
+                    self.config.output_price_per_million,
+                );
+                let raw_usage_json = serde_json::to_value(&response.raw_response.usage).ok();
+                let text = assistant_text(response.choice)?;
+                Ok(AiResponse {
+                    output: parse_repo_analysis(&text)?,
+                    usage: Some(usage),
+                    raw_usage_json,
+                })
+            }
+            provider => Err(AppError::Config(format!(
+                "unsupported chat provider '{provider}'"
+            ))),
+        }
+    }
+}
+
 fn required_setting<'a>(value: Option<&'a str>, label: &str) -> AppResult<&'a str> {
     value
         .map(str::trim)
         .filter(|value| !value.is_empty())
         .ok_or_else(|| AppError::Config(format!("{label} is required")))
+}
+
+fn openai_client(config: &RigChatConfig) -> AppResult<openai::Client> {
+    config.validate()?;
+
+    Ok(
+        if let Some(base_url) = config
+            .base_url
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+        {
+            openai::Client::from_url(config.api_key.trim(), base_url)
+        } else {
+            openai::Client::new(config.api_key.trim())
+        },
+    )
+}
+
+fn anthropic_client(config: &RigChatConfig) -> anthropic::Client {
+    let mut builder = anthropic::ClientBuilder::new(config.api_key.trim());
+    if let Some(base_url) = config
+        .base_url
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        builder = builder.base_url(base_url);
+    }
+    builder.build()
 }

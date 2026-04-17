@@ -1,7 +1,9 @@
+use rig::completion::AssistantContent;
+use rig::OneOrMany;
 use startools_lib::{
     ai::{
-        map_anthropic_usage, map_openai_usage, parse_repo_analysis, rig_chat_config_from_settings,
-        RepoAnalysisInput, RigChatConfig,
+        assistant_text, map_anthropic_usage, map_openai_usage, parse_repo_analysis,
+        rig_chat_config_from_settings, RepoAnalysisInput, RigChatConfig,
     },
     error::AppError,
     storage::AppSettings,
@@ -233,7 +235,10 @@ fn rig_chat_config_from_settings_normalizes_values() {
     .unwrap();
 
     assert_eq!(config.provider, "openai-compatible");
-    assert_eq!(config.base_url.as_deref(), Some("https://api.example.test/v1"));
+    assert_eq!(
+        config.base_url.as_deref(),
+        Some("https://api.example.test/v1")
+    );
     assert_eq!(config.api_key, "secret-key-123");
     assert_eq!(config.model, "gpt-4.1-mini");
     assert_eq!(config.input_price_per_million, Some(0.15));
@@ -281,4 +286,15 @@ fn anthropic_usage_mapping_includes_cache_tokens() {
     assert_eq!(usage.input_tokens, Some(125));
     assert_eq!(usage.output_tokens, Some(50));
     assert_eq!(usage.total_tokens, Some(175));
+}
+
+#[test]
+fn assistant_text_concatenates_text_blocks() {
+    let choice = OneOrMany::many(vec![
+        AssistantContent::text("{\"summary\":\"one\""),
+        AssistantContent::text("}"),
+    ])
+    .unwrap();
+
+    assert_eq!(assistant_text(choice).unwrap(), "{\"summary\":\"one\"}");
 }

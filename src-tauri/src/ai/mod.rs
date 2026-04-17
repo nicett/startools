@@ -6,5 +6,6 @@ pub mod rig_client;
 pub use analyzer::{AiResponse, RepoAnalyzer};
 pub use models::{parse_repo_analysis, RepoAnalysisInput, RepoAnalysisOutput};
 pub use rig_client::{
-    map_anthropic_usage, map_openai_usage, rig_chat_config_from_settings, RigChatConfig,
+    assistant_text, map_anthropic_usage, map_openai_usage, rig_chat_config_from_settings,
+    RigChatConfig, RigRepoAnalyzer,
 };

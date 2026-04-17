@@ -38,10 +38,20 @@ fn sample_usage() -> UsageRecord {
 struct MockAnalyzer {
     output: RepoAnalysisOutput,
     usage: Option<UsageRecord>,
+    provider: &'static str,
+    model: &'static str,
 }
 
 #[async_trait]
 impl RepoAnalyzer for MockAnalyzer {
+    fn provider(&self) -> &str {
+        self.provider
+    }
+
+    fn model(&self) -> &str {
+        self.model
+    }
+
     async fn analyze_repo(
         &self,
         _input: RepoAnalysisInput,
@@ -82,11 +92,13 @@ async fn repository_analysis_persists_output_and_usage() {
         &MockAnalyzer {
             output: sample_output("Desktop app framework", 92),
             usage: Some(sample_usage()),
+            provider: "mock",
+            model: "mock",
         },
         repo_id,
     )
-        .await
-        .unwrap();
+    .await
+    .unwrap();
 
     let analysis = db.get_repo_analysis(repo_id).await.unwrap().unwrap();
     assert_eq!(analysis.quality_score, 92);
@@ -106,6 +118,8 @@ async fn rerunning_analysis_updates_existing_row() {
         &MockAnalyzer {
             output: sample_output("Desktop app framework", 92),
             usage: Some(sample_usage()),
+            provider: "mock",
+            model: "mock",
         },
         repo_id,
     )
@@ -117,6 +131,8 @@ async fn rerunning_analysis_updates_existing_row() {
         &MockAnalyzer {
             output: sample_output("Updated summary", 75),
             usage: Some(sample_usage()),
+            provider: "mock",
+            model: "mock",
         },
         repo_id,
     )
@@ -127,11 +143,12 @@ async fn rerunning_analysis_updates_existing_row() {
     assert_eq!(analysis.summary, "Updated summary");
     assert_eq!(analysis.quality_score, 75);
 
-    let (count,): (i64,) = sqlx::query_as("SELECT COUNT(*) FROM repo_analyses WHERE repository_id = ?1")
-        .bind(repo_id)
-        .fetch_one(db.pool())
-        .await
-        .unwrap();
+    let (count,): (i64,) =
+        sqlx::query_as("SELECT COUNT(*) FROM repo_analyses WHERE repository_id = ?1")
+            .bind(repo_id)
+            .fetch_one(db.pool())
+            .await
+            .unwrap();
     assert_eq!(count, 1);
 }
 
@@ -144,6 +161,8 @@ async fn nonexistent_repository_id_returns_error() {
         &MockAnalyzer {
             output: sample_output("irrelevant", 10),
             usage: Some(sample_usage()),
+            provider: "mock",
+            model: "mock",
         },
         999,
     )
@@ -164,6 +183,8 @@ async fn usage_none_does_not_create_usage_record() {
         &MockAnalyzer {
             output: sample_output("No usage output", 80),
             usage: None,
+            provider: "mock",
+            model: "mock",
         },
         repo_id,
     )
@@ -195,6 +216,8 @@ async fn usage_insert_failure_rolls_back_analysis_write() {
         &MockAnalyzer {
             output: sample_output("Should roll back", 55),
             usage: Some(sample_usage()),
+            provider: "mock",
+            model: "mock",
         },
         repo_id,
     )
@@ -215,6 +238,8 @@ async fn invalid_analysis_json_schema_returns_storage_error_with_repository_cont
         &MockAnalyzer {
             output: sample_output("Valid first pass", 92),
             usage: Some(sample_usage()),
+            provider: "mock",
+            model: "mock",
         },
         repo_id,
     )
@@ -230,8 +255,34 @@ async fn invalid_analysis_json_schema_returns_storage_error_with_repository_cont
 
     let err = db.get_repo_analysis(repo_id).await.unwrap_err();
     assert!(matches!(err, AppError::Storage(_)));
-    assert!(err
-        .to_string()
-        .contains(&format!("repository {repo_id}")));
+    assert!(err.to_string().contains(&format!("repository {repo_id}")));
     assert!(err.to_string().contains("get repo analysis"));
+}
+
+#[tokio::test]
+async fn repository_analysis_records_provider_and_model_from_analyzer() {
+    let db = Db::in_memory().await.unwrap();
+    let repo_id = seed_repo(&db).await;
+
+    analyze_repository(
+        &db,
+        &MockAnalyzer {
+            output: sample_output("Provider metadata", 90),
+            usage: Some(sample_usage()),
+            provider: "anthropic",
+            model: "claude-test",
+        },
+        repo_id,
+    )
+    .await
+    .unwrap();
+
+    let row: (String, String) =
+        sqlx::query_as("SELECT provider, model FROM usage_records ORDER BY id DESC LIMIT 1")
+            .fetch_one(db.pool())
+            .await
+            .unwrap();
+
+    assert_eq!(row.0, "anthropic");
+    assert_eq!(row.1, "claude-test");
 }
