@@ -18,7 +18,14 @@ impl GitHubClient {
         Self::with_base_url(token, api_base)
     }
 
-    pub fn with_base_url(token: String, api_base: Url) -> Self {
+    pub fn with_base_url(token: String, mut api_base: Url) -> Self {
+        if !api_base.path().ends_with('/') {
+            let path = format!("{}/", api_base.path());
+            api_base.set_path(&path);
+        }
+        api_base.set_query(None);
+        api_base.set_fragment(None);
+
         Self {
             token,
             http: reqwest::Client::new(),
@@ -29,7 +36,7 @@ impl GitHubClient {
     pub fn starred_request(&self, page: u32) -> AppResult<reqwest::Request> {
         let mut url = self
             .api_base
-            .join("/user/starred")
+            .join("user/starred")
             .map_err(|err| AppError::GitHub(err.to_string()))?;
         url.query_pairs_mut()
             .append_pair("per_page", "100")
@@ -54,11 +61,15 @@ impl GitHubClient {
         let status = response.status();
 
         if !status.is_success() {
-            let body = response.text().await.unwrap_or_default();
-            let message = if body.is_empty() {
+            let body = response
+                .text()
+                .await
+                .map_err(|err| AppError::GitHub(err.to_string()))?;
+            let snippet = sanitized_error_snippet(&body, &self.token);
+            let message = if snippet.is_empty() {
                 format!("GitHub API request failed with status {status}")
             } else {
-                format!("GitHub API request failed with status {status}: {body}")
+                format!("GitHub API request failed with status {status}: {snippet}")
             };
             return Err(AppError::GitHub(message));
         }
@@ -68,4 +79,36 @@ impl GitHubClient {
             .await
             .map_err(|err| AppError::GitHub(err.to_string()))
     }
+}
+
+fn sanitized_error_snippet(body: &str, token: &str) -> String {
+    const MAX_SNIPPET_CHARS: usize = 160;
+
+    let message = serde_json::from_str::<serde_json::Value>(body)
+        .ok()
+        .and_then(|value| {
+            value
+                .get("message")
+                .and_then(|message| message.as_str())
+                .map(str::to_string)
+        })
+        .unwrap_or_else(|| body.to_string());
+    let redacted = if token.is_empty() {
+        message
+    } else {
+        message.replace(token, "<redacted>")
+    };
+    let normalized = redacted.split_whitespace().collect::<Vec<_>>().join(" ");
+
+    bounded(&normalized, MAX_SNIPPET_CHARS)
+}
+
+fn bounded(value: &str, max_chars: usize) -> String {
+    if value.chars().count() <= max_chars {
+        return value.to_string();
+    }
+
+    let mut output = value.chars().take(max_chars).collect::<String>();
+    output.push_str("...");
+    output
 }
