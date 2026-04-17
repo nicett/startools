@@ -97,11 +97,20 @@ fn settings_payload_serializes_ai_status_without_secrets() {
     let json = serde_json::to_value(payload).unwrap();
     let object = json.as_object().unwrap();
 
+    assert_eq!(json["github_configured"], true);
     assert_eq!(json["chat_provider"], "openai-compatible");
     assert_eq!(json["chat_model"], "gpt-4o-mini");
     assert_eq!(json["chat_configured"], true);
+    assert_eq!(json["chat_base_url"], "https://api.example.test/v1");
+    assert_eq!(json["embedding_provider"], "openai-compatible");
     assert_eq!(json["embedding_configured"], true);
+    assert_eq!(json["embedding_base_url"], "https://api.example.test/v1");
     assert_eq!(json["input_price_per_million"], 0.15);
+    assert_eq!(json["output_price_per_million"], 0.60);
+    assert_eq!(
+        json["local_credentials_notice"],
+        "Credentials are stored locally on this machine."
+    );
     assert!(object.get("chat_api_key").is_none());
     assert!(object.get("embedding_api_key").is_none());
 }
