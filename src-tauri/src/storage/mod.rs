@@ -5,7 +5,12 @@ pub mod settings;
 pub mod tasks;
 pub mod usage;
 
-use sqlx::{sqlite::SqlitePoolOptions, SqlitePool};
+use std::path::Path;
+
+use sqlx::{
+    sqlite::{SqliteConnectOptions, SqlitePoolOptions},
+    SqlitePool,
+};
 
 use crate::error::{AppError, AppResult};
 
@@ -31,11 +36,13 @@ impl Db {
         Ok(db)
     }
 
-    pub async fn connect(path: &str) -> AppResult<Self> {
-        let url = format!("sqlite://{path}?mode=rwc");
+    pub async fn connect(path: impl AsRef<Path>) -> AppResult<Self> {
+        let options = SqliteConnectOptions::new()
+            .filename(path)
+            .create_if_missing(true);
         let pool = SqlitePoolOptions::new()
             .max_connections(5)
-            .connect(&url)
+            .connect_with(options)
             .await
             .map_err(|err| AppError::Storage(err.to_string()))?;
         let db = Self { pool };

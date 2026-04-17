@@ -121,7 +121,7 @@ async fn task_payload_round_trips_through_storage() {
 #[tokio::test]
 async fn concurrent_claimers_claim_different_tasks() {
     let path = std::env::temp_dir().join(format!("startools-task-queue-{}.db", Uuid::new_v4()));
-    let db = Db::connect(path.to_str().unwrap()).await.unwrap();
+    let db = Db::connect(&path).await.unwrap();
     let first_id = db
         .enqueue_task(NewTask {
             kind: TaskKind::SyncStars,

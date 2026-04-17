@@ -22,9 +22,8 @@ pub fn run() {
             fs::create_dir_all(&app_data_dir)?;
 
             let db_path = app_data_dir.join("startools.sqlite");
-            let db =
-                tauri::async_runtime::block_on(storage::Db::connect(&db_path.to_string_lossy()))
-                    .map_err(|err| -> Box<dyn std::error::Error> { Box::new(err) })?;
+            let db = tauri::async_runtime::block_on(storage::Db::connect(&db_path))
+                .map_err(|err| -> Box<dyn std::error::Error> { Box::new(err) })?;
 
             app.manage(AppState::new(db));
             Ok(())
