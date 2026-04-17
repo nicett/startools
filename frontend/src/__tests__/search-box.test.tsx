@@ -43,3 +43,22 @@ test("renders a disabled submit button with accessible unavailable hint", () => 
   expect(input).toHaveAttribute("aria-describedby", "search-hint");
   expect(scoped.getByText("Semantic search execution will be available in Task 13.")).toBeInTheDocument();
 });
+
+test("does not call onSubmit when the disabled search form is submitted", async () => {
+  const user = userEvent.setup();
+  const handleSubmit = vi.fn();
+
+  const view = render(
+    <SearchBox
+      query="tauri"
+      onQueryChange={vi.fn()}
+      onSubmit={handleSubmit}
+      isSubmitDisabled
+      hintId="search-hint"
+    />,
+  );
+
+  await user.type(within(view.container).getByRole("searchbox", { name: "Semantic search query" }), "{enter}");
+
+  expect(handleSubmit).not.toHaveBeenCalled();
+});
