@@ -1,0 +1,1 @@
+pub const REPO_ANALYSIS_SYSTEM_PROMPT: &str = r#"Return strict JSON with summary, domains, tech_stack, use_cases, maturity, maintenance_status, learning_value, quality_score, activity_score, risk_level, risk_notes, adoption_suggestion, alternatives_or_related, recommended_for, and not_recommended_for."#;

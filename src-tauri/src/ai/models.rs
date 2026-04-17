@@ -1,0 +1,59 @@
+use serde::{Deserialize, Serialize};
+
+use crate::error::{AppError, AppResult};
+
+#[derive(Debug, Clone)]
+pub struct RepoAnalysisInput {
+    pub owner: String,
+    pub name: String,
+    pub description: Option<String>,
+    pub topics: Vec<String>,
+    pub primary_language: Option<String>,
+    pub stars: i64,
+    pub forks: i64,
+    pub license: Option<String>,
+    pub readme_summary: Option<String>,
+    pub activity_summary: Option<String>,
+}
+
+impl RepoAnalysisInput {
+    pub fn to_prompt(&self) -> String {
+        format!(
+            "Analyze this GitHub repository and return strict JSON.\nowner: {}\nname: {}\ndescription: {}\ntopics: {}\nprimary_language: {}\nstars: {}\nforks: {}\nlicense: {}\nreadme_summary: {}\nactivity_summary: {}",
+            self.owner,
+            self.name,
+            self.description.as_deref().unwrap_or("MISSING"),
+            if self.topics.is_empty() { "MISSING".to_string() } else { self.topics.join(", ") },
+            self.primary_language.as_deref().unwrap_or("MISSING"),
+            self.stars,
+            self.forks,
+            self.license.as_deref().unwrap_or("MISSING"),
+            self.readme_summary.as_deref().unwrap_or("MISSING"),
+            self.activity_summary.as_deref().unwrap_or("MISSING"),
+        )
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct RepoAnalysisOutput {
+    pub summary: String,
+    pub domains: Vec<String>,
+    pub tech_stack: Vec<String>,
+    pub use_cases: Vec<String>,
+    pub maturity: String,
+    pub maintenance_status: String,
+    pub learning_value: String,
+    pub quality_score: i64,
+    pub activity_score: i64,
+    pub risk_level: String,
+    pub risk_notes: Vec<String>,
+    pub adoption_suggestion: String,
+    pub alternatives_or_related: Vec<String>,
+    pub recommended_for: Vec<String>,
+    pub not_recommended_for: Vec<String>,
+}
+
+pub fn parse_repo_analysis(value: &str) -> AppResult<RepoAnalysisOutput> {
+    serde_json::from_str(value)
+        .map_err(|err| AppError::Ai(format!("invalid repository analysis JSON: {err}")))
+}
