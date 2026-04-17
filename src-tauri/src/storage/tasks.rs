@@ -22,11 +22,53 @@ pub struct StoredTask {
     pub last_error: Option<String>,
 }
 
+fn task_kind_to_db_value(kind: TaskKind) -> &'static str {
+    match kind {
+        TaskKind::SyncStars => "sync_stars",
+        TaskKind::FetchRepoContext => "fetch_repo_context",
+        TaskKind::AnalyzeRepo => "analyze_repo",
+        TaskKind::EmbedRepoAnalysis => "embed_repo_analysis",
+        TaskKind::EmbedReadmeSummary => "embed_readme_summary",
+        TaskKind::GenerateCollections => "generate_collections",
+        TaskKind::SummarizeCollection => "summarize_collection",
+        TaskKind::EmbedCollectionSummary => "embed_collection_summary",
+    }
+}
+
+fn task_kind_from_db_value(value: &str) -> AppResult<TaskKind> {
+    match value {
+        "sync_stars" => Ok(TaskKind::SyncStars),
+        "fetch_repo_context" => Ok(TaskKind::FetchRepoContext),
+        "analyze_repo" => Ok(TaskKind::AnalyzeRepo),
+        "embed_repo_analysis" => Ok(TaskKind::EmbedRepoAnalysis),
+        "embed_readme_summary" => Ok(TaskKind::EmbedReadmeSummary),
+        "generate_collections" => Ok(TaskKind::GenerateCollections),
+        "summarize_collection" => Ok(TaskKind::SummarizeCollection),
+        "embed_collection_summary" => Ok(TaskKind::EmbedCollectionSummary),
+        other => Err(AppError::Storage(format!("unknown task kind: {other}"))),
+    }
+}
+
+fn task_status_from_db_value(value: &str) -> AppResult<TaskStatus> {
+    match value {
+        "pending" => Ok(TaskStatus::Pending),
+        "running" => Ok(TaskStatus::Running),
+        "succeeded" => Ok(TaskStatus::Succeeded),
+        "failed" => Ok(TaskStatus::Failed),
+        "paused" => Ok(TaskStatus::Paused),
+        other => Err(AppError::Storage(format!("unknown task status: {other}"))),
+    }
+}
+
+fn invalid_transition_error(action: &str, id: i64) -> AppError {
+    AppError::Storage(format!(
+        "cannot {action} task {id}: expected status = 'running' and row to exist"
+    ))
+}
+
 impl Db {
     pub async fn enqueue_task(&self, input: NewTask) -> AppResult<i64> {
-        let kind = serde_json::to_string(&input.kind)
-            .map_err(|err| AppError::Storage(err.to_string()))?;
-        let kind = kind.trim_matches('"').to_string();
+        let kind = task_kind_to_db_value(input.kind);
         let payload =
             serde_json::to_string(&input.payload).map_err(|err| AppError::Storage(err.to_string()))?;
         let result = sqlx::query(
@@ -41,36 +83,36 @@ impl Db {
     }
 
     pub async fn claim_next_task(&self) -> AppResult<Option<StoredTask>> {
-        let mut tx = self
-            .pool()
-            .begin()
-            .await
-            .map_err(|err| AppError::Storage(err.to_string()))?;
-        let row: Option<(i64,)> = sqlx::query_as(
-            "SELECT id FROM tasks WHERE status = 'pending' ORDER BY id LIMIT 1",
+        let row: Option<(i64, String, String, String, i64, Option<String>)> = sqlx::query_as(
+            r#"UPDATE tasks
+            SET status = 'running', started_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP
+            WHERE id = (
+              SELECT id FROM tasks WHERE status = 'pending' ORDER BY id LIMIT 1
+            )
+            AND status = 'pending'
+            RETURNING id, kind, status, payload_json, retry_count, last_error"#,
         )
-        .fetch_optional(&mut *tx)
+        .fetch_optional(self.pool())
         .await
         .map_err(|err| AppError::Storage(err.to_string()))?;
 
-        let Some((id,)) = row else {
-            tx.commit()
-                .await
-                .map_err(|err| AppError::Storage(err.to_string()))?;
+        let Some((id, kind, status, payload_json, retry_count, last_error)) = row else {
             return Ok(None);
         };
 
-        sqlx::query(
-            "UPDATE tasks SET status = 'running', started_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP WHERE id = ?1",
-        )
-        .bind(id)
-        .execute(&mut *tx)
-        .await
-        .map_err(|err| AppError::Storage(err.to_string()))?;
-        tx.commit()
-            .await
-            .map_err(|err| AppError::Storage(err.to_string()))?;
-        self.get_task(id).await
+        let kind = task_kind_from_db_value(&kind)?;
+        let status = task_status_from_db_value(&status)?;
+        let payload = serde_json::from_str(&payload_json)
+            .map_err(|err| AppError::Storage(format!("failed to parse task payload for task {id}: {err}")))?;
+
+        Ok(Some(StoredTask {
+            id,
+            kind,
+            status,
+            payload,
+            retry_count,
+            last_error,
+        }))
     }
 
     pub async fn recover_interrupted_tasks(&self) -> AppResult<u64> {
@@ -93,12 +135,12 @@ impl Db {
         .map_err(|err| AppError::Storage(err.to_string()))?;
 
         row.map(|(id, kind, status, payload_json, retry_count, last_error)| {
-            let kind = serde_json::from_str::<TaskKind>(&format!("\"{kind}\""))
-                .map_err(|err| AppError::Storage(err.to_string()))?;
-            let status = serde_json::from_str::<TaskStatus>(&format!("\"{status}\""))
-                .map_err(|err| AppError::Storage(err.to_string()))?;
+            let kind = task_kind_from_db_value(&kind)?;
+            let status = task_status_from_db_value(&status)?;
             let payload =
-                serde_json::from_str(&payload_json).map_err(|err| AppError::Storage(err.to_string()))?;
+                serde_json::from_str(&payload_json).map_err(|err| AppError::Storage(format!(
+                    "failed to parse task payload for task {id}: {err}"
+                )))?;
             Ok(StoredTask {
                 id,
                 kind,
@@ -112,25 +154,31 @@ impl Db {
     }
 
     pub async fn mark_task_succeeded(&self, id: i64) -> AppResult<()> {
-        sqlx::query(
-            "UPDATE tasks SET status = 'succeeded', completed_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP WHERE id = ?1",
+        let result = sqlx::query(
+            "UPDATE tasks SET status = 'succeeded', completed_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP WHERE id = ?1 AND status = 'running'",
         )
         .bind(id)
         .execute(self.pool())
         .await
         .map_err(|err| AppError::Storage(err.to_string()))?;
+        if result.rows_affected() == 0 {
+            return Err(invalid_transition_error("mark as succeeded", id));
+        }
         Ok(())
     }
 
     pub async fn mark_task_failed(&self, id: i64, error: &str) -> AppResult<()> {
-        sqlx::query(
-            "UPDATE tasks SET status = 'failed', retry_count = retry_count + 1, last_error = ?2, updated_at = CURRENT_TIMESTAMP WHERE id = ?1",
+        let result = sqlx::query(
+            "UPDATE tasks SET status = 'failed', retry_count = retry_count + 1, last_error = ?2, updated_at = CURRENT_TIMESTAMP WHERE id = ?1 AND status = 'running'",
         )
         .bind(id)
         .bind(error)
         .execute(self.pool())
         .await
         .map_err(|err| AppError::Storage(err.to_string()))?;
+        if result.rows_affected() == 0 {
+            return Err(invalid_transition_error("mark as failed", id));
+        }
         Ok(())
     }
 }

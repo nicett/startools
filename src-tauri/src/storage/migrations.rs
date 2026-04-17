@@ -54,8 +54,23 @@ pub async fn run(pool: &SqlitePool) -> AppResult<()> {
         )"#,
         r#"CREATE TABLE IF NOT EXISTS tasks (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
-            kind TEXT NOT NULL,
-            status TEXT NOT NULL,
+            kind TEXT NOT NULL CHECK (kind IN (
+                'sync_stars',
+                'fetch_repo_context',
+                'analyze_repo',
+                'embed_repo_analysis',
+                'embed_readme_summary',
+                'generate_collections',
+                'summarize_collection',
+                'embed_collection_summary'
+            )),
+            status TEXT NOT NULL CHECK (status IN (
+                'pending',
+                'running',
+                'succeeded',
+                'failed',
+                'paused'
+            )),
             payload_json TEXT NOT NULL,
             retry_count INTEGER NOT NULL DEFAULT 0,
             last_error TEXT,
@@ -64,6 +79,7 @@ pub async fn run(pool: &SqlitePool) -> AppResult<()> {
             started_at TEXT,
             completed_at TEXT
         )"#,
+        r#"CREATE INDEX IF NOT EXISTS idx_tasks_status_id ON tasks(status, id)"#,
     ];
 
     for statement in statements {
