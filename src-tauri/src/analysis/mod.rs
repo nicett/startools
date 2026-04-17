@@ -26,10 +26,7 @@ pub async fn analyze_repository<A: RepoAnalyzer>(
     };
 
     let response = analyzer.analyze_repo(input).await?;
-    db.upsert_repo_analysis(repository_id, &response.output).await?;
-
-    if let Some(usage) = response.usage {
-        db.insert_usage(UsageInput {
+    let usage_input = response.usage.map(|usage| UsageInput {
             task_id: None,
             provider: "mock".to_string(),
             model: "mock".to_string(),
@@ -39,9 +36,9 @@ pub async fn analyze_repository<A: RepoAnalyzer>(
             raw_usage_json: response.raw_usage_json,
             input_price_per_million: usage.input_price_per_million,
             output_price_per_million: usage.output_price_per_million,
-        })
+        });
+    db.save_repo_analysis_result(repository_id, &response.output, usage_input)
         .await?;
-    }
 
     Ok(())
 }

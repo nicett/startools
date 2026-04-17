@@ -4,7 +4,7 @@ use crate::{
     error::{AppError, AppResult},
 };
 
-use super::Db;
+use super::{usage::insert_usage_with_connection, Db, UsageInput};
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct RepositoryInput {
@@ -152,30 +152,39 @@ impl Db {
         repository_id: i64,
         output: &RepoAnalysisOutput,
     ) -> AppResult<()> {
-        let analysis_json =
-            serde_json::to_string(output).map_err(|err| AppError::Storage(err.to_string()))?;
+        upsert_repo_analysis_with_connection(self.pool(), repository_id, output).await
+    }
 
-        sqlx::query(
-            r#"INSERT INTO repo_analyses (
-                repository_id, summary, analysis_json, quality_score, activity_score, risk_level
-            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
-            ON CONFLICT(repository_id) DO UPDATE SET
-                summary = excluded.summary,
-                analysis_json = excluded.analysis_json,
-                quality_score = excluded.quality_score,
-                activity_score = excluded.activity_score,
-                risk_level = excluded.risk_level,
-                updated_at = CURRENT_TIMESTAMP"#,
-        )
-        .bind(repository_id)
-        .bind(&output.summary)
-        .bind(analysis_json)
-        .bind(output.quality_score)
-        .bind(output.activity_score)
-        .bind(&output.risk_level)
-        .execute(self.pool())
-        .await
-        .map_err(|err| AppError::Storage(err.to_string()))?;
+    pub async fn save_repo_analysis_result(
+        &self,
+        repository_id: i64,
+        output: &RepoAnalysisOutput,
+        usage: Option<UsageInput>,
+    ) -> AppResult<()> {
+        let mut tx = self
+            .pool()
+            .begin()
+            .await
+            .map_err(|err| AppError::Storage(format!(
+                "begin save repo analysis transaction for repository {repository_id}: {err}"
+            )))?;
+
+        upsert_repo_analysis_with_connection(&mut *tx, repository_id, output).await?;
+
+        if let Some(usage) = usage {
+            insert_usage_with_connection(&mut *tx, usage).await.map_err(|err| match err {
+                AppError::Storage(message) => AppError::Storage(format!(
+                    "insert usage while saving repo analysis for repository {repository_id}: {message}"
+                )),
+                other => other,
+            })?;
+        }
+
+        tx.commit().await.map_err(|err| {
+            AppError::Storage(format!(
+                "commit save repo analysis transaction for repository {repository_id}: {err}"
+            ))
+        })?;
 
         Ok(())
     }
@@ -189,14 +198,25 @@ impl Db {
         .bind(repository_id)
         .fetch_optional(self.pool())
         .await
-        .map_err(|err| AppError::Storage(err.to_string()))?;
+        .map_err(|err| {
+            AppError::Storage(format!("get repo analysis for repository {repository_id}: {err}"))
+        })?;
 
         let Some((repository_id, summary, quality_score, activity_score, risk_level, analysis_json)) = row else {
             return Ok(None);
         };
 
-        let analysis_json =
-            serde_json::from_str(&analysis_json).map_err(|err| AppError::Storage(err.to_string()))?;
+        let parsed: RepoAnalysisOutput =
+            serde_json::from_str(&analysis_json).map_err(|err| {
+                AppError::Storage(format!(
+                    "get repo analysis JSON for repository {repository_id}: {err}"
+                ))
+            })?;
+        let analysis_json = serde_json::to_value(parsed).map_err(|err| {
+            AppError::Storage(format!(
+                "get repo analysis JSON for repository {repository_id}: {err}"
+            ))
+        })?;
 
         Ok(Some(RepoAnalysisRow {
             repository_id,
@@ -207,4 +227,44 @@ impl Db {
             analysis_json,
         }))
     }
+}
+
+async fn upsert_repo_analysis_with_connection(
+    conn: impl sqlx::Executor<'_, Database = sqlx::Sqlite>,
+    repository_id: i64,
+    output: &RepoAnalysisOutput,
+) -> AppResult<()> {
+    let analysis_json = serde_json::to_string(output).map_err(|err| {
+        AppError::Storage(format!(
+            "serialize repo analysis JSON for repository {repository_id}: {err}"
+        ))
+    })?;
+
+    sqlx::query(
+        r#"INSERT INTO repo_analyses (
+            repository_id, summary, analysis_json, quality_score, activity_score, risk_level
+        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+        ON CONFLICT(repository_id) DO UPDATE SET
+            summary = excluded.summary,
+            analysis_json = excluded.analysis_json,
+            quality_score = excluded.quality_score,
+            activity_score = excluded.activity_score,
+            risk_level = excluded.risk_level,
+            updated_at = CURRENT_TIMESTAMP"#,
+    )
+    .bind(repository_id)
+    .bind(&output.summary)
+    .bind(analysis_json)
+    .bind(output.quality_score)
+    .bind(output.activity_score)
+    .bind(&output.risk_level)
+    .execute(conn)
+    .await
+    .map_err(|err| {
+        AppError::Storage(format!(
+            "upsert repo analysis for repository {repository_id}: {err}"
+        ))
+    })?;
+
+    Ok(())
 }

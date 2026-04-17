@@ -24,26 +24,7 @@ pub struct UsageTotals {
 
 impl Db {
     pub async fn insert_usage(&self, input: UsageInput) -> AppResult<i64> {
-        let result = sqlx::query(
-            r#"INSERT INTO usage_records (
-                task_id, provider, model, input_tokens, output_tokens, total_tokens, raw_usage_json,
-                input_price_per_million, output_price_per_million
-            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)"#,
-        )
-        .bind(input.task_id)
-        .bind(input.provider)
-        .bind(input.model)
-        .bind(input.input_tokens)
-        .bind(input.output_tokens)
-        .bind(input.total_tokens)
-        .bind(input.raw_usage_json.map(|value| value.to_string()))
-        .bind(input.input_price_per_million)
-        .bind(input.output_price_per_million)
-        .execute(self.pool())
-        .await
-        .map_err(|err| AppError::Storage(err.to_string()))?;
-
-        Ok(result.last_insert_rowid())
+        insert_usage_with_connection(self.pool(), input).await
     }
 
     pub async fn usage_totals(&self) -> AppResult<UsageTotals> {
@@ -73,6 +54,32 @@ impl Db {
             estimated_cost_usd: row.1,
         })
     }
+}
+
+pub(super) async fn insert_usage_with_connection(
+    conn: impl sqlx::Executor<'_, Database = sqlx::Sqlite>,
+    input: UsageInput,
+) -> AppResult<i64> {
+    let result = sqlx::query(
+        r#"INSERT INTO usage_records (
+            task_id, provider, model, input_tokens, output_tokens, total_tokens, raw_usage_json,
+            input_price_per_million, output_price_per_million
+        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)"#,
+    )
+    .bind(input.task_id)
+    .bind(input.provider)
+    .bind(input.model)
+    .bind(input.input_tokens)
+    .bind(input.output_tokens)
+    .bind(input.total_tokens)
+    .bind(input.raw_usage_json.map(|value| value.to_string()))
+    .bind(input.input_price_per_million)
+    .bind(input.output_price_per_million)
+    .execute(conn)
+    .await
+    .map_err(|err| AppError::Storage(err.to_string()))?;
+
+    Ok(result.last_insert_rowid())
 }
 
 impl From<&UsageInput> for UsageRecord {
