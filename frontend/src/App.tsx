@@ -1,3 +1,8 @@
+import { CollectionGallery } from "./components/CollectionGallery";
+import type { CollectionSummary } from "./types";
+
+const demoCollections: CollectionSummary[] = [];
+
 export function App() {
   return (
     <main className="min-h-screen bg-background text-foreground">
@@ -6,7 +11,7 @@ export function App() {
           <p className="text-sm text-muted-foreground">GitHub Star AI Manager</p>
           <h1 className="text-3xl font-semibold tracking-normal">StarTools</h1>
         </header>
-        <p>Configure GitHub and AI providers to start organizing your starred repositories.</p>
+        <CollectionGallery collections={demoCollections} isAnalyzing={true} />
       </section>
     </main>
   );

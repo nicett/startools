@@ -7,8 +7,6 @@ describe("App", () => {
     render(<App />);
 
     expect(screen.getByRole("heading", { name: "StarTools" })).toBeInTheDocument();
-    expect(
-      screen.getByText("Configure GitHub and AI providers to start organizing your starred repositories."),
-    ).toBeInTheDocument();
+    expect(screen.getByText("Generating AI collections")).toBeInTheDocument();
   });
 });

@@ -1,0 +1,25 @@
+export interface CollectionSummary {
+  id: number;
+  title: string;
+  description: string;
+  repositoryCount: number;
+  coreTechnologies: string[];
+  bestFor: string;
+  riskSignal: string;
+  updatedAt: string;
+}
+
+export interface DashboardPayload {
+  collections_count: number;
+  repositories_count: number;
+  failed_tasks_count: number;
+  total_tokens: number;
+  estimated_cost_usd: number;
+}
+
+export interface SettingsPayload {
+  github_configured: boolean;
+  chat_model: string | null;
+  embedding_model: string | null;
+  local_credentials_notice: string;
+}
