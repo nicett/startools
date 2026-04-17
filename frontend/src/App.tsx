@@ -19,6 +19,7 @@ const demoSettings: SettingsPayload = {
 
 export function App() {
   const [query, setQuery] = useState("");
+  const searchHintId = "semantic-search-hint";
 
   return (
     <main className="min-h-screen bg-background text-foreground">
@@ -29,7 +30,13 @@ export function App() {
               <p className="text-sm text-muted-foreground">GitHub Star AI Manager</p>
               <h1 className="text-3xl font-semibold tracking-normal">StarTools</h1>
             </div>
-            <SearchBox query={query} onQueryChange={setQuery} onSubmit={() => undefined} />
+            <SearchBox
+              hintId={searchHintId}
+              isSubmitDisabled
+              query={query}
+              onQueryChange={setQuery}
+              onSubmit={() => undefined}
+            />
           </header>
 
           <ProgressPanel
@@ -45,7 +52,7 @@ export function App() {
               <div className="mb-4">
                 <h2 className="text-xl font-semibold">Semantic Search</h2>
                 <p className="mt-1 text-sm text-muted-foreground">
-                  Search UI is available now. Results will appear here once backend search is wired.
+                  The query field is available for layout review. Search execution arrives in Task 13.
                 </p>
               </div>
               <SearchResults results={demoResults} />

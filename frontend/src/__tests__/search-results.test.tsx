@@ -26,6 +26,12 @@ test("renders repository and collection results with match source", () => {
   );
 
   expect(screen.getByText("Rust Desktop Apps")).toBeInTheDocument();
-  expect(screen.getByText("collection_summary")).toBeInTheDocument();
-  expect(screen.getByText("repo_analysis_summary")).toBeInTheDocument();
+  expect(screen.getByText("Collection summary")).toBeInTheDocument();
+  expect(screen.getByText("AI analysis")).toBeInTheDocument();
+});
+
+test("renders the empty search state", () => {
+  render(<SearchResults results={[]} />);
+
+  expect(screen.getByText("No semantic search results yet.")).toBeInTheDocument();
 });
