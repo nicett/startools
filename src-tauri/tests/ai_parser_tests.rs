@@ -1,6 +1,10 @@
 use startools_lib::{
-    ai::{parse_repo_analysis, RepoAnalysisInput, RigChatConfig},
+    ai::{
+        map_anthropic_usage, map_openai_usage, parse_repo_analysis, rig_chat_config_from_settings,
+        RepoAnalysisInput, RigChatConfig,
+    },
     error::AppError,
+    storage::AppSettings,
 };
 
 #[test]
@@ -95,9 +99,7 @@ fn repo_analysis_malformed_json_returns_ai_error() {
     let err = parse_repo_analysis("not-json").unwrap_err();
 
     assert!(matches!(err, AppError::Ai(_)));
-    assert!(err
-        .to_string()
-        .contains("invalid repository analysis JSON"));
+    assert!(err.to_string().contains("invalid repository analysis JSON"));
 }
 
 #[test]
@@ -107,6 +109,8 @@ fn rig_chat_config_debug_redacts_api_key() {
         base_url: Some("https://example.test/v1".to_string()),
         api_key: "secret-key-123".to_string(),
         model: "model-name".to_string(),
+        input_price_per_million: None,
+        output_price_per_million: None,
     };
 
     let debug = format!("{config:?}");
@@ -121,9 +125,44 @@ fn rig_chat_config_validates_required_fields() {
         base_url: None,
         api_key: "secret-key-123".to_string(),
         model: "model-name".to_string(),
+        input_price_per_million: None,
+        output_price_per_million: None,
     };
 
     config.validate().unwrap();
+}
+
+#[test]
+fn rig_chat_config_accepts_supported_providers() {
+    for provider in ["openai", "openai-compatible", "anthropic"] {
+        RigChatConfig {
+            provider: provider.to_string(),
+            base_url: None,
+            api_key: "secret-key-123".to_string(),
+            model: "model-name".to_string(),
+            input_price_per_million: None,
+            output_price_per_million: None,
+        }
+        .validate()
+        .unwrap();
+    }
+}
+
+#[test]
+fn rig_chat_config_rejects_unsupported_provider() {
+    let config = RigChatConfig {
+        provider: "unknown".to_string(),
+        base_url: None,
+        api_key: "secret-key-123".to_string(),
+        model: "model-name".to_string(),
+        input_price_per_million: None,
+        output_price_per_million: None,
+    };
+
+    let err = config.validate().unwrap_err();
+    assert!(matches!(err, AppError::Config(_)));
+    assert!(err.to_string().contains("unsupported chat provider"));
+    assert!(!err.to_string().contains("secret-key-123"));
 }
 
 #[test]
@@ -133,6 +172,8 @@ fn rig_chat_config_rejects_empty_provider() {
         base_url: None,
         api_key: "secret-key-123".to_string(),
         model: "model-name".to_string(),
+        input_price_per_million: None,
+        output_price_per_million: None,
     };
 
     let err = config.validate().unwrap_err();
@@ -147,6 +188,8 @@ fn rig_chat_config_rejects_empty_api_key() {
         base_url: None,
         api_key: "\t".to_string(),
         model: "model-name".to_string(),
+        input_price_per_million: None,
+        output_price_per_million: None,
     };
 
     let err = config.validate().unwrap_err();
@@ -161,9 +204,81 @@ fn rig_chat_config_rejects_empty_model() {
         base_url: None,
         api_key: "secret-key-123".to_string(),
         model: "\n  ".to_string(),
+        input_price_per_million: None,
+        output_price_per_million: None,
     };
 
     let err = config.validate().unwrap_err();
     assert!(matches!(err, AppError::Config(_)));
     assert!(err.to_string().contains("chat model is required"));
+}
+
+#[test]
+fn rig_chat_config_from_settings_normalizes_values() {
+    let config = rig_chat_config_from_settings(&AppSettings {
+        github_client_id: None,
+        github_client_secret: None,
+        github_token: None,
+        chat_provider: Some(" openai-compatible ".to_string()),
+        chat_base_url: Some(" https://api.example.test/v1 ".to_string()),
+        chat_api_key: Some(" secret-key-123 ".to_string()),
+        chat_model: Some(" gpt-4.1-mini ".to_string()),
+        embedding_provider: None,
+        embedding_base_url: None,
+        embedding_api_key: None,
+        embedding_model: None,
+        input_price_per_million: Some(0.15),
+        output_price_per_million: Some(0.60),
+    })
+    .unwrap();
+
+    assert_eq!(config.provider, "openai-compatible");
+    assert_eq!(config.base_url.as_deref(), Some("https://api.example.test/v1"));
+    assert_eq!(config.api_key, "secret-key-123");
+    assert_eq!(config.model, "gpt-4.1-mini");
+    assert_eq!(config.input_price_per_million, Some(0.15));
+    assert_eq!(config.output_price_per_million, Some(0.60));
+}
+
+#[test]
+fn rig_chat_config_from_settings_rejects_missing_required_fields() {
+    let err = rig_chat_config_from_settings(&AppSettings {
+        github_client_id: None,
+        github_client_secret: None,
+        github_token: None,
+        chat_provider: Some("openai-compatible".to_string()),
+        chat_base_url: None,
+        chat_api_key: Some("  ".to_string()),
+        chat_model: Some("gpt-4.1-mini".to_string()),
+        embedding_provider: None,
+        embedding_base_url: None,
+        embedding_api_key: None,
+        embedding_model: None,
+        input_price_per_million: None,
+        output_price_per_million: None,
+    })
+    .unwrap_err();
+
+    assert!(matches!(err, AppError::Config(_)));
+    assert!(err.to_string().contains("chat api key is required"));
+}
+
+#[test]
+fn openai_usage_mapping_derives_output_tokens() {
+    let usage = map_openai_usage(100, 175, Some(1.0), Some(3.0));
+
+    assert_eq!(usage.input_tokens, Some(100));
+    assert_eq!(usage.output_tokens, Some(75));
+    assert_eq!(usage.total_tokens, Some(175));
+    assert_eq!(usage.input_price_per_million, Some(1.0));
+    assert_eq!(usage.output_price_per_million, Some(3.0));
+}
+
+#[test]
+fn anthropic_usage_mapping_includes_cache_tokens() {
+    let usage = map_anthropic_usage(100, Some(20), Some(5), 50, Some(1.0), Some(3.0));
+
+    assert_eq!(usage.input_tokens, Some(125));
+    assert_eq!(usage.output_tokens, Some(50));
+    assert_eq!(usage.total_tokens, Some(175));
 }
