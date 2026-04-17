@@ -13,7 +13,7 @@ The first version prioritizes automatic GitHub Star synchronization, automatic A
 ## Confirmed Product Decisions
 
 - Primary use case: automatically sync GitHub Stars and use AI to classify and analyze them.
-- First version uses GitHub OAuth Device Flow for login.
+- First version uses GitHub OAuth web application flow with PKCE and a fixed local callback URL for login.
 - AI analysis starts with cloud LLM APIs, with architecture compatible with future local model support.
 - AI calls use `rig-core`.
 - Vector search uses `rig-lancedb` and LanceDB.
@@ -42,9 +42,21 @@ The application follows the Tauri 2 desktop model:
 
 The frontend does not directly call GitHub, LLM APIs, SQLite, or LanceDB. It calls Rust Tauri commands. Rust owns synchronization, persistence, AI calls, task execution, and search.
 
+### GitHub Login
+
+GitHub login uses the OAuth web application flow with PKCE. The desktop app opens the system browser to GitHub's authorization page, listens on a fixed local callback URL, validates the `state`, and exchanges the returned `code` for an access token using both the OAuth app `client_secret` and the PKCE `code_verifier`.
+
+The fixed callback URL for v1 is:
+
+```text
+http://127.0.0.1:38081/github/oauth/callback
+```
+
+Because GitHub OAuth apps still require a client secret for the authorization code exchange, the app stores the GitHub OAuth client ID and client secret locally on the machine alongside the resulting user token. This matches the product decision that credentials are stored locally without encryption in v1.
+
 ### Rust Modules
 
-- `github`: GitHub OAuth Device Flow, Star pagination, repository metadata, README, issues, pull request, and release context fetching.
+- `github`: GitHub OAuth web login with PKCE and a fixed local callback listener, Star pagination, repository metadata, README, issues, pull request, and release context fetching.
 - `storage`: SQLite migrations, repositories, accounts, analyses, collections, tasks, usage records, and settings.
 - `ai`: `rig-core` chat model and embedding model configuration, request execution, response parsing, and usage recording.
 - `analysis`: repository analysis, collection generation, and collection summary orchestration.
@@ -57,6 +69,7 @@ The frontend does not directly call GitHub, LLM APIs, SQLite, or LanceDB. It cal
 SQLite stores authoritative business data:
 
 - GitHub account and token.
+- GitHub OAuth app client ID and client secret.
 - Repository metadata and Star status.
 - README summaries and repository context.
 - AI analysis results.
@@ -77,8 +90,8 @@ SQLite stores `vector_doc_id` mappings so vector search results can resolve back
 ## Core User Flow
 
 1. User opens the application.
-2. If GitHub is not configured, the app starts GitHub OAuth Device Flow.
-3. After login, the GitHub token is saved locally and a default account is created.
+2. If GitHub is not configured, the app starts GitHub OAuth web login with PKCE and opens the system browser.
+3. After login completes through the fixed local callback URL, the GitHub token is saved locally and a default account is created.
 4. If AI provider or embedding provider configuration is missing, the app prompts the user to configure models before starting analysis.
 5. The backend automatically starts full Star synchronization.
 6. The backend fetches Star pages, repository metadata, README content, and repository activity context.

@@ -29,3 +29,15 @@ pub struct GitHubRepository {
     pub updated_at: String,
     pub pushed_at: Option<String>,
 }
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GitHubAuthenticatedUser {
+    pub login: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GitHubAccessToken {
+    pub access_token: String,
+    pub token_type: String,
+    pub scope: String,
+}

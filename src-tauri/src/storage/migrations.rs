@@ -22,6 +22,7 @@ pub async fn run(pool: &SqlitePool) -> AppResult<()> {
             stars INTEGER NOT NULL DEFAULT 0,
             forks INTEGER NOT NULL DEFAULT 0,
             html_url TEXT NOT NULL,
+            is_starred INTEGER NOT NULL DEFAULT 1,
             synced_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
             UNIQUE(account_id, github_id)
         )"#,
@@ -48,6 +49,8 @@ pub async fn run(pool: &SqlitePool) -> AppResult<()> {
         )"#,
         r#"CREATE TABLE IF NOT EXISTS app_settings (
             id INTEGER PRIMARY KEY CHECK (id = 1),
+            github_client_id TEXT,
+            github_client_secret TEXT,
             github_token TEXT,
             chat_provider TEXT,
             chat_base_url TEXT,
@@ -134,6 +137,38 @@ pub async fn run(pool: &SqlitePool) -> AppResult<()> {
             .await
             .map_err(|err| AppError::Storage(err.to_string()))?;
     }
+
+    ensure_column(pool, "repositories", "is_starred", "INTEGER NOT NULL DEFAULT 1").await?;
+    ensure_column(pool, "app_settings", "github_client_id", "TEXT").await?;
+    ensure_column(pool, "app_settings", "github_client_secret", "TEXT").await?;
+
+    Ok(())
+}
+
+async fn ensure_column(
+    pool: &SqlitePool,
+    table_name: &str,
+    column_name: &str,
+    column_def: &str,
+) -> AppResult<()> {
+    let pragma = format!("PRAGMA table_info({table_name})");
+    let columns = sqlx::query_as::<_, (i64, String, String, i64, Option<String>, i64)>(&pragma)
+        .fetch_all(pool)
+        .await
+        .map_err(|err| AppError::Storage(err.to_string()))?;
+
+    if columns
+        .iter()
+        .any(|(_, name, _, _, _, _)| name == column_name)
+    {
+        return Ok(());
+    }
+
+    let alter = format!("ALTER TABLE {table_name} ADD COLUMN {column_name} {column_def}");
+    sqlx::query(&alter)
+        .execute(pool)
+        .await
+        .map_err(|err| AppError::Storage(err.to_string()))?;
 
     Ok(())
 }

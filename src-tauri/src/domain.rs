@@ -63,6 +63,7 @@ pub struct Repository {
     pub stars: i64,
     pub forks: i64,
     pub html_url: String,
+    pub is_starred: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

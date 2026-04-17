@@ -22,7 +22,7 @@ pub struct StoredTask {
     pub last_error: Option<String>,
 }
 
-fn task_kind_to_db_value(kind: TaskKind) -> &'static str {
+pub(crate) fn task_kind_to_db_value(kind: TaskKind) -> &'static str {
     match kind {
         TaskKind::SyncStars => "sync_stars",
         TaskKind::FetchRepoContext => "fetch_repo_context",
@@ -100,19 +100,34 @@ impl Db {
             return Ok(None);
         };
 
-        let kind = task_kind_from_db_value(&kind)?;
-        let status = task_status_from_db_value(&status)?;
-        let payload = serde_json::from_str(&payload_json)
-            .map_err(|err| AppError::Storage(format!("failed to parse task payload for task {id}: {err}")))?;
-
-        Ok(Some(StoredTask {
+        Ok(Some(stored_task_from_row(
             id,
             kind,
             status,
-            payload,
+            payload_json,
             retry_count,
             last_error,
-        }))
+        )?))
+    }
+
+    pub async fn claim_task(&self, id: i64) -> AppResult<Option<StoredTask>> {
+        let row: Option<(i64, String, String, String, i64, Option<String>)> = sqlx::query_as(
+            r#"UPDATE tasks
+            SET status = 'running', started_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP
+            WHERE id = ?1 AND status = 'pending'
+            RETURNING id, kind, status, payload_json, retry_count, last_error"#,
+        )
+        .bind(id)
+        .fetch_optional(self.pool())
+        .await
+        .map_err(|err| AppError::Storage(err.to_string()))?;
+
+        row.map(
+            |(id, kind, status, payload_json, retry_count, last_error)| {
+                stored_task_from_row(id, kind, status, payload_json, retry_count, last_error)
+            },
+        )
+        .transpose()
     }
 
     pub async fn recover_interrupted_tasks(&self) -> AppResult<u64> {
@@ -134,23 +149,36 @@ impl Db {
         .await
         .map_err(|err| AppError::Storage(err.to_string()))?;
 
-        row.map(|(id, kind, status, payload_json, retry_count, last_error)| {
-            let kind = task_kind_from_db_value(&kind)?;
-            let status = task_status_from_db_value(&status)?;
-            let payload =
-                serde_json::from_str(&payload_json).map_err(|err| AppError::Storage(format!(
-                    "failed to parse task payload for task {id}: {err}"
-                )))?;
-            Ok(StoredTask {
-                id,
-                kind,
-                status,
-                payload,
-                retry_count,
-                last_error,
-            })
-        })
+        row.map(
+            |(id, kind, status, payload_json, retry_count, last_error)| {
+                stored_task_from_row(id, kind, status, payload_json, retry_count, last_error)
+            },
+        )
         .transpose()
+    }
+
+    pub async fn has_active_repository_task(
+        &self,
+        kind: TaskKind,
+        repository_id: i64,
+    ) -> AppResult<bool> {
+        let row = sqlx::query_as::<_, (i64,)>(
+            r#"SELECT 1
+            FROM tasks
+            WHERE kind = ?1
+              AND status IN ('pending', 'running')
+              AND json_extract(payload_json, '$.repository_id') = ?2
+            LIMIT 1"#,
+        )
+        .bind(task_kind_to_db_value(kind))
+        .bind(repository_id)
+        .fetch_optional(self.pool())
+        .await
+        .map_err(|err| AppError::Storage(format!(
+            "check active task for repository {repository_id}: {err}"
+        )))?;
+
+        Ok(row.is_some())
     }
 
     pub async fn mark_task_succeeded(&self, id: i64) -> AppResult<()> {
@@ -181,4 +209,28 @@ impl Db {
         }
         Ok(())
     }
+}
+
+fn stored_task_from_row(
+    id: i64,
+    kind: String,
+    status: String,
+    payload_json: String,
+    retry_count: i64,
+    last_error: Option<String>,
+) -> AppResult<StoredTask> {
+    let kind = task_kind_from_db_value(&kind)?;
+    let status = task_status_from_db_value(&status)?;
+    let payload = serde_json::from_str(&payload_json).map_err(|err| {
+        AppError::Storage(format!("failed to parse task payload for task {id}: {err}"))
+    })?;
+
+    Ok(StoredTask {
+        id,
+        kind,
+        status,
+        payload,
+        retry_count,
+        last_error,
+    })
 }

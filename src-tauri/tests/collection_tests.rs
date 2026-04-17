@@ -18,6 +18,7 @@ async fn seed_repository(
         stars: 1,
         forks: 1,
         html_url: format!("https://github.com/{owner}/{name}"),
+        is_starred: true,
     })
     .await
     .unwrap()

@@ -30,7 +30,11 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             commands::get_dashboard,
-            commands::get_settings
+            commands::get_settings,
+            commands::save_settings,
+            commands::start_github_login,
+            commands::sync_github_stars,
+            commands::semantic_search
         ])
         .plugin(tauri_plugin_opener::init())
         .run(tauri::generate_context!())

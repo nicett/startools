@@ -4,6 +4,8 @@ use startools_lib::storage::{AppSettings, Db, RepositoryInput, SettingsInput, Us
 async fn settings_round_trip_stores_local_plaintext_credentials() {
     let db = Db::in_memory().await.unwrap();
     db.upsert_settings(SettingsInput {
+        github_client_id: Some("Iv1.local".to_string()),
+        github_client_secret: Some("ghs_local".to_string()),
         github_token: Some("gho_local".to_string()),
         chat_provider: Some("openai-compatible".to_string()),
         chat_base_url: Some("https://api.example.test/v1".to_string()),
@@ -20,6 +22,8 @@ async fn settings_round_trip_stores_local_plaintext_credentials() {
     .unwrap();
 
     let settings = db.get_settings().await.unwrap().unwrap();
+    assert_eq!(settings.github_client_id.as_deref(), Some("Iv1.local"));
+    assert_eq!(settings.github_client_secret.as_deref(), Some("ghs_local"));
     assert_eq!(settings.github_token.as_deref(), Some("gho_local"));
     assert_eq!(settings.chat_model.as_deref(), Some("gpt-test"));
 }
@@ -39,6 +43,7 @@ async fn repository_upsert_uses_account_and_github_id_identity() {
         stars: 100,
         forks: 10,
         html_url: "https://github.com/tauri-apps/tauri".to_string(),
+        is_starred: true,
     })
     .await
     .unwrap();
@@ -53,6 +58,7 @@ async fn repository_upsert_uses_account_and_github_id_identity() {
         stars: 101,
         forks: 11,
         html_url: "https://github.com/tauri-apps/tauri".to_string(),
+        is_starred: false,
     })
     .await
     .unwrap();
@@ -60,6 +66,7 @@ async fn repository_upsert_uses_account_and_github_id_identity() {
     assert_eq!(id, id2);
     let repo = db.get_repository(id).await.unwrap().unwrap();
     assert_eq!(repo.stars, 101);
+    assert!(!repo.is_starred);
 }
 
 #[tokio::test]
@@ -122,6 +129,8 @@ async fn usage_totals_keep_token_sum_when_pricing_or_breakdown_is_missing() {
 #[test]
 fn app_settings_serialization_omits_secrets_and_debug_redacts_them() {
     let settings = AppSettings {
+        github_client_id: Some("Iv1.local".to_string()),
+        github_client_secret: Some("ghs_local".to_string()),
         github_token: Some("gho_local".to_string()),
         chat_provider: Some("openai-compatible".to_string()),
         chat_base_url: Some("https://api.example.test/v1".to_string()),
@@ -137,12 +146,15 @@ fn app_settings_serialization_omits_secrets_and_debug_redacts_them() {
 
     let value = serde_json::to_value(&settings).unwrap();
     assert_eq!(value["chat_model"], "gpt-test");
+    assert_eq!(value["github_client_id"], "Iv1.local");
+    assert!(value.get("github_client_secret").is_none());
     assert!(value.get("github_token").is_none());
     assert!(value.get("chat_api_key").is_none());
     assert!(value.get("embedding_api_key").is_none());
 
     let debug = format!("{settings:?}");
     assert!(debug.contains("<redacted>"));
+    assert!(!debug.contains("ghs_local"));
     assert!(!debug.contains("gho_local"));
     assert!(!debug.contains("sk-local"));
     assert!(!debug.contains("emb-local"));

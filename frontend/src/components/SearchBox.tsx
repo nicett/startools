@@ -1,3 +1,5 @@
+import { useTranslation } from "react-i18next";
+
 export function SearchBox({
   query,
   onQueryChange,
@@ -11,6 +13,8 @@ export function SearchBox({
   isSubmitDisabled: boolean;
   hintId: string;
 }) {
+  const { t } = useTranslation();
+
   return (
     <form
       className="flex flex-col gap-2"
@@ -23,24 +27,24 @@ export function SearchBox({
     >
       <div className="flex gap-2">
         <label className="flex-1" htmlFor="semantic-search-query">
-          <span className="sr-only">Semantic search query</span>
+          <span className="sr-only">{t("search.ariaLabel")}</span>
           <input
-            aria-label="Semantic search query"
+            aria-label={t("search.ariaLabel")}
             aria-describedby={hintId}
             className="min-h-10 w-full rounded-md border bg-background px-3 text-sm"
             id="semantic-search-query"
             onChange={(event) => onQueryChange(event.target.value)}
-            placeholder="Search your stars semantically"
+            placeholder={t("search.placeholder")}
             type="search"
             value={query}
           />
         </label>
         <button className="rounded-md border px-4 text-sm disabled:cursor-not-allowed disabled:opacity-60" disabled={isSubmitDisabled} type="submit">
-          Search
+          {t("search.submit")}
         </button>
       </div>
       <p className="text-sm text-muted-foreground" id={hintId}>
-        Semantic search execution will be available in Task 13.
+        {t("search.hint")}
       </p>
     </form>
   );

@@ -1,9 +1,31 @@
 use serde::{Deserialize, Serialize};
-use tauri::State;
+use tauri::{AppHandle, State};
+use tauri_plugin_opener::OpenerExt;
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    net::TcpListener,
+    time::{timeout, Duration},
+};
+use url::Url;
 
 use crate::app_state::AppState;
 use crate::error::{AppError, AppResult, CommandError};
-use crate::storage::Db;
+use crate::github::{
+    create_login_session, sync_starred_repositories, GitHubClient, GitHubOAuthClient,
+    SyncStarsResult,
+};
+use crate::storage::{AppSettings, Db, NewTask, SettingsInput};
+
+const GITHUB_CALLBACK_ADDR: &str = "127.0.0.1:38081";
+const GITHUB_CALLBACK_URL: &str = "http://127.0.0.1:38081/github/oauth/callback";
+const GITHUB_CALLBACK_PATH: &str = "/github/oauth/callback";
+const GITHUB_LOGIN_TIMEOUT_SECS: u64 = 300;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct EmbeddedGitHubOAuthConfig {
+    client_id: Option<&'static str>,
+    client_secret: Option<&'static str>,
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DashboardPayload {
@@ -22,6 +44,31 @@ pub struct SettingsPayload {
     pub local_credentials_notice: String,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SearchResultPayload {
+    pub entity_type: String,
+    pub entity_id: i64,
+    pub title: String,
+    pub summary: String,
+    pub match_source: String,
+    pub score: Option<f32>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GitHubLoginPayload {
+    pub github_login: String,
+    pub sync: SyncStarsResult,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+struct GitHubCallbackQuery {
+    code: Option<String>,
+    state: Option<String>,
+    error: Option<String>,
+    error_description: Option<String>,
+    accept_language: Option<String>,
+}
+
 impl SettingsPayload {
     pub fn empty() -> Self {
         Self {
@@ -35,11 +82,25 @@ impl SettingsPayload {
 
 pub async fn load_dashboard_payload(db: &Db) -> AppResult<DashboardPayload> {
     let usage = db.usage_totals().await?;
+    let collections_count = sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM collections")
+        .fetch_one(db.pool())
+        .await
+        .map_err(|err| AppError::Storage(format!("count collections: {err}")))?;
+    let repositories_count =
+        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM repositories WHERE is_starred = 1")
+            .fetch_one(db.pool())
+            .await
+            .map_err(|err| AppError::Storage(format!("count starred repositories: {err}")))?;
+    let failed_tasks_count =
+        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM tasks WHERE status = 'failed'")
+            .fetch_one(db.pool())
+            .await
+            .map_err(|err| AppError::Storage(format!("count failed tasks: {err}")))?;
 
     Ok(DashboardPayload {
-        collections_count: 0,
-        repositories_count: 0,
-        failed_tasks_count: 0,
+        collections_count,
+        repositories_count,
+        failed_tasks_count,
         total_tokens: usage.total_tokens,
         estimated_cost_usd: usage.estimated_cost_usd,
     })
@@ -69,6 +130,347 @@ fn sanitize_command_error(error: AppError, message: &str) -> CommandError {
     error
 }
 
+fn callback_locale(accept_language: Option<&str>) -> &'static str {
+    if accept_language
+        .unwrap_or_default()
+        .to_ascii_lowercase()
+        .contains("zh")
+    {
+        "zh-CN"
+    } else {
+        "en"
+    }
+}
+
+fn github_callback_html(success: bool, accept_language: Option<&str>) -> &'static str {
+    match (success, callback_locale(accept_language)) {
+        (true, "zh-CN") => {
+            "<html><body><h1>GitHub 登录完成</h1><p>可以返回 StarTools 继续操作。</p></body></html>"
+        }
+        (false, "zh-CN") => {
+            "<html><body><h1>GitHub 登录失败</h1><p>请返回 StarTools 后重试。</p></body></html>"
+        }
+        (true, _) => {
+            "<html><body><h1>GitHub login complete</h1><p>You can return to StarTools.</p></body></html>"
+        }
+        (false, _) => {
+            "<html><body><h1>GitHub login failed</h1><p>Return to StarTools and try again.</p></body></html>"
+        }
+    }
+}
+
+fn embedded_github_oauth_config() -> EmbeddedGitHubOAuthConfig {
+    EmbeddedGitHubOAuthConfig {
+        client_id: non_empty(option_env!("STARTOOLS_GITHUB_CLIENT_ID")),
+        client_secret: non_empty(option_env!("STARTOOLS_GITHUB_CLIENT_SECRET")),
+    }
+}
+
+fn resolve_github_oauth_credentials(
+    settings: Option<AppSettings>,
+    embedded: EmbeddedGitHubOAuthConfig,
+) -> Option<(String, String)> {
+    if let (Some(client_id), Some(client_secret)) = (embedded.client_id, embedded.client_secret) {
+        return Some((client_id.to_string(), client_secret.to_string()));
+    }
+
+    let settings = settings?;
+    let client_id = non_empty(settings.github_client_id.as_deref())?;
+    let client_secret = non_empty(settings.github_client_secret.as_deref())?;
+
+    Some((client_id.to_string(), client_secret.to_string()))
+}
+
+pub async fn semantic_search_payloads(query: &str) -> AppResult<Vec<SearchResultPayload>> {
+    if query.trim().is_empty() {
+        return Ok(vec![]);
+    }
+
+    Ok(vec![])
+}
+
+async fn save_settings_payload(db: &Db, input: SettingsInput) -> AppResult<SettingsPayload> {
+    let merged = merge_settings(db.get_settings().await?, input);
+    db.upsert_settings(merged).await?;
+    load_settings_payload(db).await
+}
+
+async fn sync_github_stars_payload(db: &Db) -> AppResult<SyncStarsResult> {
+    let settings = db
+        .get_settings()
+        .await?
+        .ok_or_else(|| AppError::Config("GitHub is not configured".to_string()))?;
+    let github_token = non_empty(settings.github_token.as_deref()).ok_or_else(|| {
+        AppError::Config("GitHub token is missing; sign in before syncing".to_string())
+    })?;
+
+    let task_id = db
+        .enqueue_task(NewTask {
+            kind: crate::domain::TaskKind::SyncStars,
+            payload: serde_json::json!({ "source": "manual" }),
+        })
+        .await?;
+    let claimed = db.claim_task(task_id).await?;
+    if claimed.is_none() {
+        return Err(AppError::Storage(format!(
+            "could not start sync task {task_id}"
+        )));
+    }
+
+    let client = GitHubClient::new(github_token.to_string());
+    let result = sync_starred_repositories(db, &client).await;
+
+    match result {
+        Ok(result) => {
+            db.mark_task_succeeded(task_id).await?;
+            Ok(result)
+        }
+        Err(error) => {
+            let message = error.to_string();
+            let _ = db.mark_task_failed(task_id, &message).await;
+            Err(error)
+        }
+    }
+}
+
+async fn github_login_payload(app: &AppHandle, db: &Db) -> AppResult<GitHubLoginPayload> {
+    let settings = db.get_settings().await?;
+    let (client_id, client_secret) =
+        resolve_github_oauth_credentials(settings, embedded_github_oauth_config()).ok_or_else(
+            || AppError::Config("GitHub sign-in is unavailable in this build".to_string()),
+        )?;
+
+    let oauth_client = GitHubOAuthClient::new(
+        client_id,
+        client_secret,
+        GITHUB_CALLBACK_URL.to_string(),
+    );
+    let session = create_login_session();
+    let authorize_url = oauth_client.authorize_url(&session.state, &session.code_challenge)?;
+    let listener = TcpListener::bind(GITHUB_CALLBACK_ADDR)
+        .await
+        .map_err(|err| {
+            AppError::Config(format!(
+                "GitHub OAuth callback port 38081 is unavailable: {err}"
+            ))
+        })?;
+
+    app.opener()
+        .open_url(authorize_url.as_str(), None::<&str>)
+        .map_err(|err| AppError::Config(format!("Failed to open GitHub login in browser: {err}")))?;
+
+    let (mut stream, callback) = accept_github_callback(listener).await?;
+    let accept_language = callback.accept_language.clone();
+    let outcome = finish_github_login(db, &oauth_client, &session, callback).await;
+
+    let (status_code, body) = match &outcome {
+        Ok(_) => (200, github_callback_html(true, accept_language.as_deref())),
+        Err(_) => (400, github_callback_html(false, accept_language.as_deref())),
+    };
+    let _ = write_html_response(&mut stream, status_code, body).await;
+
+    outcome
+}
+
+async fn finish_github_login(
+    db: &Db,
+    oauth_client: &GitHubOAuthClient,
+    session: &crate::github::GitHubLoginSession,
+    callback: GitHubCallbackQuery,
+) -> AppResult<GitHubLoginPayload> {
+    if let Some(error) = callback.error {
+        let description = callback.error_description.unwrap_or_default();
+        let message = if description.trim().is_empty() {
+            format!("GitHub login failed: {error}")
+        } else {
+            format!("GitHub login failed: {error}: {description}")
+        };
+        return Err(AppError::GitHub(message));
+    }
+
+    let code = callback
+        .code
+        .as_deref()
+        .filter(|code| !code.trim().is_empty())
+        .ok_or_else(|| AppError::GitHub("GitHub login failed: missing authorization code".to_string()))?;
+    let state = callback
+        .state
+        .as_deref()
+        .filter(|state| !state.trim().is_empty())
+        .ok_or_else(|| AppError::GitHub("GitHub login failed: missing state".to_string()))?;
+
+    if state != session.state {
+        return Err(AppError::GitHub(
+            "GitHub login failed: state validation failed".to_string(),
+        ));
+    }
+
+    let access_token = oauth_client
+        .exchange_code(code, &session.code_verifier)
+        .await?;
+    let client = GitHubClient::new(access_token.access_token.clone());
+    let user = client.fetch_current_user().await?;
+    persist_settings_patch(
+        db,
+        SettingsInput {
+            github_client_id: None,
+            github_client_secret: None,
+            github_token: Some(access_token.access_token),
+            chat_provider: None,
+            chat_base_url: None,
+            chat_api_key: None,
+            chat_model: None,
+            embedding_provider: None,
+            embedding_base_url: None,
+            embedding_api_key: None,
+            embedding_model: None,
+            input_price_per_million: None,
+            output_price_per_million: None,
+        },
+    )
+    .await?;
+    db.upsert_account(&user.login, client.token()).await?;
+    let sync = sync_github_stars_payload(db).await?;
+
+    Ok(GitHubLoginPayload {
+        github_login: user.login,
+        sync,
+    })
+}
+
+async fn accept_github_callback(
+    listener: TcpListener,
+) -> AppResult<(tokio::net::TcpStream, GitHubCallbackQuery)> {
+    let (mut stream, _) = timeout(Duration::from_secs(GITHUB_LOGIN_TIMEOUT_SECS), listener.accept())
+        .await
+        .map_err(|_| AppError::GitHub("GitHub login timed out waiting for browser callback".to_string()))?
+        .map_err(|err| AppError::GitHub(format!("GitHub callback failed: {err}")))?;
+
+    let mut buffer = vec![0_u8; 8192];
+    let bytes_read = timeout(Duration::from_secs(10), stream.read(&mut buffer))
+        .await
+        .map_err(|_| AppError::GitHub("GitHub callback timed out while reading request".to_string()))?
+        .map_err(|err| AppError::GitHub(format!("GitHub callback read failed: {err}")))?;
+
+    let request = String::from_utf8_lossy(&buffer[..bytes_read]).to_string();
+    let request_line = request
+        .lines()
+        .next()
+        .ok_or_else(|| AppError::GitHub("GitHub callback was empty".to_string()))?;
+    let mut parts = request_line.split_whitespace();
+    let method = parts.next().unwrap_or_default();
+    let target = parts.next().unwrap_or_default();
+
+    if method != "GET" {
+        return Err(AppError::GitHub("GitHub callback used an unsupported method".to_string()));
+    }
+
+    let url = Url::parse(&format!("http://127.0.0.1{target}"))
+        .map_err(|err| AppError::GitHub(format!("GitHub callback URL was invalid: {err}")))?;
+    if url.path() != GITHUB_CALLBACK_PATH {
+        return Err(AppError::GitHub("GitHub callback path did not match".to_string()));
+    }
+
+    let callback = GitHubCallbackQuery {
+        code: url
+            .query_pairs()
+            .find(|(key, _)| key == "code")
+            .map(|(_, value)| value.to_string()),
+        state: url
+            .query_pairs()
+            .find(|(key, _)| key == "state")
+            .map(|(_, value)| value.to_string()),
+        error: url
+            .query_pairs()
+            .find(|(key, _)| key == "error")
+            .map(|(_, value)| value.to_string()),
+        error_description: url
+            .query_pairs()
+            .find(|(key, _)| key == "error_description")
+            .map(|(_, value)| value.to_string()),
+        accept_language: request
+            .lines()
+            .skip(1)
+            .take_while(|line| !line.trim().is_empty())
+            .find_map(|line| {
+                let (name, value) = line.split_once(':')?;
+                if name.eq_ignore_ascii_case("accept-language") {
+                    Some(value.trim().to_string())
+                } else {
+                    None
+                }
+            }),
+    };
+
+    Ok((stream, callback))
+}
+
+async fn write_html_response(
+    stream: &mut tokio::net::TcpStream,
+    status_code: u16,
+    body: &str,
+) -> AppResult<()> {
+    let reason = match status_code {
+        200 => "OK",
+        400 => "Bad Request",
+        _ => "OK",
+    };
+    let response = format!(
+        "HTTP/1.1 {status_code} {reason}\r\ncontent-type: text/html; charset=utf-8\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+        body.len()
+    );
+    stream
+        .write_all(response.as_bytes())
+        .await
+        .map_err(|err| AppError::GitHub(format!("write GitHub callback response: {err}")))?;
+    Ok(())
+}
+
+async fn persist_settings_patch(db: &Db, patch: SettingsInput) -> AppResult<()> {
+    let merged = merge_settings(db.get_settings().await?, patch);
+    db.upsert_settings(merged).await
+}
+
+fn merge_settings(existing: Option<AppSettings>, patch: SettingsInput) -> SettingsInput {
+    let existing = existing.unwrap_or(AppSettings {
+        github_client_id: None,
+        github_client_secret: None,
+        github_token: None,
+        chat_provider: None,
+        chat_base_url: None,
+        chat_api_key: None,
+        chat_model: None,
+        embedding_provider: None,
+        embedding_base_url: None,
+        embedding_api_key: None,
+        embedding_model: None,
+        input_price_per_million: None,
+        output_price_per_million: None,
+    });
+
+    SettingsInput {
+        github_client_id: patch.github_client_id.or(existing.github_client_id),
+        github_client_secret: patch.github_client_secret.or(existing.github_client_secret),
+        github_token: patch.github_token.or(existing.github_token),
+        chat_provider: patch.chat_provider.or(existing.chat_provider),
+        chat_base_url: patch.chat_base_url.or(existing.chat_base_url),
+        chat_api_key: patch.chat_api_key.or(existing.chat_api_key),
+        chat_model: patch.chat_model.or(existing.chat_model),
+        embedding_provider: patch.embedding_provider.or(existing.embedding_provider),
+        embedding_base_url: patch.embedding_base_url.or(existing.embedding_base_url),
+        embedding_api_key: patch.embedding_api_key.or(existing.embedding_api_key),
+        embedding_model: patch.embedding_model.or(existing.embedding_model),
+        input_price_per_million: patch.input_price_per_million.or(existing.input_price_per_million),
+        output_price_per_million: patch.output_price_per_million.or(existing.output_price_per_million),
+    }
+}
+
+fn non_empty(value: Option<&str>) -> Option<&str> {
+    value
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+}
+
 #[tauri::command]
 pub async fn get_dashboard(state: State<'_, AppState>) -> Result<DashboardPayload, CommandError> {
     load_dashboard_payload(&state.db)
@@ -83,10 +485,55 @@ pub async fn get_settings(state: State<'_, AppState>) -> Result<SettingsPayload,
         .map_err(|error| sanitize_command_error(error, "Failed to load settings"))
 }
 
+#[tauri::command]
+pub async fn save_settings(
+    state: State<'_, AppState>,
+    input: SettingsInput,
+) -> Result<SettingsPayload, CommandError> {
+    save_settings_payload(&state.db, input)
+        .await
+        .map_err(|error| sanitize_command_error(error, "Failed to save settings"))
+}
+
+#[tauri::command]
+pub async fn start_github_login(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<GitHubLoginPayload, CommandError> {
+    github_login_payload(&app, &state.db)
+        .await
+        .map_err(|error| sanitize_command_error(error, "Failed to sign in with GitHub"))
+}
+
+#[tauri::command]
+pub async fn sync_github_stars(
+    state: State<'_, AppState>,
+) -> Result<SyncStarsResult, CommandError> {
+    sync_github_stars_payload(&state.db)
+        .await
+        .map_err(|error| sanitize_command_error(error, "Failed to sync GitHub stars"))
+}
+
+#[tauri::command]
+pub async fn semantic_search(
+    _state: State<'_, AppState>,
+    query: String,
+) -> Result<Vec<SearchResultPayload>, CommandError> {
+    semantic_search_payloads(&query)
+        .await
+        .map_err(|error| sanitize_command_error(error, "Failed to search repositories"))
+}
+
 #[cfg(test)]
 mod tests {
-    use super::sanitize_command_error;
-    use crate::error::AppError;
+    use super::{
+        callback_locale, github_callback_html, merge_settings, non_empty,
+        resolve_github_oauth_credentials, sanitize_command_error, EmbeddedGitHubOAuthConfig,
+    };
+    use crate::{
+        error::AppError,
+        storage::{AppSettings, SettingsInput},
+    };
 
     #[test]
     fn sanitize_command_error_preserves_kind_and_replaces_storage_details() {
@@ -112,5 +559,130 @@ mod tests {
         assert_eq!(error.message, "Failed to load settings");
         assert!(!error.message.contains("/private/backend/path"));
         assert!(!error.message.contains("invalid base dir"));
+    }
+
+    #[test]
+    fn merge_settings_preserves_existing_values_when_patch_field_is_none() {
+        let merged = merge_settings(
+            Some(AppSettings {
+                github_client_id: Some("Iv1.local".to_string()),
+                github_client_secret: Some("ghs_local".to_string()),
+                github_token: Some("gho_local".to_string()),
+                chat_provider: Some("openai-compatible".to_string()),
+                chat_base_url: None,
+                chat_api_key: None,
+                chat_model: Some("gpt-test".to_string()),
+                embedding_provider: None,
+                embedding_base_url: None,
+                embedding_api_key: None,
+                embedding_model: None,
+                input_price_per_million: None,
+                output_price_per_million: None,
+            }),
+            SettingsInput {
+                github_client_id: None,
+                github_client_secret: None,
+                github_token: Some("gho_new".to_string()),
+                chat_provider: None,
+                chat_base_url: None,
+                chat_api_key: None,
+                chat_model: None,
+                embedding_provider: None,
+                embedding_base_url: None,
+                embedding_api_key: None,
+                embedding_model: None,
+                input_price_per_million: None,
+                output_price_per_million: None,
+            },
+        );
+
+        assert_eq!(merged.github_client_id.as_deref(), Some("Iv1.local"));
+        assert_eq!(merged.github_client_secret.as_deref(), Some("ghs_local"));
+        assert_eq!(merged.github_token.as_deref(), Some("gho_new"));
+        assert_eq!(merged.chat_model.as_deref(), Some("gpt-test"));
+    }
+
+    #[test]
+    fn non_empty_trims_whitespace() {
+        assert_eq!(non_empty(Some("  value  ")), Some("value"));
+        assert_eq!(non_empty(Some("   ")), None);
+        assert_eq!(non_empty(None), None);
+    }
+
+    #[test]
+    fn embedded_oauth_config_overrides_stored_credentials() {
+        let resolved = resolve_github_oauth_credentials(
+            Some(AppSettings {
+                github_client_id: Some("Iv1.local".to_string()),
+                github_client_secret: Some("ghs_local".to_string()),
+                github_token: None,
+                chat_provider: None,
+                chat_base_url: None,
+                chat_api_key: None,
+                chat_model: None,
+                embedding_provider: None,
+                embedding_base_url: None,
+                embedding_api_key: None,
+                embedding_model: None,
+                input_price_per_million: None,
+                output_price_per_million: None,
+            }),
+            EmbeddedGitHubOAuthConfig {
+                client_id: Some("Iv1.embedded"),
+                client_secret: Some("ghs_embedded"),
+            },
+        );
+
+        assert_eq!(
+            resolved,
+            Some(("Iv1.embedded".to_string(), "ghs_embedded".to_string()))
+        );
+    }
+
+    #[test]
+    fn stored_oauth_credentials_remain_fallback_when_embedded_values_are_missing() {
+        let resolved = resolve_github_oauth_credentials(
+            Some(AppSettings {
+                github_client_id: Some("Iv1.local".to_string()),
+                github_client_secret: Some("ghs_local".to_string()),
+                github_token: None,
+                chat_provider: None,
+                chat_base_url: None,
+                chat_api_key: None,
+                chat_model: None,
+                embedding_provider: None,
+                embedding_base_url: None,
+                embedding_api_key: None,
+                embedding_model: None,
+                input_price_per_million: None,
+                output_price_per_million: None,
+            }),
+            EmbeddedGitHubOAuthConfig {
+                client_id: None,
+                client_secret: None,
+            },
+        );
+
+        assert_eq!(
+            resolved,
+            Some(("Iv1.local".to_string(), "ghs_local".to_string()))
+        );
+    }
+
+    #[test]
+    fn callback_locale_maps_all_zh_variants_to_simplified_chinese() {
+        assert_eq!(callback_locale(Some("zh-HK,zh;q=0.9")), "zh-CN");
+        assert_eq!(callback_locale(Some("zh-TW")), "zh-CN");
+    }
+
+    #[test]
+    fn callback_html_uses_localized_copy() {
+        let zh_success = github_callback_html(true, Some("zh-CN"));
+        let en_failure = github_callback_html(false, Some("en-US,en;q=0.8"));
+
+        assert!(zh_success.contains("GitHub 登录完成"));
+        assert!(zh_success.contains("可以返回 StarTools"));
+        assert!(en_failure.contains("GitHub login failed"));
+        assert!(en_failure.contains("Return to StarTools and try again."));
     }
 }

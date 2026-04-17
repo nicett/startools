@@ -1,7 +1,8 @@
 use startools_lib::commands::{
     load_dashboard_payload, load_settings_payload, DashboardPayload, SettingsPayload,
 };
-use startools_lib::storage::{Db, SettingsInput, UsageInput};
+use startools_lib::domain::TaskKind;
+use startools_lib::storage::{Db, NewTask, RepositoryInput, SettingsInput, UsageInput};
 
 #[test]
 fn dashboard_payload_serializes_with_all_frontend_keys() {
@@ -63,6 +64,31 @@ fn empty_settings_payload_serializes_with_all_frontend_keys() {
 #[tokio::test]
 async fn dashboard_helper_returns_usage_totals_from_storage() {
     let db = Db::in_memory().await.unwrap();
+    let account_id = db.upsert_account("octo", "token").await.unwrap();
+    let repository_id = db
+        .upsert_repository(RepositoryInput {
+            account_id,
+            github_id: 101,
+            owner: "octo".to_string(),
+            name: "startools".to_string(),
+            description: Some("Star sync dashboard test".to_string()),
+            primary_language: Some("Rust".to_string()),
+            stars: 42,
+            forks: 7,
+            html_url: "https://github.com/octo/startools".to_string(),
+            is_starred: true,
+        })
+        .await
+        .unwrap();
+    let task_id = db
+        .enqueue_task(NewTask {
+            kind: TaskKind::AnalyzeRepo,
+            payload: serde_json::json!({ "repository_id": repository_id }),
+        })
+        .await
+        .unwrap();
+    db.claim_task(task_id).await.unwrap();
+    db.mark_task_failed(task_id, "analysis failed").await.unwrap();
     db.insert_usage(UsageInput {
         task_id: None,
         provider: "openai-compatible".to_string(),
@@ -80,8 +106,8 @@ async fn dashboard_helper_returns_usage_totals_from_storage() {
     let payload = load_dashboard_payload(&db).await.unwrap();
 
     assert_eq!(payload.collections_count, 0);
-    assert_eq!(payload.repositories_count, 0);
-    assert_eq!(payload.failed_tasks_count, 0);
+    assert_eq!(payload.repositories_count, 1);
+    assert_eq!(payload.failed_tasks_count, 1);
     assert_eq!(payload.total_tokens, 1500);
     assert_eq!(payload.estimated_cost_usd, 0.006);
 }
@@ -90,6 +116,8 @@ async fn dashboard_helper_returns_usage_totals_from_storage() {
 async fn settings_helper_ignores_blank_token_and_preserves_models() {
     let db = Db::in_memory().await.unwrap();
     db.upsert_settings(SettingsInput {
+        github_client_id: None,
+        github_client_secret: None,
         github_token: Some("   ".to_string()),
         chat_provider: Some("openai-compatible".to_string()),
         chat_base_url: None,

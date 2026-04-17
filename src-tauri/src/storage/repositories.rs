@@ -19,6 +19,7 @@ pub struct RepositoryInput {
     pub stars: i64,
     pub forks: i64,
     pub html_url: String,
+    pub is_starred: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -72,41 +73,28 @@ impl Db {
     }
 
     pub async fn upsert_repository(&self, input: RepositoryInput) -> AppResult<i64> {
-        sqlx::query(
-            r#"INSERT INTO repositories (
-                account_id, github_id, owner, name, description, primary_language, stars, forks, html_url
-            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
-            ON CONFLICT(account_id, github_id) DO UPDATE SET
-                owner = excluded.owner,
-                name = excluded.name,
-                description = excluded.description,
-                primary_language = excluded.primary_language,
-                stars = excluded.stars,
-                forks = excluded.forks,
-                html_url = excluded.html_url,
-                synced_at = CURRENT_TIMESTAMP"#,
-        )
-        .bind(input.account_id)
-        .bind(input.github_id)
-        .bind(input.owner)
-        .bind(input.name)
-        .bind(input.description)
-        .bind(input.primary_language)
-        .bind(input.stars)
-        .bind(input.forks)
-        .bind(input.html_url)
-        .execute(self.pool())
-        .await
-        .map_err(|err| AppError::Storage(err.to_string()))?;
-
-        let (id,) = sqlx::query_as::<_, (i64,)>("SELECT id FROM repositories WHERE account_id = ?1 AND github_id = ?2")
-            .bind(input.account_id)
-            .bind(input.github_id)
-            .fetch_one(self.pool())
+        let mut conn = self
+            .pool()
+            .acquire()
             .await
-            .map_err(|err| AppError::Storage(err.to_string()))?;
+            .map_err(|err| AppError::Storage(format!("acquire repository connection: {err}")))?;
+        upsert_repository_with_connection(&mut *conn, &input).await
+    }
 
-        Ok(id)
+    pub async fn active_starred_github_ids(&self, account_id: i64) -> AppResult<HashSet<i64>> {
+        let rows = sqlx::query_as::<_, (i64,)>(
+            r#"SELECT github_id
+            FROM repositories
+            WHERE account_id = ?1 AND is_starred = 1"#,
+        )
+        .bind(account_id)
+        .fetch_all(self.pool())
+        .await
+        .map_err(|err| AppError::Storage(format!(
+            "list active starred repository ids for account {account_id}: {err}"
+        )))?;
+
+        Ok(rows.into_iter().map(|(github_id,)| github_id).collect())
     }
 
     pub async fn get_repository(&self, id: i64) -> AppResult<Option<Repository>> {
@@ -123,9 +111,10 @@ impl Db {
                 i64,
                 i64,
                 String,
+                bool,
             ),
         >(
-            r#"SELECT id, account_id, github_id, owner, name, description, primary_language, stars, forks, html_url
+            r#"SELECT id, account_id, github_id, owner, name, description, primary_language, stars, forks, html_url, is_starred
             FROM repositories
             WHERE id = ?1"#,
         )
@@ -146,6 +135,7 @@ impl Db {
                 stars,
                 forks,
                 html_url,
+                is_starred,
             ),
         ) = row else {
             return Ok(None);
@@ -162,6 +152,7 @@ impl Db {
             stars,
             forks,
             html_url,
+            is_starred,
         }))
     }
 
@@ -374,6 +365,76 @@ async fn upsert_repo_analysis_with_connection(
     })?;
 
     Ok(())
+}
+
+pub(crate) async fn upsert_repository_with_connection(
+    conn: &mut sqlx::SqliteConnection,
+    input: &RepositoryInput,
+) -> AppResult<i64> {
+    sqlx::query(
+        r#"INSERT INTO repositories (
+            account_id, github_id, owner, name, description, primary_language, stars, forks, html_url, is_starred
+        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+        ON CONFLICT(account_id, github_id) DO UPDATE SET
+            owner = excluded.owner,
+            name = excluded.name,
+            description = excluded.description,
+            primary_language = excluded.primary_language,
+            stars = excluded.stars,
+            forks = excluded.forks,
+            html_url = excluded.html_url,
+            is_starred = excluded.is_starred,
+            synced_at = CURRENT_TIMESTAMP"#,
+    )
+    .bind(input.account_id)
+    .bind(input.github_id)
+    .bind(&input.owner)
+    .bind(&input.name)
+    .bind(&input.description)
+    .bind(&input.primary_language)
+    .bind(input.stars)
+    .bind(input.forks)
+    .bind(&input.html_url)
+    .bind(input.is_starred)
+    .execute(&mut *conn)
+    .await
+    .map_err(|err| AppError::Storage(format!(
+        "upsert repository {} for account {}: {err}",
+        input.github_id, input.account_id
+    )))?;
+
+    let (id,) = sqlx::query_as::<_, (i64,)>(
+        "SELECT id FROM repositories WHERE account_id = ?1 AND github_id = ?2",
+    )
+    .bind(input.account_id)
+    .bind(input.github_id)
+    .fetch_one(&mut *conn)
+    .await
+    .map_err(|err| AppError::Storage(format!(
+        "get repository id {} for account {}: {err}",
+        input.github_id, input.account_id
+    )))?;
+
+    Ok(id)
+}
+
+pub(crate) async fn mark_account_repositories_unstarred_with_connection(
+    conn: &mut sqlx::SqliteConnection,
+    account_id: i64,
+) -> AppResult<u64> {
+    let result = sqlx::query(
+        r#"UPDATE repositories
+        SET is_starred = 0, synced_at = CURRENT_TIMESTAMP
+        WHERE account_id = ?1 AND is_starred = 1"#,
+    )
+    .bind(account_id)
+    .execute(&mut *conn)
+    .await
+    .map_err(|err| AppError::Storage(format!(
+        "mark repositories as unstarred for account {account_id}: {err}"
+    )))?;
+
+    Ok(result.rows_affected())
 }
 
 fn validate_collection_items(title: &str, items: &[(i64, String)]) -> AppResult<()> {

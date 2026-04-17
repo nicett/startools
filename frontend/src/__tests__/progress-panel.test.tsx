@@ -1,12 +1,18 @@
 import { render, screen } from "@testing-library/react";
-import { expect, test } from "vitest";
+import { beforeEach, expect, test } from "vitest";
 
+import i18n from "../i18n";
 import { ProgressPanel } from "../components/ProgressPanel";
+
+beforeEach(async () => {
+  await i18n.changeLanguage("zh-CN");
+});
 
 test("renders token and cost progress", () => {
   render(
     <ProgressPanel
       currentStage="Analyzing repositories"
+      repositoriesCount={699}
       totalTokens={1500}
       estimatedCostUsd={0.006}
       failedTasksCount={2}
@@ -14,6 +20,12 @@ test("renders token and cost progress", () => {
   );
 
   expect(screen.getByText("Analyzing repositories")).toBeInTheDocument();
+  expect(screen.getByText("阶段")).toBeInTheDocument();
+  expect(screen.getByText("已标星仓库")).toBeInTheDocument();
+  expect(screen.getByText("Token")).toBeInTheDocument();
+  expect(screen.getByText("预估费用")).toBeInTheDocument();
+  expect(screen.getByText("失败任务")).toBeInTheDocument();
+  expect(screen.getByText("699")).toBeInTheDocument();
   expect(screen.getByText("1,500")).toBeInTheDocument();
   expect(screen.getByText("$0.0060")).toBeInTheDocument();
 });

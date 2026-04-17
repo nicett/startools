@@ -109,7 +109,7 @@ Responsibilities:
 - `error.rs`: app error type and Tauri command error serialization.
 - `storage/*`: SQLite connection, migrations, repositories, settings, task persistence, and usage records.
 - `tasks/*`: task claiming, recovery, execution orchestration, and retry state transitions.
-- `github/*`: GitHub Device Flow and API client.
+- `github/*`: GitHub OAuth web login with PKCE, fixed local callback handling, and API client.
 - `ai/*`: Rig-backed analyzer traits, request/response models, prompt builders, and JSON parsing.
 - `search/*`: vector document models, SQLite mapping, LanceDB adapter behind a trait.
 - `analysis/*`: collection generation and collection summary orchestration.
@@ -3125,8 +3125,19 @@ The build, frontend tests, Rust tests, Rust check, and smoke script all exit `0`
 
 ## Known Implementation Boundaries
 
-- Real GitHub Device Flow UI wiring starts after the GitHub client and settings commands compile.
+- Real GitHub web OAuth UI wiring starts after the GitHub client and settings commands compile.
 - Real LLM calls stay behind `RepoAnalyzer`; tests use mock analyzers.
 - Real LanceDB indexing stays behind `VectorStore`; tests verify SQLite mappings before exercising external vector storage.
 - Credentials are stored locally in plaintext, matching the approved spec.
 - Multi-account UI is not included; `account_id` remains in schema for forward compatibility.
+
+## GitHub Auth Revision
+
+The approved GitHub authentication approach changed after plan creation:
+
+- Use GitHub OAuth web application flow instead of Device Flow.
+- Use PKCE and a fixed local callback URL: `http://127.0.0.1:38081/github/oauth/callback`.
+- Store GitHub OAuth `client_id`, `client_secret`, and resulting user token in local settings.
+- Treat `sync_stars` as a real backend task that marks current stars as active, marks missing stars as inactive, and queues downstream `fetch_repo_context` / `analyze_repo` work.
+
+Execution after this note should follow the revised auth design instead of the original Device Flow wording in Task 5.

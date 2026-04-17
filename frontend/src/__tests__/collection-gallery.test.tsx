@@ -1,23 +1,28 @@
 import { render, screen } from "@testing-library/react";
-import { describe, expect, test } from "vitest";
+import { beforeEach, describe, expect, test } from "vitest";
+import i18n from "../i18n";
 import { CollectionGallery } from "../components/CollectionGallery";
 import type { CollectionSummary } from "../types";
+
+beforeEach(async () => {
+  await i18n.changeLanguage("zh-CN");
+});
 
 describe("CollectionGallery", () => {
   test("renders empty analysis state", () => {
     render(<CollectionGallery collections={[]} isAnalyzing={true} />);
 
-    expect(screen.getByText("Generating AI collections")).toBeInTheDocument();
+    expect(screen.getByText("正在生成 AI 合集")).toBeInTheDocument();
     expect(
-      screen.getByText("StarTools is syncing repositories and preparing AI-generated knowledge groups."),
+      screen.getByText("StarTools 正在同步仓库，并准备 AI 生成的知识分组。"),
     ).toBeInTheDocument();
   });
 
   test("renders empty complete state", () => {
     render(<CollectionGallery collections={[]} isAnalyzing={false} />);
 
-    expect(screen.getByText("No AI collections yet")).toBeInTheDocument();
-    expect(screen.getByText("Nothing generated yet. Run repository analysis to create your first group."))
+    expect(screen.getByText("尚无 AI 合集")).toBeInTheDocument();
+    expect(screen.getByText("目前还没有生成内容。运行仓库分析后即可创建你的第一个分组。"))
       .toBeInTheDocument();
   });
 
@@ -38,10 +43,12 @@ describe("CollectionGallery", () => {
     render(<CollectionGallery collections={collections} isAnalyzing={false} />);
 
     expect(screen.getByText("Rust Desktop Apps")).toBeInTheDocument();
-    expect(screen.getByText("12 repos")).toBeInTheDocument();
-    expect(screen.getByText("Generated from your starred repositories.")).toBeInTheDocument();
-    expect(screen.getByRole("list", { name: "Core technologies" })).toBeInTheDocument();
-    expect(screen.getByText("Updated 2026-04-17")).toBeInTheDocument();
+    expect(screen.getByText("12 个仓库")).toBeInTheDocument();
+    expect(screen.getByText("基于你的 Star 仓库生成。")).toBeInTheDocument();
+    expect(screen.getByRole("list", { name: "核心技术" })).toBeInTheDocument();
+    expect(screen.getByText("更新于 2026-04-17")).toBeInTheDocument();
+    expect(screen.getByText("适合场景")).toBeInTheDocument();
+    expect(screen.getByText("风险")).toBeInTheDocument();
   });
 
   test("renders analyzing status copy when collections already exist", () => {
@@ -60,6 +67,6 @@ describe("CollectionGallery", () => {
 
     render(<CollectionGallery collections={collections} isAnalyzing={true} />);
 
-    expect(screen.getByText("Collections will update as analysis continues.")).toBeInTheDocument();
+    expect(screen.getByText("分析继续进行时，合集会持续更新。")).toBeInTheDocument();
   });
 });

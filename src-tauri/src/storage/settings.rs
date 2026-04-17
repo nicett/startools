@@ -7,6 +7,8 @@ use super::Db;
 
 #[derive(Clone, PartialEq, Deserialize)]
 pub struct SettingsInput {
+    pub github_client_id: Option<String>,
+    pub github_client_secret: Option<String>,
     pub github_token: Option<String>,
     pub chat_provider: Option<String>,
     pub chat_base_url: Option<String>,
@@ -23,6 +25,8 @@ pub struct SettingsInput {
 impl fmt::Debug for SettingsInput {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("SettingsInput")
+            .field("github_client_id", &self.github_client_id)
+            .field("github_client_secret", &"<redacted>")
             .field("github_token", &"<redacted>")
             .field("chat_provider", &self.chat_provider)
             .field("chat_base_url", &self.chat_base_url)
@@ -40,6 +44,9 @@ impl fmt::Debug for SettingsInput {
 
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 pub struct AppSettings {
+    pub github_client_id: Option<String>,
+    #[serde(skip_serializing)]
+    pub github_client_secret: Option<String>,
     #[serde(skip_serializing)]
     pub github_token: Option<String>,
     pub chat_provider: Option<String>,
@@ -59,6 +66,8 @@ pub struct AppSettings {
 impl fmt::Debug for AppSettings {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("AppSettings")
+            .field("github_client_id", &self.github_client_id)
+            .field("github_client_secret", &"<redacted>")
             .field("github_token", &"<redacted>")
             .field("chat_provider", &self.chat_provider)
             .field("chat_base_url", &self.chat_base_url)
@@ -78,11 +87,13 @@ impl Db {
     pub async fn upsert_settings(&self, input: SettingsInput) -> AppResult<()> {
         sqlx::query(
             r#"INSERT INTO app_settings (
-                id, github_token, chat_provider, chat_base_url, chat_api_key, chat_model,
+                id, github_client_id, github_client_secret, github_token, chat_provider, chat_base_url, chat_api_key, chat_model,
                 embedding_provider, embedding_base_url, embedding_api_key, embedding_model,
                 input_price_per_million, output_price_per_million
-            ) VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
+            ) VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
             ON CONFLICT(id) DO UPDATE SET
+                github_client_id = excluded.github_client_id,
+                github_client_secret = excluded.github_client_secret,
                 github_token = excluded.github_token,
                 chat_provider = excluded.chat_provider,
                 chat_base_url = excluded.chat_base_url,
@@ -95,6 +106,8 @@ impl Db {
                 input_price_per_million = excluded.input_price_per_million,
                 output_price_per_million = excluded.output_price_per_million"#,
         )
+        .bind(input.github_client_id)
+        .bind(input.github_client_secret)
         .bind(input.github_token)
         .bind(input.chat_provider)
         .bind(input.chat_base_url)
@@ -126,11 +139,13 @@ impl Db {
                 Option<String>,
                 Option<String>,
                 Option<String>,
+                Option<String>,
+                Option<String>,
                 Option<f64>,
                 Option<f64>,
             ),
         >(
-            r#"SELECT github_token, chat_provider, chat_base_url, chat_api_key, chat_model,
+            r#"SELECT github_client_id, github_client_secret, github_token, chat_provider, chat_base_url, chat_api_key, chat_model,
                 embedding_provider, embedding_base_url, embedding_api_key, embedding_model,
                 input_price_per_million, output_price_per_million
             FROM app_settings
@@ -142,6 +157,8 @@ impl Db {
 
         let Some(
             (
+                github_client_id,
+                github_client_secret,
                 github_token,
                 chat_provider,
                 chat_base_url,
@@ -159,6 +176,8 @@ impl Db {
         };
 
         Ok(Some(AppSettings {
+            github_client_id,
+            github_client_secret,
             github_token,
             chat_provider,
             chat_base_url,

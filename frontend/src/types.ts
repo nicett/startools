@@ -24,6 +24,24 @@ export interface SettingsPayload {
   local_credentials_notice: string;
 }
 
+export interface SaveSettingsInput {
+  github_client_id?: string | null;
+  github_client_secret?: string | null;
+}
+
+export interface SyncStarsResult {
+  pages_fetched: number;
+  starred_seen: number;
+  repositories_upserted: number;
+  repositories_unstarred: number;
+  analysis_tasks_enqueued: number;
+}
+
+export interface GitHubLoginPayload {
+  github_login: string;
+  sync: SyncStarsResult;
+}
+
 export interface SearchResultItem {
   id: string;
   entityType: "repository" | "collection";

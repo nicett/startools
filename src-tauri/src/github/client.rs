@@ -3,7 +3,7 @@ use url::Url;
 
 use crate::error::{AppError, AppResult};
 
-use super::GitHubRepository;
+use super::{GitHubAuthenticatedUser, GitHubRepository};
 
 #[derive(Clone)]
 pub struct GitHubClient {
@@ -51,6 +51,25 @@ impl GitHubClient {
             .map_err(|err| AppError::GitHub(err.to_string()))
     }
 
+    pub fn current_user_request(&self) -> AppResult<reqwest::Request> {
+        let url = self
+            .api_base
+            .join("user")
+            .map_err(|err| AppError::GitHub(err.to_string()))?;
+
+        self.http
+            .get(url)
+            .header(ACCEPT, "application/vnd.github+json")
+            .header(USER_AGENT, "startools")
+            .bearer_auth(&self.token)
+            .build()
+            .map_err(|err| AppError::GitHub(err.to_string()))
+    }
+
+    pub fn token(&self) -> &str {
+        &self.token
+    }
+
     pub async fn fetch_starred_page(&self, page: u32) -> AppResult<Vec<GitHubRepository>> {
         let request = self.starred_request(page)?;
         let response = self
@@ -76,6 +95,35 @@ impl GitHubClient {
 
         response
             .json::<Vec<GitHubRepository>>()
+            .await
+            .map_err(|err| AppError::GitHub(err.to_string()))
+    }
+
+    pub async fn fetch_current_user(&self) -> AppResult<GitHubAuthenticatedUser> {
+        let request = self.current_user_request()?;
+        let response = self
+            .http
+            .execute(request)
+            .await
+            .map_err(|err| AppError::GitHub(err.to_string()))?;
+        let status = response.status();
+
+        if !status.is_success() {
+            let body = response
+                .text()
+                .await
+                .map_err(|err| AppError::GitHub(err.to_string()))?;
+            let snippet = sanitized_error_snippet(&body, &self.token);
+            let message = if snippet.is_empty() {
+                format!("GitHub API request failed with status {status}")
+            } else {
+                format!("GitHub API request failed with status {status}: {snippet}")
+            };
+            return Err(AppError::GitHub(message));
+        }
+
+        response
+            .json::<GitHubAuthenticatedUser>()
             .await
             .map_err(|err| AppError::GitHub(err.to_string()))
     }

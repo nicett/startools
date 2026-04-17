@@ -1,14 +1,21 @@
 import type { SearchResultItem } from "../types";
-
-const matchSourceLabels: Record<SearchResultItem["matchSource"], string> = {
-  repo_analysis_summary: "AI analysis",
-  repo_readme_summary: "README summary",
-  collection_summary: "Collection summary",
-};
+import { useTranslation } from "react-i18next";
 
 export function SearchResults({ results }: { results: SearchResultItem[] }) {
+  const { t } = useTranslation();
+
+  const matchSourceLabels: Record<SearchResultItem["matchSource"], string> = {
+    repo_analysis_summary: t("search.matchSource.repoAnalysisSummary"),
+    repo_readme_summary: t("search.matchSource.repoReadmeSummary"),
+    collection_summary: t("search.matchSource.collectionSummary"),
+  };
+  const entityTypeLabels: Record<SearchResultItem["entityType"], string> = {
+    repository: t("search.entityType.repository"),
+    collection: t("search.entityType.collection"),
+  };
+
   if (results.length === 0) {
-    return <p className="text-sm text-muted-foreground">No semantic search results yet.</p>;
+    return <p className="text-sm text-muted-foreground">{t("search.empty")}</p>;
   }
 
   return (
@@ -17,7 +24,7 @@ export function SearchResults({ results }: { results: SearchResultItem[] }) {
         <article key={result.id} className="rounded-md border p-4">
           <div className="flex items-start justify-between gap-4">
             <div>
-              <p className="text-xs uppercase text-muted-foreground">{result.entityType}</p>
+              <p className="text-xs uppercase text-muted-foreground">{entityTypeLabels[result.entityType]}</p>
               <h3 className="text-lg font-semibold">{result.title}</h3>
             </div>
             <span className="rounded-md border px-2 py-1 text-xs">{matchSourceLabels[result.matchSource]}</span>

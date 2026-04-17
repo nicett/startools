@@ -66,6 +66,7 @@ async fn seed_repo(db: &Db) -> i64 {
         stars: 100,
         forks: 10,
         html_url: "https://github.com/tauri-apps/tauri".to_string(),
+        is_starred: true,
     })
     .await
     .unwrap()

@@ -1,7 +1,12 @@
 import { render, screen } from "@testing-library/react";
-import { expect, test } from "vitest";
+import { beforeEach, expect, test } from "vitest";
 
+import i18n from "../i18n";
 import { SearchResults } from "../components/SearchResults";
+
+beforeEach(async () => {
+  await i18n.changeLanguage("zh-CN");
+});
 
 test("renders repository and collection results with match source", () => {
   render(
@@ -26,12 +31,14 @@ test("renders repository and collection results with match source", () => {
   );
 
   expect(screen.getByText("Rust Desktop Apps")).toBeInTheDocument();
-  expect(screen.getByText("Collection summary")).toBeInTheDocument();
-  expect(screen.getByText("AI analysis")).toBeInTheDocument();
+  expect(screen.getByText("合集摘要")).toBeInTheDocument();
+  expect(screen.getByText("AI 分析")).toBeInTheDocument();
+  expect(screen.getByText("合集")).toBeInTheDocument();
+  expect(screen.getByText("仓库")).toBeInTheDocument();
 });
 
 test("renders the empty search state", () => {
   render(<SearchResults results={[]} />);
 
-  expect(screen.getByText("No semantic search results yet.")).toBeInTheDocument();
+  expect(screen.getByText("暂无语义搜索结果。")).toBeInTheDocument();
 });
