@@ -1,4 +1,5 @@
 use crate::{
+    ai::RepoAnalysisOutput,
     domain::Repository,
     error::{AppError, AppResult},
 };
@@ -16,6 +17,16 @@ pub struct RepositoryInput {
     pub stars: i64,
     pub forks: i64,
     pub html_url: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct RepoAnalysisRow {
+    pub repository_id: i64,
+    pub summary: String,
+    pub quality_score: i64,
+    pub activity_score: i64,
+    pub risk_level: String,
+    pub analysis_json: serde_json::Value,
 }
 
 impl Db {
@@ -133,6 +144,67 @@ impl Db {
             stars,
             forks,
             html_url,
+        }))
+    }
+
+    pub async fn upsert_repo_analysis(
+        &self,
+        repository_id: i64,
+        output: &RepoAnalysisOutput,
+    ) -> AppResult<()> {
+        let analysis_json =
+            serde_json::to_string(output).map_err(|err| AppError::Storage(err.to_string()))?;
+
+        sqlx::query(
+            r#"INSERT INTO repo_analyses (
+                repository_id, summary, analysis_json, quality_score, activity_score, risk_level
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+            ON CONFLICT(repository_id) DO UPDATE SET
+                summary = excluded.summary,
+                analysis_json = excluded.analysis_json,
+                quality_score = excluded.quality_score,
+                activity_score = excluded.activity_score,
+                risk_level = excluded.risk_level,
+                updated_at = CURRENT_TIMESTAMP"#,
+        )
+        .bind(repository_id)
+        .bind(&output.summary)
+        .bind(analysis_json)
+        .bind(output.quality_score)
+        .bind(output.activity_score)
+        .bind(&output.risk_level)
+        .execute(self.pool())
+        .await
+        .map_err(|err| AppError::Storage(err.to_string()))?;
+
+        Ok(())
+    }
+
+    pub async fn get_repo_analysis(&self, repository_id: i64) -> AppResult<Option<RepoAnalysisRow>> {
+        let row = sqlx::query_as::<_, (i64, String, i64, i64, String, String)>(
+            r#"SELECT repository_id, summary, quality_score, activity_score, risk_level, analysis_json
+            FROM repo_analyses
+            WHERE repository_id = ?1"#,
+        )
+        .bind(repository_id)
+        .fetch_optional(self.pool())
+        .await
+        .map_err(|err| AppError::Storage(err.to_string()))?;
+
+        let Some((repository_id, summary, quality_score, activity_score, risk_level, analysis_json)) = row else {
+            return Ok(None);
+        };
+
+        let analysis_json =
+            serde_json::from_str(&analysis_json).map_err(|err| AppError::Storage(err.to_string()))?;
+
+        Ok(Some(RepoAnalysisRow {
+            repository_id,
+            summary,
+            quality_score,
+            activity_score,
+            risk_level,
+            analysis_json,
         }))
     }
 }

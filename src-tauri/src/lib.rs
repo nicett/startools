@@ -1,3 +1,4 @@
+pub mod analysis;
 pub mod ai;
 pub mod domain;
 pub mod error;
