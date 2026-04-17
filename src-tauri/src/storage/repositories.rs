@@ -156,6 +156,66 @@ impl Db {
         }))
     }
 
+    pub async fn first_unanalyzed_starred_repository(&self) -> AppResult<Option<Repository>> {
+        let row = sqlx::query_as::<
+            _,
+            (
+                i64,
+                i64,
+                i64,
+                String,
+                String,
+                Option<String>,
+                Option<String>,
+                i64,
+                i64,
+                String,
+                bool,
+            ),
+        >(
+            r#"SELECT r.id, r.account_id, r.github_id, r.owner, r.name, r.description,
+                r.primary_language, r.stars, r.forks, r.html_url, r.is_starred
+            FROM repositories r
+            LEFT JOIN repo_analyses a ON a.repository_id = r.id
+            WHERE r.is_starred = 1 AND a.repository_id IS NULL
+            ORDER BY r.id ASC
+            LIMIT 1"#,
+        )
+        .fetch_optional(self.pool())
+        .await
+        .map_err(|err| {
+            AppError::Storage(format!("select first unanalyzed starred repository: {err}"))
+        })?;
+
+        Ok(row.map(
+            |(
+                id,
+                account_id,
+                github_id,
+                owner,
+                name,
+                description,
+                primary_language,
+                stars,
+                forks,
+                html_url,
+                is_starred,
+            )| Repository {
+                id,
+                account_id,
+                github_id,
+                owner,
+                name,
+                description,
+                primary_language,
+                stars,
+                forks,
+                html_url,
+                is_starred,
+            },
+        ))
+    }
+
     pub async fn upsert_repo_analysis(
         &self,
         repository_id: i64,

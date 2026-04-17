@@ -1,5 +1,6 @@
 use startools_lib::commands::{
-    load_dashboard_payload, load_settings_payload, DashboardPayload, SettingsPayload,
+    load_dashboard_payload, load_settings_payload, AnalyzeRepositoryPayload, ChatTestPayload,
+    DashboardPayload, SettingsPayload,
 };
 use startools_lib::domain::TaskKind;
 use startools_lib::storage::{Db, NewTask, RepositoryInput, SettingsInput, UsageInput};
@@ -113,6 +114,45 @@ fn settings_payload_serializes_ai_status_without_secrets() {
     );
     assert!(object.get("chat_api_key").is_none());
     assert!(object.get("embedding_api_key").is_none());
+}
+
+#[test]
+fn chat_test_payload_serializes_expected_keys() {
+    let payload = ChatTestPayload {
+        provider: "openai-compatible".to_string(),
+        model: "gpt-test".to_string(),
+        message: "ok".to_string(),
+    };
+
+    let json = serde_json::to_value(payload).unwrap();
+    assert_eq!(json["provider"], "openai-compatible");
+    assert_eq!(json["model"], "gpt-test");
+    assert_eq!(json["message"], "ok");
+}
+
+#[test]
+fn analyze_repository_payload_serializes_no_work_state() {
+    let payload = AnalyzeRepositoryPayload {
+        analyzed: false,
+        repository_id: None,
+        repository_full_name: None,
+        summary: None,
+        quality_score: None,
+        risk_level: None,
+        dashboard: DashboardPayload {
+            collections_count: 0,
+            repositories_count: 0,
+            failed_tasks_count: 0,
+            total_tokens: 0,
+            estimated_cost_usd: 0.0,
+        },
+        message: "No unanalyzed starred repositories.".to_string(),
+    };
+
+    let json = serde_json::to_value(payload).unwrap();
+    assert_eq!(json["analyzed"], false);
+    assert!(json["repository_id"].is_null());
+    assert_eq!(json["message"], "No unanalyzed starred repositories.");
 }
 
 #[tokio::test]

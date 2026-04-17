@@ -8,6 +8,8 @@ use tokio::{
 };
 use url::Url;
 
+use crate::ai::{rig_chat_config_from_settings, RigChatConfig, RigRepoAnalyzer};
+use crate::analysis::analyze_repository;
 use crate::app_state::AppState;
 use crate::error::{AppError, AppResult, CommandError};
 use crate::github::{
@@ -66,6 +68,25 @@ pub struct SearchResultPayload {
 pub struct GitHubLoginPayload {
     pub github_login: String,
     pub sync: SyncStarsResult,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ChatTestPayload {
+    pub provider: String,
+    pub model: String,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AnalyzeRepositoryPayload {
+    pub analyzed: bool,
+    pub repository_id: Option<i64>,
+    pub repository_full_name: Option<String>,
+    pub summary: Option<String>,
+    pub quality_score: Option<i64>,
+    pub risk_level: Option<String>,
+    pub dashboard: DashboardPayload,
+    pub message: String,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -250,6 +271,63 @@ async fn save_settings_payload(db: &Db, input: SettingsInput) -> AppResult<Setti
     let merged = merge_settings(db.get_settings().await?, input);
     db.upsert_settings(merged).await?;
     load_settings_payload(db).await
+}
+
+async fn chat_config_from_db(db: &Db) -> AppResult<RigChatConfig> {
+    let settings = db
+        .get_settings()
+        .await?
+        .ok_or_else(|| AppError::Config("AI settings are not configured".to_string()))?;
+    rig_chat_config_from_settings(&settings)
+}
+
+async fn test_chat_model_payload(db: &Db) -> AppResult<ChatTestPayload> {
+    let config = chat_config_from_db(db).await?;
+    let analyzer = RigRepoAnalyzer::new(config.clone());
+    let message = analyzer.test_chat().await?;
+    Ok(ChatTestPayload {
+        provider: config.provider,
+        model: config.model,
+        message,
+    })
+}
+
+async fn analyze_first_star_payload(db: &Db) -> AppResult<AnalyzeRepositoryPayload> {
+    let config = chat_config_from_db(db).await?;
+    let Some(repo) = db.first_unanalyzed_starred_repository().await? else {
+        return Ok(AnalyzeRepositoryPayload {
+            analyzed: false,
+            repository_id: None,
+            repository_full_name: None,
+            summary: None,
+            quality_score: None,
+            risk_level: None,
+            dashboard: load_dashboard_payload(db).await?,
+            message: "No unanalyzed starred repositories.".to_string(),
+        });
+    };
+
+    let repository_id = repo.id;
+    let repository_full_name = format!("{}/{}", repo.owner, repo.name);
+    let analyzer = RigRepoAnalyzer::new(config);
+    analyze_repository(db, &analyzer, repository_id).await?;
+    let analysis = db
+        .get_repo_analysis(repository_id)
+        .await?
+        .ok_or_else(|| {
+            AppError::Storage(format!("repository analysis {repository_id} was not saved"))
+        })?;
+
+    Ok(AnalyzeRepositoryPayload {
+        analyzed: true,
+        repository_id: Some(repository_id),
+        repository_full_name: Some(repository_full_name),
+        summary: Some(analysis.summary),
+        quality_score: Some(analysis.quality_score),
+        risk_level: Some(analysis.risk_level),
+        dashboard: load_dashboard_payload(db).await?,
+        message: "Repository analysis complete.".to_string(),
+    })
 }
 
 async fn sync_github_stars_payload(db: &Db) -> AppResult<SyncStarsResult> {
@@ -569,6 +647,24 @@ pub async fn sync_github_stars(
     sync_github_stars_payload(&state.db)
         .await
         .map_err(|error| sanitize_command_error(error, "Failed to sync GitHub stars"))
+}
+
+#[tauri::command]
+pub async fn test_chat_model(
+    state: State<'_, AppState>,
+) -> Result<ChatTestPayload, CommandError> {
+    test_chat_model_payload(&state.db)
+        .await
+        .map_err(|error| sanitize_command_error(error, "Failed to test chat model"))
+}
+
+#[tauri::command]
+pub async fn analyze_first_star(
+    state: State<'_, AppState>,
+) -> Result<AnalyzeRepositoryPayload, CommandError> {
+    analyze_first_star_payload(&state.db)
+        .await
+        .map_err(|error| sanitize_command_error(error, "Failed to analyze repository"))
 }
 
 #[tauri::command]

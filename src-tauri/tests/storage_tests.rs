@@ -1,5 +1,25 @@
 use startools_lib::storage::{AppSettings, Db, RepositoryInput, SettingsInput, UsageInput};
 
+fn sample_output(summary: &str, quality_score: i64) -> startools_lib::ai::RepoAnalysisOutput {
+    startools_lib::ai::RepoAnalysisOutput {
+        summary: summary.to_string(),
+        domains: vec!["tooling".to_string()],
+        tech_stack: vec!["Rust".to_string()],
+        use_cases: vec!["analysis".to_string()],
+        maturity: "stable".to_string(),
+        maintenance_status: "active".to_string(),
+        learning_value: "high".to_string(),
+        quality_score,
+        activity_score: 70,
+        risk_level: "low".to_string(),
+        risk_notes: vec![],
+        adoption_suggestion: "Use when relevant".to_string(),
+        alternatives_or_related: vec![],
+        recommended_for: vec!["developers".to_string()],
+        not_recommended_for: vec![],
+    }
+}
+
 #[tokio::test]
 async fn settings_round_trip_stores_local_plaintext_credentials() {
     let db = Db::in_memory().await.unwrap();
@@ -158,4 +178,66 @@ fn app_settings_serialization_omits_secrets_and_debug_redacts_them() {
     assert!(!debug.contains("gho_local"));
     assert!(!debug.contains("sk-local"));
     assert!(!debug.contains("emb-local"));
+}
+
+#[tokio::test]
+async fn first_unanalyzed_starred_repository_skips_existing_analysis_and_unstarred() {
+    let db = Db::in_memory().await.unwrap();
+    let account_id = db.upsert_account("octo", "token").await.unwrap();
+    let first = db
+        .upsert_repository(RepositoryInput {
+            account_id,
+            github_id: 1,
+            owner: "octo".to_string(),
+            name: "analyzed".to_string(),
+            description: None,
+            primary_language: Some("Rust".to_string()),
+            stars: 10,
+            forks: 1,
+            html_url: "https://github.com/octo/analyzed".to_string(),
+            is_starred: true,
+        })
+        .await
+        .unwrap();
+    let second = db
+        .upsert_repository(RepositoryInput {
+            account_id,
+            github_id: 2,
+            owner: "octo".to_string(),
+            name: "candidate".to_string(),
+            description: None,
+            primary_language: Some("TypeScript".to_string()),
+            stars: 20,
+            forks: 2,
+            html_url: "https://github.com/octo/candidate".to_string(),
+            is_starred: true,
+        })
+        .await
+        .unwrap();
+    db.upsert_repository(RepositoryInput {
+        account_id,
+        github_id: 3,
+        owner: "octo".to_string(),
+        name: "unstarred".to_string(),
+        description: None,
+        primary_language: None,
+        stars: 30,
+        forks: 3,
+        html_url: "https://github.com/octo/unstarred".to_string(),
+        is_starred: false,
+    })
+    .await
+    .unwrap();
+    db.upsert_repo_analysis(first, &sample_output("Already analyzed", 80))
+        .await
+        .unwrap();
+
+    let repo = db
+        .first_unanalyzed_starred_repository()
+        .await
+        .unwrap()
+        .unwrap();
+
+    assert_eq!(repo.id, second);
+    assert_eq!(repo.name, "candidate");
 }
