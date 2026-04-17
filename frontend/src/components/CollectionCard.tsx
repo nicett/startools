@@ -8,15 +8,18 @@ export function CollectionCard({ collection }: { collection: CollectionSummary }
           <h3 className="text-lg font-semibold">{collection.title}</h3>
           <p className="mt-1 text-sm text-muted-foreground">{collection.description}</p>
         </div>
-        <span className="text-sm text-muted-foreground">{collection.repositoryCount} repos</span>
+        <div className="text-right">
+          <span className="block text-sm text-muted-foreground">{collection.repositoryCount} repos</span>
+          <span className="mt-1 block text-xs text-muted-foreground">Updated {collection.updatedAt}</span>
+        </div>
       </div>
-      <div className="mt-4 flex flex-wrap gap-2">
+      <ul aria-label="Core technologies" className="mt-4 flex flex-wrap gap-2">
         {collection.coreTechnologies.map((tech) => (
-          <span key={tech} className="rounded-md border px-2 py-1 text-xs">
+          <li key={tech} className="rounded-md border px-2 py-1 text-xs">
             {tech}
-          </span>
+          </li>
         ))}
-      </div>
+      </ul>
       <dl className="mt-4 grid grid-cols-2 gap-3 text-sm">
         <div>
           <dt className="text-muted-foreground">Best for</dt>

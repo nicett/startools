@@ -11,9 +11,13 @@ export function CollectionGallery({
   if (collections.length === 0) {
     return (
       <section className="rounded-md border p-6">
-        <h2 className="text-xl font-semibold">Generating AI collections</h2>
+        <h2 className="text-xl font-semibold">
+          {isAnalyzing ? "Generating AI collections" : "No AI collections yet"}
+        </h2>
         <p className="mt-2 text-sm text-muted-foreground">
-          StarTools is syncing repositories and preparing AI-generated knowledge groups.
+          {isAnalyzing
+            ? "StarTools is syncing repositories and preparing AI-generated knowledge groups."
+            : "Nothing generated yet. Run repository analysis to create your first group."}
         </p>
       </section>
     );
