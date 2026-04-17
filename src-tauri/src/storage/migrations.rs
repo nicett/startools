@@ -25,6 +25,16 @@ pub async fn run(pool: &SqlitePool) -> AppResult<()> {
             synced_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
             UNIQUE(account_id, github_id)
         )"#,
+        r#"CREATE TABLE IF NOT EXISTS repo_contexts (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            repository_id INTEGER NOT NULL UNIQUE,
+            readme_summary TEXT,
+            open_issues INTEGER,
+            open_pull_requests INTEGER,
+            latest_release TEXT,
+            recent_activity_summary TEXT,
+            fetched_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+        )"#,
         r#"CREATE TABLE IF NOT EXISTS app_settings (
             id INTEGER PRIMARY KEY CHECK (id = 1),
             github_token TEXT,
