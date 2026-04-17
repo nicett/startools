@@ -60,6 +60,16 @@ pub async fn run(pool: &SqlitePool) -> AppResult<()> {
             input_price_per_million REAL,
             output_price_per_million REAL
         )"#,
+        r#"CREATE TABLE IF NOT EXISTS vector_documents (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            entity_type TEXT NOT NULL,
+            entity_id INTEGER NOT NULL,
+            document_kind TEXT NOT NULL,
+            vector_doc_id TEXT NOT NULL UNIQUE,
+            source_text TEXT NOT NULL,
+            indexed_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            UNIQUE(entity_type, entity_id, document_kind)
+        )"#,
         r#"CREATE TABLE IF NOT EXISTS usage_records (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             task_id INTEGER,

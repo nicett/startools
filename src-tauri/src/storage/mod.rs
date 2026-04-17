@@ -1,5 +1,6 @@
 pub mod migrations;
 pub mod repositories;
+pub mod search;
 pub mod settings;
 pub mod tasks;
 pub mod usage;

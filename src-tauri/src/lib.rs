@@ -3,6 +3,7 @@ pub mod ai;
 pub mod domain;
 pub mod error;
 pub mod github;
+pub mod search;
 pub mod storage;
 pub mod tasks;
 
