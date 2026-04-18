@@ -1,10 +1,9 @@
 import { useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 
-import { CollectionGallery } from "./components/CollectionGallery";
+import { HomeModeSwitch } from "./components/HomeModeSwitch";
+import { HomeTopBar } from "./components/HomeTopBar";
 import { ProgressPanel } from "./components/ProgressPanel";
-import { SearchBox } from "./components/SearchBox";
-import { SearchResults } from "./components/SearchResults";
 import { SettingsPage } from "./components/SettingsPage";
 import { normalizeLocale, persistLocale, type AppLocale } from "./i18n/locale";
 import {
@@ -17,23 +16,25 @@ import {
   syncGitHubStars,
   testChatModel,
 } from "./lib/api";
-import type {
-  CollectionSummary,
-  DashboardPayload,
-  SaveSettingsInput,
-  SearchResultItem,
-  SettingsPayload,
-} from "./types";
+import type { DashboardPayload, SaveSettingsInput, SettingsPayload } from "./types";
 
-const demoCollections: CollectionSummary[] = [];
-const demoResults: SearchResultItem[] = [];
+type MessageDescriptor = {
+  key: string;
+  values?: Record<string, number | string>;
+};
+
+type HomeMode = "ai" | "browse";
+
 const emptyDashboard: DashboardPayload = {
   collections_count: 0,
   repositories_count: 0,
   failed_tasks_count: 0,
   total_tokens: 0,
   estimated_cost_usd: 0,
+  github_login: null,
+  last_synced_at: null,
 };
+
 const demoSettings: SettingsPayload = {
   github_configured: false,
   chat_provider: null,
@@ -50,30 +51,26 @@ const demoSettings: SettingsPayload = {
     "Credentials are stored locally on this machine and are not uploaded to an application backend.",
 };
 
-type MessageDescriptor = {
-  key: string;
-  values?: Record<string, number | string>;
-};
-
 export function App() {
   const { t, i18n } = useTranslation();
-  const [query, setQuery] = useState("");
   const [settings, setSettings] = useState<SettingsPayload>(demoSettings);
   const [dashboard, setDashboard] = useState<DashboardPayload>(emptyDashboard);
+  const [homeMode, setHomeMode] = useState<HomeMode>("ai");
+  const [isSettingsOpen, setIsSettingsOpen] = useState(false);
   const [currentStage, setCurrentStage] = useState<MessageDescriptor>({
-    key: "app.browserPreviewStage",
+    key: "app.homeShellReady",
   });
-  const [statusMessage, setStatusMessage] = useState<MessageDescriptor | string | null>(
-    { key: "app.browserPreviewStatus" },
-  );
+  const [statusMessage, setStatusMessage] = useState<MessageDescriptor | string | null>({
+    key: "app.homeShellStatus",
+  });
   const [isSigningIn, setIsSigningIn] = useState(false);
   const [isSyncing, setIsSyncing] = useState(false);
   const [isSavingAiSettings, setIsSavingAiSettings] = useState(false);
   const [isTestingChat, setIsTestingChat] = useState(false);
   const [isAnalyzingFirstStar, setIsAnalyzingFirstStar] = useState(false);
-  const searchHintId = "semantic-search-hint";
   const tauriRuntime = useMemo(() => hasTauriRuntime(), []);
   const currentLocale = normalizeLocale(i18n.resolvedLanguage ?? i18n.language);
+  const formattedStatusMessage = formatMessage(t, statusMessage);
 
   useEffect(() => {
     if (!tauriRuntime) {
@@ -263,70 +260,107 @@ export function App() {
     }
   }
 
+  const gitHubActionLabel = settings.github_configured
+    ? isSyncing
+      ? t("settings.syncing")
+      : t("settings.syncStars")
+    : isSigningIn
+      ? t("settings.waitingForBrowser")
+      : t("settings.connectGitHub");
+
+  const isGitHubActionDisabled = settings.github_configured ? isSyncing : isSigningIn;
+  const isGitHubActionPending = settings.github_configured ? isSyncing : isSigningIn;
+  const handleGitHubAction = settings.github_configured ? handleSyncStars : handleGitHubLogin;
+
   return (
     <main className="min-h-screen bg-background text-foreground">
-      <section className="mx-auto grid min-h-screen max-w-7xl gap-6 px-6 py-8 xl:grid-cols-[minmax(0,1.75fr)_minmax(320px,0.9fr)]">
-        <div className="flex flex-col gap-6">
-          <header className="flex flex-col gap-4 rounded-md border p-6">
-            <div>
-              <p className="text-sm text-muted-foreground">{t("app.subtitle")}</p>
-              <h1 className="text-3xl font-semibold tracking-normal">StarTools</h1>
-            </div>
-            <SearchBox
-              hintId={searchHintId}
-              isSubmitDisabled
-              query={query}
-              onQueryChange={setQuery}
-              onSubmit={() => undefined}
-            />
-          </header>
+      <section className="mx-auto flex min-h-screen max-w-7xl flex-col gap-6 px-6 py-8">
+        <HomeTopBar
+          currentLocale={currentLocale}
+          githubConfigured={settings.github_configured}
+          githubLogin={dashboard.github_login}
+          gitHubActionLabel={gitHubActionLabel}
+          isGitHubActionDisabled={isGitHubActionDisabled}
+          isGitHubActionPending={isGitHubActionPending}
+          lastSyncedAt={dashboard.last_synced_at}
+          onGitHubAction={handleGitHubAction}
+          onLocaleChange={handleLocaleChange}
+          onOpenSettings={() => setIsSettingsOpen(true)}
+        />
 
-          <ProgressPanel
-            currentStage={t(currentStage.key, currentStage.values)}
-            repositoriesCount={dashboard.repositories_count}
-            totalTokens={dashboard.total_tokens}
-            estimatedCostUsd={dashboard.estimated_cost_usd}
-            failedTasksCount={dashboard.failed_tasks_count}
-          />
+        <section
+          className={`grid gap-6 ${
+            isSettingsOpen ? "xl:grid-cols-[minmax(0,1fr)_minmax(320px,360px)]" : ""
+          }`}
+        >
+          <div className="flex min-w-0 flex-col gap-6">
+            <HomeModeSwitch mode={homeMode} onModeChange={setHomeMode} />
 
-          <section className="grid gap-4 lg:grid-cols-[minmax(0,1.35fr)_minmax(280px,0.85fr)]">
-            <CollectionGallery collections={demoCollections} isAnalyzing={false} />
             <section className="rounded-md border p-4">
-              <div className="mb-4">
-                <h2 className="text-xl font-semibold">{t("search.panelTitle")}</h2>
-                <p className="mt-1 text-sm text-muted-foreground">
-                  {t("search.panelDescription")}
-                </p>
-              </div>
-              <SearchResults results={demoResults} />
+              <p className="text-sm text-muted-foreground">{t("home.statusLabel")}</p>
+              <p className="mt-2 text-lg font-semibold">
+                {t(currentStage.key, currentStage.values)}
+              </p>
+              {formattedStatusMessage ? (
+                <p className="mt-2 text-sm text-muted-foreground">{formattedStatusMessage}</p>
+              ) : null}
             </section>
-          </section>
-        </div>
 
-        <aside className="flex flex-col gap-6">
-          <SettingsPage
-            settings={settings}
-            currentLocale={currentLocale}
-            isSigningIn={isSigningIn}
-            isSyncing={isSyncing}
-            isSavingAiSettings={isSavingAiSettings}
-            isTestingChat={isTestingChat}
-            isAnalyzingFirstStar={isAnalyzingFirstStar}
-            statusMessage={formatMessage(t, statusMessage)}
-            onLocaleChange={handleLocaleChange}
-            onSignInWithGitHub={handleGitHubLogin}
-            onSyncStars={handleSyncStars}
-            onSaveAiSettings={handleSaveAiSettings}
-            onTestChatConnection={handleTestChatConnection}
-            onAnalyzeFirstStar={handleAnalyzeFirstStar}
-          />
-        </aside>
+            <ProgressPanel
+              currentStage={t(currentStage.key, currentStage.values)}
+              repositoriesCount={dashboard.repositories_count}
+              totalTokens={dashboard.total_tokens}
+              estimatedCostUsd={dashboard.estimated_cost_usd}
+              failedTasksCount={dashboard.failed_tasks_count}
+            />
+
+            <HomeModePlaceholder mode={homeMode} />
+          </div>
+
+          {isSettingsOpen ? (
+            <aside className="min-w-0">
+              <SettingsPage
+                settings={settings}
+                currentLocale={currentLocale}
+                isSigningIn={isSigningIn}
+                isSyncing={isSyncing}
+                isSavingAiSettings={isSavingAiSettings}
+                isTestingChat={isTestingChat}
+                isAnalyzingFirstStar={isAnalyzingFirstStar}
+                statusMessage={formattedStatusMessage}
+                onLocaleChange={handleLocaleChange}
+                onSignInWithGitHub={handleGitHubLogin}
+                onSyncStars={handleSyncStars}
+                onSaveAiSettings={handleSaveAiSettings}
+                onTestChatConnection={handleTestChatConnection}
+                onAnalyzeFirstStar={handleAnalyzeFirstStar}
+              />
+            </aside>
+          ) : null}
+        </section>
       </section>
     </main>
   );
 }
 
 export default App;
+
+function HomeModePlaceholder({ mode }: { mode: HomeMode }) {
+  const { t } = useTranslation();
+  const titleKey = mode === "ai" ? "home.ai.title" : "home.browse.title";
+  const descriptionKey = mode === "ai" ? "home.ai.description" : "home.browse.description";
+  const noteKey = mode === "ai" ? "home.ai.note" : "home.browse.note";
+
+  return (
+    <section className="rounded-md border px-6 py-8">
+      <div className="max-w-2xl">
+        <h2 className="text-2xl font-semibold">{t(titleKey)}</h2>
+        <p className="mt-3 text-base text-muted-foreground">{t(descriptionKey)}</p>
+        <p className="mt-6 text-sm text-muted-foreground">{t(noteKey)}</p>
+      </div>
+    </section>
+  );
+}
 
 function getErrorMessage(error: unknown): string {
   if (typeof error === "object" && error !== null && "message" in error) {

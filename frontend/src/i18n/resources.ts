@@ -3,9 +3,10 @@ export const resources = {
     translation: {
       app: {
         title: "StarTools",
-        subtitle: "GitHub Star AI Manager",
-        browserPreviewStage: "Browser preview mode",
-        browserPreviewStatus: "Browser preview does not run Tauri commands.",
+        subtitle: "GitHub Repository Browser + AI Finder",
+        homeShellReady: "Home shell ready",
+        homeShellStatus:
+          "Open settings when you need to edit providers or run maintenance actions.",
         githubConnected: "GitHub is connected",
         connectGithubPrompt: "Connect GitHub to start syncing stars",
         failedToLoadSettings: "Failed to load local settings",
@@ -27,10 +28,40 @@ export const resources = {
         testingChatConnection: "Testing chat connection",
         chatConnectionSucceeded: "Chat connection succeeded for {{provider}} / {{model}}",
         chatConnectionFailed: "Chat connection failed",
-        analyzingFirstStar: "Analyzing first synced Star",
+        analyzingFirstStar: "Analyzing first synced star",
         repositoryAnalysisComplete: "Analyzed {{name}}",
         noRepositoriesToAnalyze: "No unanalyzed starred repositories.",
         repositoryAnalysisFailed: "Repository analysis failed",
+      },
+      home: {
+        statusLabel: "Status",
+        topBar: {
+          githubConnected: "Signed in as {{login}}",
+          githubConfigured: "GitHub is connected",
+          githubDisconnected: "GitHub not connected",
+          lastSynced: "Last synced {{date}}",
+          neverSynced: "No sync has run yet",
+          settings: "Settings",
+          localeZhCn: "简体中文",
+          localeEn: "English",
+        },
+        mode: {
+          ai: "AI Find Project",
+          browse: "Browse",
+        },
+        ai: {
+          title: "AI finder is coming next.",
+          description: "This shell keeps the home screen ready for the guided finder flow.",
+          note:
+            "GitHub sync, model settings, and test actions stay available while the finder panel lands in the next task.",
+        },
+        browse: {
+          title: "Repository browser is coming next.",
+          description:
+            "Browse mode will plug in the repository list and detail flow in the next tasks.",
+          note:
+            "This shell already exposes the shared contracts, account summary, and localized navigation state.",
+        },
       },
       locale: {
         zhCn: "简中",
@@ -126,9 +157,9 @@ export const resources = {
     translation: {
       app: {
         title: "StarTools",
-        subtitle: "GitHub Star AI 管理器",
-        browserPreviewStage: "浏览器预览模式",
-        browserPreviewStatus: "浏览器预览不会执行 Tauri 命令。",
+        subtitle: "GitHub 仓库浏览器与 AI 找项目",
+        homeShellReady: "主页框架已就绪",
+        homeShellStatus: "需要调整模型或执行维护操作时再打开设置。",
         githubConnected: "GitHub 已连接",
         connectGithubPrompt: "连接 GitHub 后即可开始同步 Star",
         failedToLoadSettings: "加载本地设置失败",
@@ -151,8 +182,35 @@ export const resources = {
         chatConnectionFailed: "对话连接测试失败",
         analyzingFirstStar: "正在分析第一个已同步 Star",
         repositoryAnalysisComplete: "已完成分析：{{name}}",
-        noRepositoriesToAnalyze: "没有待分析的已标星仓库。",
+        noRepositoriesToAnalyze: "没有待分析的已加星仓库。",
         repositoryAnalysisFailed: "仓库分析失败",
+      },
+      home: {
+        statusLabel: "状态",
+        topBar: {
+          githubConnected: "已登录 {{login}}",
+          githubConfigured: "GitHub 已连接",
+          githubDisconnected: "GitHub 尚未连接",
+          lastSynced: "上次同步 {{date}}",
+          neverSynced: "尚未执行同步",
+          settings: "设置",
+          localeZhCn: "简体中文",
+          localeEn: "English",
+        },
+        mode: {
+          ai: "AI 找项目",
+          browse: "浏览",
+        },
+        ai: {
+          title: "AI 找项目功能即将接入。",
+          description: "这个主页框架已经为后续的引导式找项目流程准备好了。",
+          note: "在找项目面板接入前，GitHub 同步、模型设置和测试操作都仍然可用。",
+        },
+        browse: {
+          title: "仓库浏览功能即将接入。",
+          description: "浏览模式会在后续任务中接入仓库列表和详情页流程。",
+          note: "这个壳层已经先把共享契约、账户摘要和多语言导航状态准备好了。",
+        },
       },
       locale: {
         zhCn: "简中",
@@ -164,8 +222,7 @@ export const resources = {
         submit: "搜索",
         hint: "语义搜索执行能力将在任务 13 中接入。",
         panelTitle: "语义搜索",
-        panelDescription:
-          "当前查询框仅用于界面预览。搜索执行能力将在任务 13 中接入。",
+        panelDescription: "当前查询框仅用于界面预览。搜索执行能力将在任务 13 中接入。",
         empty: "暂无语义搜索结果。",
         entityType: {
           repository: "仓库",
@@ -179,24 +236,23 @@ export const resources = {
       },
       progress: {
         stage: "阶段",
-        starredRepos: "已标星仓库",
+        starredRepos: "已加星仓库",
         tokens: "Tokens",
-        estimatedCost: "预估费用",
+        estimatedCost: "预计费用",
         failures: "失败任务",
       },
       collections: {
         generatingTitle: "正在生成 AI 合集",
         generatingDescription: "StarTools 正在同步仓库，并准备 AI 生成的知识分组。",
         emptyTitle: "尚无 AI 合集",
-        emptyDescription:
-          "目前还没有生成内容。运行仓库分析后即可创建你的第一个分组。",
+        emptyDescription: "目前还没有生成内容。运行仓库分析后即可创建你的第一个分组。",
         title: "AI 合集",
         readyDescription: "基于你的 Star 仓库生成。",
         updatingDescription: "分析继续进行时，合集会持续更新。",
         repositoryCount: "{{count}} 个仓库",
         updatedAt: "更新于 {{date}}",
         coreTechnologies: "核心技术",
-        bestFor: "适合场景",
+        bestFor: "适用场景",
         risk: "风险",
       },
       settings: {
