@@ -3,7 +3,7 @@ use url::Url;
 
 use crate::error::{AppError, AppResult};
 
-use super::{GitHubAuthenticatedUser, GitHubRepository};
+use super::{GitHubAuthenticatedUser, GitHubStarredRepository};
 
 #[derive(Clone)]
 pub struct GitHubClient {
@@ -44,7 +44,7 @@ impl GitHubClient {
 
         self.http
             .get(url)
-            .header(ACCEPT, "application/vnd.github+json")
+            .header(ACCEPT, "application/vnd.github.star+json")
             .header(USER_AGENT, "startools")
             .bearer_auth(&self.token)
             .build()
@@ -70,7 +70,7 @@ impl GitHubClient {
         &self.token
     }
 
-    pub async fn fetch_starred_page(&self, page: u32) -> AppResult<Vec<GitHubRepository>> {
+    pub async fn fetch_starred_page(&self, page: u32) -> AppResult<Vec<GitHubStarredRepository>> {
         let request = self.starred_request(page)?;
         let response = self
             .http
@@ -94,7 +94,7 @@ impl GitHubClient {
         }
 
         response
-            .json::<Vec<GitHubRepository>>()
+            .json::<Vec<GitHubStarredRepository>>()
             .await
             .map_err(|err| AppError::GitHub(err.to_string()))
     }

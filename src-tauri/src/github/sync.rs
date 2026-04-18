@@ -52,7 +52,8 @@ pub async fn sync_starred_repositories(db: &Db, client: &GitHubClient) -> AppRes
             break;
         }
 
-        for repository in repositories {
+        for starred_repository in repositories {
+            let repository = starred_repository.repo;
             starred_seen += 1;
             seen_github_ids.insert(repository.id);
             let repository_id = upsert_repository_with_connection(

@@ -6,35 +6,65 @@ use std::{
 
 use startools_lib::{
     error::AppError,
-    github::{GitHubClient, GitHubRepository},
+    github::{GitHubClient, GitHubStarredRepository},
 };
 use url::Url;
 
 #[test]
 fn starred_repository_json_maps_required_fields() {
     let json = r#"{
-      "id": 1,
-      "name": "tauri",
-      "full_name": "tauri-apps/tauri",
-      "owner": {"login": "tauri-apps"},
-      "description": "Build smaller desktop apps",
-      "language": "Rust",
-      "stargazers_count": 90000,
-      "forks_count": 2800,
-      "watchers_count": 90000,
-      "html_url": "https://github.com/tauri-apps/tauri",
-      "topics": ["desktop", "rust"],
-      "license": {"spdx_id": "MIT"},
-      "created_at": "2020-01-01T00:00:00Z",
-      "updated_at": "2026-01-01T00:00:00Z",
-      "pushed_at": "2026-01-02T00:00:00Z"
+      "starred_at": "2026-04-01T10:00:00Z",
+      "repo": {
+        "id": 1,
+        "name": "tauri",
+        "full_name": "tauri-apps/tauri",
+        "owner": {"login": "tauri-apps", "type": "Organization"},
+        "description": "Build smaller desktop apps",
+        "language": "Rust",
+        "stargazers_count": 90000,
+        "forks_count": 2800,
+        "watchers_count": 90000,
+        "html_url": "https://github.com/tauri-apps/tauri",
+        "visibility": "public",
+        "archived": false,
+        "disabled": false,
+        "fork": false,
+        "default_branch": "main",
+        "homepage": "https://tauri.app",
+        "open_issues_count": 42,
+        "size": 12345,
+        "has_issues": true,
+        "has_discussions": true,
+        "has_wiki": false,
+        "has_pages": false,
+        "topics": ["desktop", "rust"],
+        "license": {"spdx_id": "MIT"},
+        "created_at": "2020-01-01T00:00:00Z",
+        "updated_at": "2026-01-01T00:00:00Z",
+        "pushed_at": "2026-01-02T00:00:00Z"
+      }
     }"#;
 
-    let repo: GitHubRepository = serde_json::from_str(json).unwrap();
-    assert_eq!(repo.id, 1);
-    assert_eq!(repo.owner.login, "tauri-apps");
-    assert_eq!(repo.language.as_deref(), Some("Rust"));
-    assert_eq!(repo.topics, vec!["desktop", "rust"]);
+    let rows: Vec<GitHubStarredRepository> = serde_json::from_str(&format!("[{json}]")).unwrap();
+    let row = &rows[0];
+    assert_eq!(row.starred_at, "2026-04-01T10:00:00Z");
+    assert_eq!(row.repo.id, 1);
+    assert_eq!(row.repo.owner.login, "tauri-apps");
+    assert_eq!(row.repo.owner.owner_type, "Organization");
+    assert_eq!(row.repo.language.as_deref(), Some("Rust"));
+    assert_eq!(row.repo.visibility, "public");
+    assert!(!row.repo.archived);
+    assert!(!row.repo.disabled);
+    assert!(!row.repo.fork);
+    assert_eq!(row.repo.default_branch, "main");
+    assert_eq!(row.repo.homepage.as_deref(), Some("https://tauri.app"));
+    assert_eq!(row.repo.open_issues_count, 42);
+    assert_eq!(row.repo.size, 12345);
+    assert!(row.repo.has_issues);
+    assert!(row.repo.has_discussions);
+    assert!(!row.repo.has_wiki);
+    assert!(!row.repo.has_pages);
+    assert_eq!(row.repo.topics, vec!["desktop", "rust"]);
 }
 
 #[tokio::test]
@@ -45,7 +75,7 @@ async fn client_builds_authorized_request() {
     assert_eq!(request.url().query(), Some("per_page=100&page=1"));
     assert_eq!(
         request.headers().get("accept").unwrap().to_str().unwrap(),
-        "application/vnd.github+json"
+        "application/vnd.github.star+json"
     );
     assert_eq!(
         request
@@ -96,32 +126,50 @@ fn client_preserves_base_url_path_with_trailing_slash() {
 #[tokio::test]
 async fn fetch_starred_page_parses_successful_json() {
     let body = r#"[{
-      "id": 1,
-      "name": "tauri",
-      "full_name": "tauri-apps/tauri",
-      "owner": {"login": "tauri-apps"},
-      "description": "Build smaller desktop apps",
-      "language": "Rust",
-      "stargazers_count": 90000,
-      "forks_count": 2800,
-      "watchers_count": 90000,
-      "html_url": "https://github.com/tauri-apps/tauri",
-      "topics": ["desktop", "rust"],
-      "license": {"spdx_id": "MIT"},
-      "created_at": "2020-01-01T00:00:00Z",
-      "updated_at": "2026-01-01T00:00:00Z",
-      "pushed_at": "2026-01-02T00:00:00Z"
+      "starred_at": "2026-04-01T10:00:00Z",
+      "repo": {
+        "id": 1,
+        "name": "tauri",
+        "full_name": "tauri-apps/tauri",
+        "owner": {"login": "tauri-apps", "type": "Organization"},
+        "description": "Build smaller desktop apps",
+        "language": "Rust",
+        "stargazers_count": 90000,
+        "forks_count": 2800,
+        "watchers_count": 90000,
+        "html_url": "https://github.com/tauri-apps/tauri",
+        "visibility": "public",
+        "archived": false,
+        "disabled": false,
+        "fork": false,
+        "default_branch": "main",
+        "homepage": "https://tauri.app",
+        "open_issues_count": 42,
+        "size": 12345,
+        "has_issues": true,
+        "has_discussions": true,
+        "has_wiki": false,
+        "has_pages": false,
+        "topics": ["desktop", "rust"],
+        "license": {"spdx_id": "MIT"},
+        "created_at": "2020-01-01T00:00:00Z",
+        "updated_at": "2026-01-01T00:00:00Z",
+        "pushed_at": "2026-01-02T00:00:00Z"
+      }
     }]"#;
     let server = TestServer::spawn(200, "application/json", body);
     let client = GitHubClient::with_base_url("token-123".to_string(), server.url());
 
-    let repos = client.fetch_starred_page(1).await.unwrap();
+    let rows = client.fetch_starred_page(1).await.unwrap();
 
-    assert_eq!(repos.len(), 1);
-    assert_eq!(repos[0].full_name, "tauri-apps/tauri");
-    assert!(server
-        .request()
-        .contains("GET /user/starred?per_page=100&page=1 HTTP/1.1"));
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].starred_at, "2026-04-01T10:00:00Z");
+    assert_eq!(rows[0].repo.full_name, "tauri-apps/tauri");
+    assert_eq!(rows[0].repo.owner.owner_type, "Organization");
+    assert_eq!(rows[0].repo.visibility, "public");
+    let request = server.request();
+    assert!(request.contains("GET /user/starred?per_page=100&page=1 HTTP/1.1"));
+    assert!(request.contains("accept: application/vnd.github.star+json"));
 }
 
 #[tokio::test]

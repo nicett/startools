@@ -37,21 +37,36 @@ async fn sync_starred_repositories_paginates_upserts_and_marks_missing_starred_s
             200,
             json!([
                 {
-                    "id": 101,
-                    "name": "tauri",
-                    "full_name": "tauri-apps/tauri",
-                    "owner": { "login": "tauri-apps" },
-                    "description": "Desktop apps",
-                    "language": "Rust",
-                    "stargazers_count": 100,
-                    "forks_count": 10,
-                    "watchers_count": 100,
-                    "html_url": "https://github.com/tauri-apps/tauri",
-                    "topics": ["desktop"],
-                    "license": { "spdx_id": "MIT" },
-                    "created_at": "2020-01-01T00:00:00Z",
-                    "updated_at": "2026-01-01T00:00:00Z",
-                    "pushed_at": "2026-01-02T00:00:00Z"
+                    "starred_at": "2026-04-01T10:00:00Z",
+                    "repo": {
+                        "id": 101,
+                        "name": "tauri",
+                        "full_name": "tauri-apps/tauri",
+                        "owner": { "login": "tauri-apps", "type": "Organization" },
+                        "description": "Desktop apps",
+                        "language": "Rust",
+                        "stargazers_count": 100,
+                        "forks_count": 10,
+                        "watchers_count": 100,
+                        "html_url": "https://github.com/tauri-apps/tauri",
+                        "visibility": "public",
+                        "archived": false,
+                        "disabled": false,
+                        "fork": false,
+                        "default_branch": "main",
+                        "homepage": "https://tauri.app",
+                        "open_issues_count": 7,
+                        "size": 1234,
+                        "has_issues": true,
+                        "has_discussions": false,
+                        "has_wiki": true,
+                        "has_pages": false,
+                        "topics": ["desktop"],
+                        "license": { "spdx_id": "MIT" },
+                        "created_at": "2020-01-01T00:00:00Z",
+                        "updated_at": "2026-01-01T00:00:00Z",
+                        "pushed_at": "2026-01-02T00:00:00Z"
+                    }
                 }
             ]),
         ),
@@ -97,6 +112,7 @@ async fn sync_starred_repositories_paginates_upserts_and_marks_missing_starred_s
     assert!(requests[0].starts_with("GET /user HTTP/1.1"));
     assert!(requests[1].starts_with("GET /user/starred?per_page=100&page=1 HTTP/1.1"));
     assert!(requests[2].starts_with("GET /user/starred?per_page=100&page=2 HTTP/1.1"));
+    assert!(requests[1].contains("accept: application/vnd.github.star+json"));
 }
 
 #[tokio::test]
@@ -131,21 +147,36 @@ async fn sync_starred_repositories_skips_duplicate_pending_analysis_tasks() {
             200,
             json!([
                 {
-                    "id": 101,
-                    "name": "tauri",
-                    "full_name": "tauri-apps/tauri",
-                    "owner": { "login": "tauri-apps" },
-                    "description": "Desktop apps",
-                    "language": "Rust",
-                    "stargazers_count": 100,
-                    "forks_count": 10,
-                    "watchers_count": 100,
-                    "html_url": "https://github.com/tauri-apps/tauri",
-                    "topics": ["desktop"],
-                    "license": { "spdx_id": "MIT" },
-                    "created_at": "2020-01-01T00:00:00Z",
-                    "updated_at": "2026-01-01T00:00:00Z",
-                    "pushed_at": "2026-01-02T00:00:00Z"
+                    "starred_at": "2026-04-01T10:00:00Z",
+                    "repo": {
+                        "id": 101,
+                        "name": "tauri",
+                        "full_name": "tauri-apps/tauri",
+                        "owner": { "login": "tauri-apps", "type": "Organization" },
+                        "description": "Desktop apps",
+                        "language": "Rust",
+                        "stargazers_count": 100,
+                        "forks_count": 10,
+                        "watchers_count": 100,
+                        "html_url": "https://github.com/tauri-apps/tauri",
+                        "visibility": "public",
+                        "archived": false,
+                        "disabled": false,
+                        "fork": false,
+                        "default_branch": "main",
+                        "homepage": "https://tauri.app",
+                        "open_issues_count": 7,
+                        "size": 1234,
+                        "has_issues": true,
+                        "has_discussions": false,
+                        "has_wiki": true,
+                        "has_pages": false,
+                        "topics": ["desktop"],
+                        "license": { "spdx_id": "MIT" },
+                        "created_at": "2020-01-01T00:00:00Z",
+                        "updated_at": "2026-01-01T00:00:00Z",
+                        "pushed_at": "2026-01-02T00:00:00Z"
+                    }
                 }
             ]),
         ),
