@@ -76,6 +76,7 @@ export function App() {
   const [browseInput, setBrowseInput] = useState<RepositoryListInput>(defaultBrowseInput);
   const [browseRepositories, setBrowseRepositories] = useState<RepositoryListItem[]>([]);
   const [browseTotal, setBrowseTotal] = useState(0);
+  const [browseReloadVersion, setBrowseReloadVersion] = useState(0);
   const [isBrowseLoading, setIsBrowseLoading] = useState(false);
   const [browseErrorMessage, setBrowseErrorMessage] = useState<string | null>(null);
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
@@ -173,7 +174,7 @@ export function App() {
     return () => {
       cancelled = true;
     };
-  }, [browseInput, homeMode, tauriRuntime]);
+  }, [browseInput, browseReloadVersion, homeMode, tauriRuntime]);
 
   async function refreshLocalState() {
     if (!tauriRuntime) {
@@ -191,6 +192,12 @@ export function App() {
   async function handleLocaleChange(locale: AppLocale) {
     persistLocale(locale);
     await i18n.changeLanguage(locale);
+  }
+
+  function reloadBrowseResultsIfActive() {
+    if (homeMode === "browse") {
+      setBrowseReloadVersion((version) => version + 1);
+    }
   }
 
   async function handleGitHubLogin() {
@@ -213,6 +220,7 @@ export function App() {
           pagesFetched: result.sync.pages_fetched,
         },
       });
+      reloadBrowseResultsIfActive();
     } catch (error) {
       setStatusMessage(getErrorMessage(error));
       setCurrentStage({ key: "app.githubSignInFailed" });
@@ -241,6 +249,7 @@ export function App() {
           analysisTasksEnqueued: result.analysis_tasks_enqueued,
         },
       });
+      reloadBrowseResultsIfActive();
     } catch (error) {
       setStatusMessage(getErrorMessage(error));
       setCurrentStage({ key: "app.githubSyncFailed" });
@@ -317,6 +326,7 @@ export function App() {
         setCurrentStage({ key: "app.noRepositoriesToAnalyze" });
         setStatusMessage(result.message);
       }
+      reloadBrowseResultsIfActive();
     } catch (error) {
       setCurrentStage({ key: "app.repositoryAnalysisFailed" });
       setStatusMessage(getErrorMessage(error));

@@ -29,7 +29,7 @@ export function RepositoryCardGrid({ repositories, onOpenRepository }: Repositor
                 >
                   {repository.full_name}
                 </button>
-                <p className="mt-1 text-sm text-muted-foreground">
+                <p className="mt-1 break-words text-sm text-muted-foreground">
                   {repository.description ?? t("browse.repository.noDescription")}
                 </p>
               </div>
@@ -42,7 +42,7 @@ export function RepositoryCardGrid({ repositories, onOpenRepository }: Repositor
             </div>
 
             {repository.ai_summary_snippet ? (
-              <p className="mt-3 rounded-md bg-muted/40 px-3 py-2 text-sm">
+              <p className="mt-3 break-words rounded-md bg-muted/40 px-3 py-2 text-sm">
                 {repository.ai_summary_snippet}
               </p>
             ) : null}

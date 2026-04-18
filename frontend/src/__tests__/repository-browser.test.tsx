@@ -121,3 +121,30 @@ test("updates browse input state when query, filters, and sort change", async ()
     sort: "recently_active",
   });
 });
+
+test("keeps known language and topic options after results narrow", async () => {
+  const user = userEvent.setup();
+  const { rerender } = render(
+    <RepositoryBrowser
+      repositories={repositories}
+      total={repositories.length}
+      onInputChange={vi.fn()}
+      onOpenRepository={vi.fn()}
+    />,
+  );
+
+  await user.click(screen.getByRole("button", { name: "Rust" }));
+
+  rerender(
+    <RepositoryBrowser
+      repositories={[repositories[0]]}
+      total={1}
+      onInputChange={vi.fn()}
+      onOpenRepository={vi.fn()}
+    />,
+  );
+
+  expect(screen.getByRole("button", { name: "TypeScript" })).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "frontend" })).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Remove language Rust" })).toBeInTheDocument();
+});

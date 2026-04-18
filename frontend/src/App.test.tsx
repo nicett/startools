@@ -73,6 +73,19 @@ const browseRepository: RepositoryListItem = {
   ai_summary_snippet: "Desktop framework",
 };
 
+const syncedBrowseRepository: RepositoryListItem = {
+  ...browseRepository,
+  id: 43,
+  full_name: "vitejs/vite",
+  description: "Frontend tooling",
+  primary_language: "TypeScript",
+  topics: ["frontend"],
+  analysis_status: "pending",
+  quality_score: null,
+  risk_level: null,
+  ai_summary_snippet: null,
+};
+
 describe("App home shell", () => {
   afterEach(() => {
     cleanup();
@@ -218,6 +231,30 @@ describe("App home shell", () => {
 
     await waitFor(() => expect(apiMocks.syncGitHubStars).toHaveBeenCalledTimes(1));
     expect(apiMocks.startGitHubLogin).not.toHaveBeenCalled();
+  });
+
+  it("reloads browse repositories after sync while browse mode is active", async () => {
+    const user = userEvent.setup();
+    apiMocks.hasTauriRuntime.mockReturnValue(true);
+    apiMocks.getSettings.mockResolvedValue(connectedSettings);
+    apiMocks.getDashboard.mockResolvedValue(connectedDashboard);
+    apiMocks.listRepositories
+      .mockResolvedValueOnce({ total: 1, repositories: [browseRepository] })
+      .mockResolvedValueOnce({ total: 1, repositories: [syncedBrowseRepository] });
+
+    render(<App />);
+
+    await screen.findByRole("button", { name: "Sync Stars" });
+    await user.click(screen.getByRole("button", { name: "Browse" }));
+
+    expect(await screen.findByText("tauri-apps/tauri")).toBeInTheDocument();
+    await waitFor(() => expect(apiMocks.listRepositories).toHaveBeenCalledTimes(1));
+
+    await user.click(screen.getByRole("button", { name: "Sync Stars" }));
+
+    await waitFor(() => expect(apiMocks.syncGitHubStars).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(apiMocks.listRepositories).toHaveBeenCalledTimes(2));
+    expect(await screen.findByText("vitejs/vite")).toBeInTheDocument();
   });
 
   it("still allows locale switching from the top bar and settings view", async () => {

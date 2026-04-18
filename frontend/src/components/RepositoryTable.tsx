@@ -53,7 +53,7 @@ export function RepositoryTable({ repositories, onOpenRepository }: RepositoryTa
             <tr className="hover:bg-muted/20" key={repository.id}>
               <td className={`${cellClassName} min-w-52 font-medium`}>
                 <button
-                  className="text-left hover:underline"
+                  className="break-all text-left hover:underline"
                   onClick={() => onOpenRepository(repository.id)}
                   type="button"
                 >
@@ -65,7 +65,7 @@ export function RepositoryTable({ repositories, onOpenRepository }: RepositoryTa
                   </span>
                 ) : null}
               </td>
-              <td className={`${cellClassName} min-w-64 text-muted-foreground`}>
+              <td className={`${cellClassName} min-w-64 break-words text-muted-foreground`}>
                 {repository.description ?? t("browse.repository.noDescription")}
               </td>
               <td className={cellClassName}>

@@ -99,15 +99,18 @@ export function RepositoryResults({
       </div>
 
       {isLoading ? (
-        <p className="rounded-md border p-4 text-sm text-muted-foreground">
+        <p aria-live="polite" className="rounded-md border p-4 text-sm text-muted-foreground">
           {t("browse.results.loading")}
         </p>
       ) : errorMessage ? (
-        <p className="rounded-md border border-destructive/50 p-4 text-sm text-muted-foreground">
+        <p
+          aria-live="polite"
+          className="break-words rounded-md border border-destructive/50 p-4 text-sm text-muted-foreground"
+        >
           {errorMessage}
         </p>
       ) : repositories.length === 0 ? (
-        <div className="rounded-md border p-6">
+        <div aria-live="polite" className="rounded-md border p-6">
           <h3 className="text-lg font-semibold">{t("browse.results.emptyTitle")}</h3>
           <p className="mt-2 text-sm text-muted-foreground">
             {t("browse.results.emptyDescription")}

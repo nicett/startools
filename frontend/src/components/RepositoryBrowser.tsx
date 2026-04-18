@@ -1,5 +1,5 @@
 import { Search, X } from "lucide-react";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 
 import type {
@@ -41,25 +41,28 @@ export function RepositoryBrowser({
   const [archivedOnly, setArchivedOnly] = useState(false);
   const [sort, setSort] = useState<RepositorySort>("default");
   const [view, setView] = useState<RepositoryResultView>("table");
+  const [knownLanguages, setKnownLanguages] = useState<string[]>(() =>
+    collectLanguages(repositories),
+  );
+  const [knownTopics, setKnownTopics] = useState<string[]>(() => collectTopics(repositories));
+
+  useEffect(() => {
+    setKnownLanguages((previousLanguages) =>
+      mergeSortedUnique(previousLanguages, collectLanguages(repositories), selectedLanguages),
+    );
+    setKnownTopics((previousTopics) =>
+      mergeSortedUnique(previousTopics, collectTopics(repositories), selectedTopics),
+    );
+  }, [repositories, selectedLanguages, selectedTopics]);
 
   const availableLanguages = useMemo(
-    () =>
-      Array.from(
-        new Set(
-          repositories
-            .map((repository) => repository.primary_language)
-            .filter((language): language is string => Boolean(language)),
-        ),
-      ).sort((left, right) => left.localeCompare(right)),
-    [repositories],
+    () => mergeSortedUnique(knownLanguages, collectLanguages(repositories), selectedLanguages),
+    [knownLanguages, repositories, selectedLanguages],
   );
 
   const availableTopics = useMemo(
-    () =>
-      Array.from(new Set(repositories.flatMap((repository) => repository.topics))).sort(
-        (left, right) => left.localeCompare(right),
-      ),
-    [repositories],
+    () => mergeSortedUnique(knownTopics, collectTopics(repositories), selectedTopics),
+    [knownTopics, repositories, selectedTopics],
   );
 
   function emitInput(next: {
@@ -262,4 +265,18 @@ function ActiveChip({
       <X className="h-3.5 w-3.5" />
     </button>
   );
+}
+
+function collectLanguages(repositories: RepositoryListItem[]): string[] {
+  return repositories
+    .map((repository) => repository.primary_language)
+    .filter((language): language is string => Boolean(language));
+}
+
+function collectTopics(repositories: RepositoryListItem[]): string[] {
+  return repositories.flatMap((repository) => repository.topics);
+}
+
+function mergeSortedUnique(...groups: string[][]): string[] {
+  return Array.from(new Set(groups.flat())).sort((left, right) => left.localeCompare(right));
 }
