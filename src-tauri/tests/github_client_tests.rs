@@ -50,20 +50,20 @@ fn starred_repository_json_maps_required_fields() {
     assert_eq!(row.starred_at, "2026-04-01T10:00:00Z");
     assert_eq!(row.repo.id, 1);
     assert_eq!(row.repo.owner.login, "tauri-apps");
-    assert_eq!(row.repo.owner.owner_type, "Organization");
+    assert_eq!(row.repo.owner.owner_type.as_deref(), Some("Organization"));
     assert_eq!(row.repo.language.as_deref(), Some("Rust"));
-    assert_eq!(row.repo.visibility, "public");
-    assert!(!row.repo.archived);
-    assert!(!row.repo.disabled);
-    assert!(!row.repo.fork);
-    assert_eq!(row.repo.default_branch, "main");
+    assert_eq!(row.repo.visibility.as_deref(), Some("public"));
+    assert_eq!(row.repo.archived, Some(false));
+    assert_eq!(row.repo.disabled, Some(false));
+    assert_eq!(row.repo.fork, Some(false));
+    assert_eq!(row.repo.default_branch.as_deref(), Some("main"));
     assert_eq!(row.repo.homepage.as_deref(), Some("https://tauri.app"));
-    assert_eq!(row.repo.open_issues_count, 42);
-    assert_eq!(row.repo.size, 12345);
-    assert!(row.repo.has_issues);
-    assert!(row.repo.has_discussions);
-    assert!(!row.repo.has_wiki);
-    assert!(!row.repo.has_pages);
+    assert_eq!(row.repo.open_issues_count, Some(42));
+    assert_eq!(row.repo.size, Some(12345));
+    assert_eq!(row.repo.has_issues, Some(true));
+    assert_eq!(row.repo.has_discussions, Some(true));
+    assert_eq!(row.repo.has_wiki, Some(false));
+    assert_eq!(row.repo.has_pages, Some(false));
     assert_eq!(row.repo.topics, vec!["desktop", "rust"]);
 }
 
@@ -165,11 +165,104 @@ async fn fetch_starred_page_parses_successful_json() {
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].starred_at, "2026-04-01T10:00:00Z");
     assert_eq!(rows[0].repo.full_name, "tauri-apps/tauri");
-    assert_eq!(rows[0].repo.owner.owner_type, "Organization");
-    assert_eq!(rows[0].repo.visibility, "public");
+    assert_eq!(rows[0].repo.owner.owner_type.as_deref(), Some("Organization"));
+    assert_eq!(rows[0].repo.visibility.as_deref(), Some("public"));
     let request = server.request();
     assert!(request.contains("GET /user/starred?per_page=100&page=1 HTTP/1.1"));
     assert!(request.contains("accept: application/vnd.github.star+json"));
+}
+
+#[tokio::test]
+async fn fetch_starred_page_parses_when_optional_metadata_is_missing() {
+    let body = r#"[{
+      "starred_at": "2026-04-01T10:00:00Z",
+      "repo": {
+        "id": 2,
+        "name": "core",
+        "full_name": "example/core",
+        "owner": {"login": "example"},
+        "description": null,
+        "language": null,
+        "stargazers_count": 10,
+        "forks_count": 1,
+        "watchers_count": 10,
+        "html_url": "https://github.com/example/core",
+        "topics": [],
+        "license": null,
+        "created_at": "2020-01-01T00:00:00Z",
+        "updated_at": "2026-01-01T00:00:00Z",
+        "pushed_at": null
+      }
+    }]"#;
+    let server = TestServer::spawn(200, "application/json", body);
+    let client = GitHubClient::with_base_url("token-123".to_string(), server.url());
+
+    let rows = client.fetch_starred_page(1).await.unwrap();
+
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].starred_at, "2026-04-01T10:00:00Z");
+    assert_eq!(rows[0].repo.owner.login, "example");
+    assert_eq!(rows[0].repo.owner.owner_type, None);
+    assert_eq!(rows[0].repo.visibility, None);
+    assert_eq!(rows[0].repo.archived, None);
+    assert_eq!(rows[0].repo.disabled, None);
+    assert_eq!(rows[0].repo.fork, None);
+    assert_eq!(rows[0].repo.default_branch, None);
+    assert_eq!(rows[0].repo.homepage, None);
+    assert_eq!(rows[0].repo.open_issues_count, None);
+    assert_eq!(rows[0].repo.size, None);
+    assert_eq!(rows[0].repo.has_issues, None);
+    assert_eq!(rows[0].repo.has_discussions, None);
+    assert_eq!(rows[0].repo.has_wiki, None);
+    assert_eq!(rows[0].repo.has_pages, None);
+}
+
+#[tokio::test]
+async fn fetch_starred_page_parses_partial_optional_metadata() {
+    let body = r#"[{
+      "starred_at": "2026-04-01T10:00:00Z",
+      "repo": {
+        "id": 3,
+        "name": "partial",
+        "full_name": "example/partial",
+        "owner": {"login": "example", "type": "Organization"},
+        "description": "Partial metadata example",
+        "language": "Rust",
+        "stargazers_count": 11,
+        "forks_count": 2,
+        "watchers_count": 11,
+        "html_url": "https://github.com/example/partial",
+        "visibility": "public",
+        "fork": false,
+        "default_branch": "main",
+        "has_issues": true,
+        "topics": ["sample"],
+        "license": {"spdx_id": "MIT"},
+        "created_at": "2020-01-01T00:00:00Z",
+        "updated_at": "2026-01-01T00:00:00Z",
+        "pushed_at": "2026-01-02T00:00:00Z"
+      }
+    }]"#;
+    let server = TestServer::spawn(200, "application/json", body);
+    let client = GitHubClient::with_base_url("token-123".to_string(), server.url());
+
+    let rows = client.fetch_starred_page(1).await.unwrap();
+
+    let repo = &rows[0].repo;
+    assert_eq!(rows[0].starred_at, "2026-04-01T10:00:00Z");
+    assert_eq!(repo.owner.owner_type.as_deref(), Some("Organization"));
+    assert_eq!(repo.visibility.as_deref(), Some("public"));
+    assert_eq!(repo.fork, Some(false));
+    assert_eq!(repo.default_branch.as_deref(), Some("main"));
+    assert_eq!(repo.has_issues, Some(true));
+    assert_eq!(repo.archived, None);
+    assert_eq!(repo.disabled, None);
+    assert_eq!(repo.homepage, None);
+    assert_eq!(repo.open_issues_count, None);
+    assert_eq!(repo.size, None);
+    assert_eq!(repo.has_discussions, None);
+    assert_eq!(repo.has_wiki, None);
+    assert_eq!(repo.has_pages, None);
 }
 
 #[tokio::test]
