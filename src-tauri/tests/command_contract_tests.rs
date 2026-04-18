@@ -283,7 +283,7 @@ fn repository_list_payload_serializes_expected_keys() {
 fn ai_finder_input_deserializes_frontend_payload_shape() {
     let input: AiFinderInput = serde_json::from_value(serde_json::json!({
         "query": "ui library",
-        "clarification_answer": "framework-agnostic"
+        "clarificationAnswer": "framework-agnostic"
     }))
     .unwrap();
 

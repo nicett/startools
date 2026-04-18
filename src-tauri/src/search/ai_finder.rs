@@ -11,6 +11,7 @@ use crate::{
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AiFinderInput {
     pub query: String,
+    #[serde(alias = "clarificationAnswer")]
     pub clarification_answer: Option<String>,
 }
 
@@ -61,7 +62,9 @@ pub async fn run_ai_finder_payload(db: &Db, input: AiFinderInput) -> AppResult<A
         });
     }
 
-    if input.clarification_answer.is_none() && should_ask_for_clarification(query) {
+    let clarification_answer = meaningful_text(input.clarification_answer.as_deref());
+
+    if clarification_answer.is_none() && should_ask_for_clarification(query) {
         return Ok(AiFinderPayload {
             needs_clarification: true,
             clarification_question: Some(
@@ -73,7 +76,7 @@ pub async fn run_ai_finder_payload(db: &Db, input: AiFinderInput) -> AppResult<A
     }
 
     let rows = db.list_repositories(&RepositoryListInput::default()).await?;
-    let candidates = rank_candidates(&rows, query, input.clarification_answer.as_deref());
+    let candidates = rank_candidates(&rows, query, clarification_answer);
 
     Ok(AiFinderPayload {
         needs_clarification: false,
@@ -343,7 +346,7 @@ fn profile_text(value: &str) -> NormalizedText {
     let mut terms = normalized
         .split(|ch: char| !ch.is_ascii_alphanumeric())
         .map(str::trim)
-        .filter(|term| !term.is_empty())
+        .filter(|term| is_meaningful_token(term))
         .filter(|term| !is_stop_word(term))
         .map(str::to_string)
         .collect::<Vec<_>>();
@@ -359,6 +362,12 @@ fn is_stop_word(term: &str) -> bool {
         "a"
             | "an"
             | "and"
+            | "dont"
+            | "don"
+            | "know"
+            | "idk"
+            | "i"
+            | "im"
             | "or"
             | "the"
             | "for"
@@ -377,7 +386,26 @@ fn is_stop_word(term: &str) -> bool {
             | "at"
             | "from"
             | "by"
+            | "maybe"
+            | "unsure"
+            | "unknown"
+            | "not"
+            | "sure"
+            | "please"
+            | "help"
+            | "looking"
+            | "find"
+            | "search"
+            | "want"
     )
+}
+
+fn is_meaningful_token(term: &str) -> bool {
+    term.len() >= 2
+}
+
+fn meaningful_text(value: Option<&str>) -> Option<&str> {
+    value.map(str::trim).filter(|value| !value.is_empty())
 }
 
 #[derive(Debug, Clone)]

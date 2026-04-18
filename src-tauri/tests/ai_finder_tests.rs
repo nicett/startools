@@ -160,6 +160,28 @@ async fn ai_finder_asks_one_clarification_round_before_ranking_candidates() {
 }
 
 #[tokio::test]
+async fn ai_finder_treats_blank_clarification_answer_as_missing() {
+    let db = seeded_db().await;
+
+    let payload = run_ai_finder_payload(
+        &db,
+        AiFinderInput {
+            query: "ui library".to_string(),
+            clarification_answer: Some("   ".to_string()),
+        },
+    )
+    .await
+    .unwrap();
+
+    assert!(payload.needs_clarification);
+    assert_eq!(
+        payload.clarification_question.as_deref(),
+        Some("Do you remember whether it was React-oriented or framework-agnostic?")
+    );
+    assert!(payload.candidates.is_empty());
+}
+
+#[tokio::test]
 async fn ai_finder_returns_explicit_match_reasons_for_ranked_candidates() {
     let db = seeded_db().await;
 
@@ -217,4 +239,23 @@ async fn ai_finder_does_not_ask_again_after_clarification_answer_is_supplied() {
     assert!(!payload.needs_clarification);
     assert!(payload.clarification_question.is_none());
     assert!(!payload.candidates.is_empty());
+}
+
+#[tokio::test]
+async fn ai_finder_ignores_noisy_low_signal_tokens() {
+    let db = seeded_db().await;
+
+    let payload = run_ai_finder_payload(
+        &db,
+        AiFinderInput {
+            query: "I don't know".to_string(),
+            clarification_answer: None,
+        },
+    )
+    .await
+    .unwrap();
+
+    assert!(!payload.needs_clarification);
+    assert!(payload.clarification_question.is_none());
+    assert!(payload.candidates.is_empty());
 }
