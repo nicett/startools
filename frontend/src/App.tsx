@@ -1,18 +1,23 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 
+import { AiFinderPanel } from "./components/AiFinderPanel";
 import { HomeModeSwitch } from "./components/HomeModeSwitch";
 import { HomeTopBar } from "./components/HomeTopBar";
 import { ProgressPanel } from "./components/ProgressPanel";
 import { RepositoryBrowser } from "./components/RepositoryBrowser";
+import { RepositoryDetailPage } from "./components/RepositoryDetailPage";
 import { SettingsPage } from "./components/SettingsPage";
 import { normalizeLocale, persistLocale, type AppLocale } from "./i18n/locale";
 import {
   analyzeFirstStar,
+  analyzeRepository,
   getDashboard,
+  getRepositoryDetail,
   getSettings,
   hasTauriRuntime,
   listRepositories,
+  runAiFinder,
   saveSettings,
   startGitHubLogin,
   syncGitHubStars,
@@ -20,6 +25,7 @@ import {
 } from "./lib/api";
 import type {
   DashboardPayload,
+  RepositoryDetailPayload,
   RepositoryListInput,
   RepositoryListItem,
   SaveSettingsInput,
@@ -79,6 +85,10 @@ export function App() {
   const [browseReloadVersion, setBrowseReloadVersion] = useState(0);
   const [isBrowseLoading, setIsBrowseLoading] = useState(false);
   const [browseErrorMessage, setBrowseErrorMessage] = useState<string | null>(null);
+  const [detailRepository, setDetailRepository] = useState<RepositoryDetailPayload | null>(null);
+  const [isDetailOpen, setIsDetailOpen] = useState(false);
+  const [isDetailLoading, setIsDetailLoading] = useState(false);
+  const [detailErrorMessage, setDetailErrorMessage] = useState<string | null>(null);
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
   const [currentStage, setCurrentStage] = useState<MessageDescriptor>({
     key: "app.homeShellReady",
@@ -91,6 +101,7 @@ export function App() {
   const [isSavingAiSettings, setIsSavingAiSettings] = useState(false);
   const [isTestingChat, setIsTestingChat] = useState(false);
   const [isAnalyzingFirstStar, setIsAnalyzingFirstStar] = useState(false);
+  const [isAnalyzingRepository, setIsAnalyzingRepository] = useState(false);
   const tauriRuntime = useMemo(() => hasTauriRuntime(), []);
   const currentLocale = normalizeLocale(i18n.resolvedLanguage ?? i18n.language);
   const formattedStatusMessage = formatMessage(t, statusMessage);
@@ -199,6 +210,32 @@ export function App() {
       setBrowseReloadVersion((version) => version + 1);
     }
   }
+
+  const loadRepositoryDetail = useCallback(
+    async (repositoryId: number) => {
+      setIsDetailOpen(true);
+      setIsDetailLoading(true);
+      setDetailErrorMessage(null);
+
+      if (!tauriRuntime) {
+        setDetailRepository(null);
+        setDetailErrorMessage(t("detail.runtimeUnavailable"));
+        setIsDetailLoading(false);
+        return;
+      }
+
+      try {
+        const repository = await getRepositoryDetail(repositoryId);
+        setDetailRepository(repository);
+      } catch (error) {
+        setDetailRepository(null);
+        setDetailErrorMessage(getErrorMessage(error));
+      } finally {
+        setIsDetailLoading(false);
+      }
+    },
+    [tauriRuntime, t],
+  );
 
   async function handleGitHubLogin() {
     if (!tauriRuntime) {
@@ -339,9 +376,60 @@ export function App() {
     setBrowseInput(input);
   }, []);
 
-  const handleOpenRepository = useCallback((repositoryId: number) => {
-    setStatusMessage({ key: "browse.openPending", values: { id: repositoryId } });
-  }, []);
+  const handleOpenRepository = useCallback(
+    (repositoryId: number) => {
+      void loadRepositoryDetail(repositoryId);
+    },
+    [loadRepositoryDetail],
+  );
+
+  function handleBackToResults() {
+    setIsDetailOpen(false);
+    setDetailRepository(null);
+    setDetailErrorMessage(null);
+  }
+
+  async function handleAnalyzeRepository() {
+    if (!detailRepository) {
+      return;
+    }
+
+    if (!tauriRuntime) {
+      setStatusMessage({ key: "app.syncDesktopOnly" });
+      return;
+    }
+
+    const repositoryId = detailRepository.id;
+    setIsAnalyzingRepository(true);
+    setCurrentStage({
+      key: "app.analyzingRepository",
+      values: { name: detailRepository.full_name },
+    });
+    setStatusMessage(null);
+
+    try {
+      const result = await analyzeRepository(repositoryId);
+      setDashboard(result.dashboard);
+      if (result.analyzed && result.repository_full_name) {
+        setCurrentStage({
+          key: "app.repositoryAnalysisComplete",
+          values: { name: result.repository_full_name },
+        });
+        setStatusMessage(result.summary ?? result.message);
+      } else {
+        setCurrentStage({ key: "app.noRepositoriesToAnalyze" });
+        setStatusMessage(result.message);
+      }
+      const refreshedRepository = await getRepositoryDetail(repositoryId);
+      setDetailRepository(refreshedRepository);
+      reloadBrowseResultsIfActive();
+    } catch (error) {
+      setCurrentStage({ key: "app.repositoryAnalysisFailed" });
+      setStatusMessage(getErrorMessage(error));
+    } finally {
+      setIsAnalyzingRepository(false);
+    }
+  }
 
   const gitHubActionLabel = settings.github_configured
     ? isSyncing
@@ -398,7 +486,16 @@ export function App() {
               failedTasksCount={dashboard.failed_tasks_count}
             />
 
-            {homeMode === "browse" ? (
+            {isDetailOpen ? (
+              <RepositoryDetailPage
+                errorMessage={detailErrorMessage}
+                isAnalyzing={isAnalyzingRepository}
+                isLoading={isDetailLoading}
+                repository={detailRepository}
+                onAnalyze={handleAnalyzeRepository}
+                onBack={handleBackToResults}
+              />
+            ) : homeMode === "browse" ? (
               <RepositoryBrowser
                 errorMessage={browseErrorMessage}
                 isLoading={isBrowseLoading}
@@ -408,7 +505,11 @@ export function App() {
                 onOpenRepository={handleOpenRepository}
               />
             ) : (
-              <HomeModePlaceholder mode={homeMode} />
+              <AiFinderPanel
+                isRuntimeAvailable={tauriRuntime}
+                onRunFinder={runAiFinder}
+                onSelectCandidate={handleOpenRepository}
+              />
             )}
           </div>
 
@@ -439,23 +540,6 @@ export function App() {
 }
 
 export default App;
-
-function HomeModePlaceholder({ mode }: { mode: HomeMode }) {
-  const { t } = useTranslation();
-  const titleKey = mode === "ai" ? "home.ai.title" : "home.browse.title";
-  const descriptionKey = mode === "ai" ? "home.ai.description" : "home.browse.description";
-  const noteKey = mode === "ai" ? "home.ai.note" : "home.browse.note";
-
-  return (
-    <section className="rounded-md border px-6 py-8">
-      <div className="max-w-2xl">
-        <h2 className="text-2xl font-semibold">{t(titleKey)}</h2>
-        <p className="mt-3 text-base text-muted-foreground">{t(descriptionKey)}</p>
-        <p className="mt-6 text-sm text-muted-foreground">{t(noteKey)}</p>
-      </div>
-    </section>
-  );
-}
 
 function getErrorMessage(error: unknown): string {
   if (typeof error === "object" && error !== null && "message" in error) {
