@@ -46,7 +46,7 @@ test("renders a disabled submit button with accessible unavailable hint", () => 
 
   expect(button).toBeDisabled();
   expect(input).toHaveAttribute("aria-describedby", "search-hint");
-  expect(scoped.getByText("语义搜索执行将在任务 13 中接入。")).toBeInTheDocument();
+  expect(scoped.getByText("语义搜索执行能力将在任务 13 中接入。")).toBeInTheDocument();
 });
 
 test("does not call onSubmit when the disabled search form is submitted", async () => {

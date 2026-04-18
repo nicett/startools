@@ -1,5 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import type {
+  AnalyzeRepositoryPayload,
+  ChatTestPayload,
   DashboardPayload,
   GitHubLoginPayload,
   SaveSettingsInput,
@@ -29,4 +31,12 @@ export function startGitHubLogin(): Promise<GitHubLoginPayload> {
 
 export function syncGitHubStars(): Promise<SyncStarsResult> {
   return invoke<SyncStarsResult>("sync_github_stars");
+}
+
+export function testChatModel(): Promise<ChatTestPayload> {
+  return invoke<ChatTestPayload>("test_chat_model");
+}
+
+export function analyzeFirstStar(): Promise<AnalyzeRepositoryPayload> {
+  return invoke<AnalyzeRepositoryPayload>("analyze_first_star");
 }

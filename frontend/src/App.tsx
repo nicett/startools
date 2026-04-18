@@ -8,15 +8,19 @@ import { SearchResults } from "./components/SearchResults";
 import { SettingsPage } from "./components/SettingsPage";
 import { normalizeLocale, persistLocale, type AppLocale } from "./i18n/locale";
 import {
+  analyzeFirstStar,
   getDashboard,
   getSettings,
   hasTauriRuntime,
+  saveSettings,
   startGitHubLogin,
   syncGitHubStars,
+  testChatModel,
 } from "./lib/api";
 import type {
   CollectionSummary,
   DashboardPayload,
+  SaveSettingsInput,
   SearchResultItem,
   SettingsPayload,
 } from "./types";
@@ -32,8 +36,16 @@ const emptyDashboard: DashboardPayload = {
 };
 const demoSettings: SettingsPayload = {
   github_configured: false,
+  chat_provider: null,
   chat_model: null,
+  chat_configured: false,
+  chat_base_url: null,
+  embedding_provider: null,
   embedding_model: null,
+  embedding_configured: false,
+  embedding_base_url: null,
+  input_price_per_million: null,
+  output_price_per_million: null,
   local_credentials_notice:
     "Credentials are stored locally on this machine and are not uploaded to an application backend.",
 };
@@ -56,6 +68,9 @@ export function App() {
   );
   const [isSigningIn, setIsSigningIn] = useState(false);
   const [isSyncing, setIsSyncing] = useState(false);
+  const [isSavingAiSettings, setIsSavingAiSettings] = useState(false);
+  const [isTestingChat, setIsTestingChat] = useState(false);
+  const [isAnalyzingFirstStar, setIsAnalyzingFirstStar] = useState(false);
   const searchHintId = "semantic-search-hint";
   const tauriRuntime = useMemo(() => hasTauriRuntime(), []);
   const currentLocale = normalizeLocale(i18n.resolvedLanguage ?? i18n.language);
@@ -102,6 +117,7 @@ export function App() {
     if (!tauriRuntime) {
       return;
     }
+
     const [nextSettings, nextDashboard] = await Promise.all([
       getSettings(),
       getDashboard(),
@@ -171,6 +187,82 @@ export function App() {
     }
   }
 
+  async function handleSaveAiSettings(input: SaveSettingsInput) {
+    if (!tauriRuntime) {
+      setStatusMessage({ key: "app.syncDesktopOnly" });
+      return;
+    }
+
+    setIsSavingAiSettings(true);
+    setCurrentStage({ key: "app.savingAiSettings" });
+    setStatusMessage(null);
+    try {
+      const nextSettings = await saveSettings(input);
+      setSettings(nextSettings);
+      setCurrentStage({ key: "app.aiSettingsSaved" });
+    } catch (error) {
+      setStatusMessage(getErrorMessage(error));
+    } finally {
+      setIsSavingAiSettings(false);
+    }
+  }
+
+  async function handleTestChatConnection() {
+    if (!tauriRuntime) {
+      setStatusMessage({ key: "app.syncDesktopOnly" });
+      return;
+    }
+
+    setIsTestingChat(true);
+    setCurrentStage({ key: "app.testingChatConnection" });
+    setStatusMessage(null);
+    try {
+      const result = await testChatModel();
+      setCurrentStage({
+        key: "app.chatConnectionSucceeded",
+        values: {
+          provider: result.provider,
+          model: result.model,
+        },
+      });
+    } catch (error) {
+      setCurrentStage({ key: "app.chatConnectionFailed" });
+      setStatusMessage(getErrorMessage(error));
+    } finally {
+      setIsTestingChat(false);
+    }
+  }
+
+  async function handleAnalyzeFirstStar() {
+    if (!tauriRuntime) {
+      setStatusMessage({ key: "app.syncDesktopOnly" });
+      return;
+    }
+
+    setIsAnalyzingFirstStar(true);
+    setCurrentStage({ key: "app.analyzingFirstStar" });
+    setStatusMessage(null);
+    try {
+      const result = await analyzeFirstStar();
+      setDashboard(result.dashboard);
+      if (result.analyzed && result.repository_full_name) {
+        setCurrentStage({
+          key: "app.repositoryAnalysisComplete",
+          values: { name: result.repository_full_name },
+        });
+        setStatusMessage(result.summary ?? result.message);
+      } else {
+        setCurrentStage({ key: "app.noRepositoriesToAnalyze" });
+        setStatusMessage(result.message);
+      }
+    } catch (error) {
+      setCurrentStage({ key: "app.repositoryAnalysisFailed" });
+      setStatusMessage(getErrorMessage(error));
+    } finally {
+      setIsAnalyzingFirstStar(false);
+    }
+  }
+
   return (
     <main className="min-h-screen bg-background text-foreground">
       <section className="mx-auto grid min-h-screen max-w-7xl gap-6 px-6 py-8 xl:grid-cols-[minmax(0,1.75fr)_minmax(320px,0.9fr)]">
@@ -217,10 +309,16 @@ export function App() {
             currentLocale={currentLocale}
             isSigningIn={isSigningIn}
             isSyncing={isSyncing}
+            isSavingAiSettings={isSavingAiSettings}
+            isTestingChat={isTestingChat}
+            isAnalyzingFirstStar={isAnalyzingFirstStar}
             statusMessage={formatMessage(t, statusMessage)}
             onLocaleChange={handleLocaleChange}
             onSignInWithGitHub={handleGitHubLogin}
             onSyncStars={handleSyncStars}
+            onSaveAiSettings={handleSaveAiSettings}
+            onTestChatConnection={handleTestChatConnection}
+            onAnalyzeFirstStar={handleAnalyzeFirstStar}
           />
         </aside>
       </section>

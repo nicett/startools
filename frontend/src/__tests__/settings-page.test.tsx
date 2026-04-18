@@ -2,8 +2,25 @@ import { cleanup, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 
-import i18n from "../i18n";
 import { SettingsPage } from "../components/SettingsPage";
+import i18n from "../i18n";
+import type { SettingsPayload } from "../types";
+
+const configuredSettings: SettingsPayload = {
+  github_configured: true,
+  chat_provider: "openai-compatible",
+  chat_model: "gpt-4o-mini",
+  chat_configured: true,
+  chat_base_url: "https://api.example.test/v1",
+  embedding_provider: "openai-compatible",
+  embedding_model: "text-embedding-3-small",
+  embedding_configured: true,
+  embedding_base_url: "https://api.example.test/v1",
+  input_price_per_million: 0.15,
+  output_price_per_million: 0.6,
+  local_credentials_notice:
+    "Credentials are stored locally on this machine and are not uploaded to an application backend.",
+};
 
 beforeEach(async () => {
   await i18n.changeLanguage("zh-CN");
@@ -17,17 +34,31 @@ test("renders local credentials notice", () => {
   render(
     <SettingsPage
       settings={{
+        ...configuredSettings,
         github_configured: false,
+        chat_provider: null,
         chat_model: null,
+        chat_configured: false,
+        chat_base_url: null,
+        embedding_provider: null,
         embedding_model: null,
-        local_credentials_notice: "Credentials are stored locally on this machine.",
+        embedding_configured: false,
+        embedding_base_url: null,
+        input_price_per_million: null,
+        output_price_per_million: null,
       }}
       currentLocale="zh-CN"
       isSigningIn={false}
       isSyncing={false}
+      isSavingAiSettings={false}
+      isTestingChat={false}
+      isAnalyzingFirstStar={false}
       onLocaleChange={() => undefined}
       onSignInWithGitHub={() => undefined}
       onSyncStars={() => undefined}
+      onSaveAiSettings={() => undefined}
+      onTestChatConnection={() => undefined}
+      onAnalyzeFirstStar={() => undefined}
     />,
   );
 
@@ -37,24 +68,25 @@ test("renders local credentials notice", () => {
 test("renders configured model values", () => {
   render(
     <SettingsPage
-      settings={{
-        github_configured: true,
-        chat_model: "gpt-5-mini",
-        embedding_model: "text-embedding-3-large",
-        local_credentials_notice: "Credentials are stored locally on this machine.",
-      }}
+      settings={configuredSettings}
       currentLocale="zh-CN"
       isSigningIn={false}
       isSyncing={false}
+      isSavingAiSettings={false}
+      isTestingChat={false}
+      isAnalyzingFirstStar={false}
       onLocaleChange={() => undefined}
       onSignInWithGitHub={() => undefined}
       onSyncStars={() => undefined}
+      onSaveAiSettings={() => undefined}
+      onTestChatConnection={() => undefined}
+      onAnalyzeFirstStar={() => undefined}
     />,
   );
 
   expect(screen.getByText("已连接")).toBeInTheDocument();
-  expect(screen.getByText("gpt-5-mini")).toBeInTheDocument();
-  expect(screen.getByText("text-embedding-3-large")).toBeInTheDocument();
+  expect(screen.getByText("gpt-4o-mini")).toBeInTheDocument();
+  expect(screen.getByText("text-embedding-3-small")).toBeInTheDocument();
 });
 
 test("renders localized actions and locale switcher", async () => {
@@ -64,17 +96,31 @@ test("renders localized actions and locale switcher", async () => {
   render(
     <SettingsPage
       settings={{
+        ...configuredSettings,
         github_configured: false,
+        chat_provider: null,
         chat_model: null,
+        chat_configured: false,
+        chat_base_url: null,
+        embedding_provider: null,
         embedding_model: null,
-        local_credentials_notice: "Credentials are stored locally on this machine.",
+        embedding_configured: false,
+        embedding_base_url: null,
+        input_price_per_million: null,
+        output_price_per_million: null,
       }}
       currentLocale="zh-CN"
       isSigningIn={false}
       isSyncing={false}
+      isSavingAiSettings={false}
+      isTestingChat={false}
+      isAnalyzingFirstStar={false}
       onLocaleChange={handleLocaleChange}
       onSignInWithGitHub={() => undefined}
       onSyncStars={() => undefined}
+      onSaveAiSettings={() => undefined}
+      onTestChatConnection={() => undefined}
+      onAnalyzeFirstStar={() => undefined}
     />,
   );
 
@@ -89,4 +135,66 @@ test("renders localized actions and locale switcher", async () => {
   await user.click(screen.getByRole("button", { name: "English" }));
 
   expect(handleLocaleChange).toHaveBeenCalledWith("en");
+});
+
+test("renders ai settings controls in simplified chinese", () => {
+  render(
+    <SettingsPage
+      settings={configuredSettings}
+      currentLocale="zh-CN"
+      isSigningIn={false}
+      isSyncing={false}
+      isSavingAiSettings={false}
+      isTestingChat={false}
+      isAnalyzingFirstStar={false}
+      onLocaleChange={vi.fn()}
+      onSignInWithGitHub={vi.fn()}
+      onSyncStars={vi.fn()}
+      onSaveAiSettings={vi.fn()}
+      onTestChatConnection={vi.fn()}
+      onAnalyzeFirstStar={vi.fn()}
+    />,
+  );
+
+  expect(screen.getByText("对话服务")).toBeInTheDocument();
+  expect(screen.getByLabelText("对话模型")).toHaveValue("gpt-4o-mini");
+  expect(screen.getByText("对话 API Key 已配置")).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "保存 AI 设置" })).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "测试对话连接" })).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "分析第一个 Star" })).toBeInTheDocument();
+});
+
+test("does not send unchanged empty api key fields when saving ai settings", async () => {
+  const onSaveAiSettings = vi.fn();
+  const user = userEvent.setup();
+
+  render(
+    <SettingsPage
+      settings={configuredSettings}
+      currentLocale="zh-CN"
+      isSigningIn={false}
+      isSyncing={false}
+      isSavingAiSettings={false}
+      isTestingChat={false}
+      isAnalyzingFirstStar={false}
+      onLocaleChange={vi.fn()}
+      onSignInWithGitHub={vi.fn()}
+      onSyncStars={vi.fn()}
+      onSaveAiSettings={onSaveAiSettings}
+      onTestChatConnection={vi.fn()}
+      onAnalyzeFirstStar={vi.fn()}
+    />,
+  );
+
+  await user.click(screen.getByRole("button", { name: "保存 AI 设置" }));
+
+  expect(onSaveAiSettings).toHaveBeenCalledWith(
+    expect.objectContaining({
+      chat_provider: "openai-compatible",
+      chat_model: "gpt-4o-mini",
+      embedding_model: "text-embedding-3-small",
+    }),
+  );
+  expect(onSaveAiSettings.mock.calls[0][0]).not.toHaveProperty("chat_api_key");
+  expect(onSaveAiSettings.mock.calls[0][0]).not.toHaveProperty("embedding_api_key");
 });

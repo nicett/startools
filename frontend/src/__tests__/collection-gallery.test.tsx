@@ -1,7 +1,8 @@
 import { render, screen } from "@testing-library/react";
 import { beforeEach, describe, expect, test } from "vitest";
-import i18n from "../i18n";
+
 import { CollectionGallery } from "../components/CollectionGallery";
+import i18n from "../i18n";
 import type { CollectionSummary } from "../types";
 
 beforeEach(async () => {
@@ -22,8 +23,9 @@ describe("CollectionGallery", () => {
     render(<CollectionGallery collections={[]} isAnalyzing={false} />);
 
     expect(screen.getByText("尚无 AI 合集")).toBeInTheDocument();
-    expect(screen.getByText("目前还没有生成内容。运行仓库分析后即可创建你的第一个分组。"))
-      .toBeInTheDocument();
+    expect(
+      screen.getByText("目前还没有生成内容。运行仓库分析后即可创建你的第一个分组。"),
+    ).toBeInTheDocument();
   });
 
   test("renders collection cards and complete status copy", () => {

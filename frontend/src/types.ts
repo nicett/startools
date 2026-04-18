@@ -48,6 +48,23 @@ export interface SaveSettingsInput {
   output_price_per_million?: number | null;
 }
 
+export interface ChatTestPayload {
+  provider: string;
+  model: string;
+  message: string;
+}
+
+export interface AnalyzeRepositoryPayload {
+  analyzed: boolean;
+  repository_id: number | null;
+  repository_full_name: string | null;
+  summary: string | null;
+  quality_score: number | null;
+  risk_level: string | null;
+  dashboard: DashboardPayload;
+  message: string;
+}
+
 export interface SyncStarsResult {
   pages_fetched: number;
   starred_seen: number;
