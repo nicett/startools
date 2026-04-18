@@ -17,14 +17,62 @@ pub async fn run(pool: &SqlitePool) -> AppResult<()> {
             github_id INTEGER NOT NULL,
             owner TEXT NOT NULL,
             name TEXT NOT NULL,
+            full_name TEXT,
+            owner_login TEXT,
+            owner_type TEXT,
             description TEXT,
             primary_language TEXT,
+            language TEXT,
+            license TEXT,
+            visibility TEXT,
+            archived INTEGER,
+            disabled INTEGER,
+            is_fork INTEGER,
+            default_branch TEXT,
+            homepage TEXT,
             stars INTEGER NOT NULL DEFAULT 0,
+            stargazers_count INTEGER NOT NULL DEFAULT 0,
+            watchers_count INTEGER NOT NULL DEFAULT 0,
             forks INTEGER NOT NULL DEFAULT 0,
+            forks_count INTEGER NOT NULL DEFAULT 0,
+            open_issues_count INTEGER,
+            size INTEGER,
+            starred_at TEXT,
+            created_at TEXT,
+            updated_at TEXT,
+            pushed_at TEXT,
+            has_issues INTEGER,
+            has_discussions INTEGER,
+            has_wiki INTEGER,
+            has_pages INTEGER,
             html_url TEXT NOT NULL,
             is_starred INTEGER NOT NULL DEFAULT 1,
             synced_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
             UNIQUE(account_id, github_id)
+        )"#,
+        r#"CREATE TABLE IF NOT EXISTS repository_topics (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            repository_id INTEGER NOT NULL,
+            topic TEXT NOT NULL,
+            UNIQUE(repository_id, topic)
+        )"#,
+        r#"CREATE TABLE IF NOT EXISTS github_star_lists (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            account_id INTEGER NOT NULL,
+            github_list_id INTEGER,
+            name TEXT NOT NULL,
+            description TEXT,
+            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            UNIQUE(account_id, github_list_id)
+        )"#,
+        r#"CREATE TABLE IF NOT EXISTS github_star_list_items (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            github_star_list_id INTEGER NOT NULL,
+            repository_id INTEGER NOT NULL,
+            position INTEGER,
+            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            UNIQUE(github_star_list_id, repository_id)
         )"#,
         r#"CREATE TABLE IF NOT EXISTS repo_contexts (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -138,9 +186,113 @@ pub async fn run(pool: &SqlitePool) -> AppResult<()> {
             .map_err(|err| AppError::Storage(err.to_string()))?;
     }
 
-    ensure_column(pool, "repositories", "is_starred", "INTEGER NOT NULL DEFAULT 1").await?;
+    ensure_column(
+        pool,
+        "repositories",
+        "is_starred",
+        "INTEGER NOT NULL DEFAULT 1",
+    )
+    .await?;
+    ensure_column(pool, "repositories", "full_name", "TEXT").await?;
+    ensure_column(pool, "repositories", "owner_login", "TEXT").await?;
+    ensure_column(pool, "repositories", "owner_type", "TEXT").await?;
+    ensure_column(pool, "repositories", "language", "TEXT").await?;
+    ensure_column(pool, "repositories", "license", "TEXT").await?;
+    ensure_column(pool, "repositories", "visibility", "TEXT").await?;
+    ensure_column(pool, "repositories", "archived", "INTEGER").await?;
+    ensure_column(pool, "repositories", "disabled", "INTEGER").await?;
+    ensure_column(pool, "repositories", "is_fork", "INTEGER").await?;
+    ensure_column(pool, "repositories", "default_branch", "TEXT").await?;
+    ensure_column(pool, "repositories", "homepage", "TEXT").await?;
+    ensure_column(
+        pool,
+        "repositories",
+        "stargazers_count",
+        "INTEGER NOT NULL DEFAULT 0",
+    )
+    .await?;
+    ensure_column(
+        pool,
+        "repositories",
+        "watchers_count",
+        "INTEGER NOT NULL DEFAULT 0",
+    )
+    .await?;
+    ensure_column(
+        pool,
+        "repositories",
+        "forks_count",
+        "INTEGER NOT NULL DEFAULT 0",
+    )
+    .await?;
+    ensure_column(pool, "repositories", "open_issues_count", "INTEGER").await?;
+    ensure_column(pool, "repositories", "size", "INTEGER").await?;
+    ensure_column(pool, "repositories", "starred_at", "TEXT").await?;
+    ensure_column(pool, "repositories", "created_at", "TEXT").await?;
+    ensure_column(pool, "repositories", "updated_at", "TEXT").await?;
+    ensure_column(pool, "repositories", "pushed_at", "TEXT").await?;
+    ensure_column(pool, "repositories", "has_issues", "INTEGER").await?;
+    ensure_column(pool, "repositories", "has_discussions", "INTEGER").await?;
+    ensure_column(pool, "repositories", "has_wiki", "INTEGER").await?;
+    ensure_column(pool, "repositories", "has_pages", "INTEGER").await?;
     ensure_column(pool, "app_settings", "github_client_id", "TEXT").await?;
     ensure_column(pool, "app_settings", "github_client_secret", "TEXT").await?;
+    backfill_repository_metadata(pool).await?;
+
+    Ok(())
+}
+
+async fn backfill_repository_metadata(pool: &SqlitePool) -> AppResult<()> {
+    let columns = table_columns(pool, "repositories").await?;
+
+    let mut updates = Vec::new();
+    if columns.contains("owner") && columns.contains("owner_login") {
+        updates.push(
+            "UPDATE repositories SET owner_login = owner WHERE owner_login IS NULL AND owner IS NOT NULL"
+                .to_string(),
+        );
+    }
+    if columns.contains("owner") && columns.contains("name") && columns.contains("full_name") {
+        updates.push(
+            "UPDATE repositories SET full_name = owner || '/' || name WHERE full_name IS NULL AND owner IS NOT NULL AND name IS NOT NULL"
+                .to_string(),
+        );
+    }
+    if columns.contains("primary_language") && columns.contains("language") {
+        updates.push(
+            "UPDATE repositories SET language = primary_language WHERE language IS NULL AND primary_language IS NOT NULL"
+                .to_string(),
+        );
+    }
+    if columns.contains("stars") && columns.contains("stargazers_count") {
+        updates.push(
+            "UPDATE repositories SET stargazers_count = stars WHERE (stargazers_count IS NULL OR stargazers_count = 0) AND stars IS NOT NULL"
+                .to_string(),
+        );
+    }
+    if columns.contains("stars") && columns.contains("watchers_count") {
+        updates.push(
+            "UPDATE repositories SET watchers_count = stars WHERE (watchers_count IS NULL OR watchers_count = 0) AND stars IS NOT NULL"
+                .to_string(),
+        );
+    }
+    if columns.contains("forks") && columns.contains("forks_count") {
+        updates.push(
+            "UPDATE repositories SET forks_count = forks WHERE (forks_count IS NULL OR forks_count = 0) AND forks IS NOT NULL"
+                .to_string(),
+        );
+    }
+
+    if !columns.contains("is_starred") {
+        updates.push("UPDATE repositories SET is_starred = 1 WHERE is_starred IS NULL".to_string());
+    }
+
+    for statement in updates {
+        sqlx::query(&statement)
+            .execute(pool)
+            .await
+            .map_err(|err| AppError::Storage(format!("backfill repository metadata: {err}")))?;
+    }
 
     Ok(())
 }
@@ -171,4 +323,20 @@ async fn ensure_column(
         .map_err(|err| AppError::Storage(err.to_string()))?;
 
     Ok(())
+}
+
+async fn table_columns(
+    pool: &SqlitePool,
+    table_name: &str,
+) -> AppResult<std::collections::HashSet<String>> {
+    let pragma = format!("PRAGMA table_info({table_name})");
+    let columns = sqlx::query_as::<_, (i64, String, String, i64, Option<String>, i64)>(&pragma)
+        .fetch_all(pool)
+        .await
+        .map_err(|err| AppError::Storage(err.to_string()))?;
+
+    Ok(columns
+        .into_iter()
+        .map(|(_, name, _, _, _, _)| name)
+        .collect())
 }

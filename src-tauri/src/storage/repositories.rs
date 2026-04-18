@@ -4,7 +4,7 @@ use crate::{
     error::{AppError, AppResult},
 };
 
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 
 use super::{usage::insert_usage_with_connection, Db, UsageInput};
 
@@ -12,12 +12,33 @@ use super::{usage::insert_usage_with_connection, Db, UsageInput};
 pub struct RepositoryInput {
     pub account_id: i64,
     pub github_id: i64,
-    pub owner: String,
     pub name: String,
+    pub full_name: String,
+    pub owner_login: String,
+    pub owner_type: Option<String>,
     pub description: Option<String>,
-    pub primary_language: Option<String>,
-    pub stars: i64,
-    pub forks: i64,
+    pub topics: Vec<String>,
+    pub language: Option<String>,
+    pub license: Option<String>,
+    pub visibility: Option<String>,
+    pub archived: Option<bool>,
+    pub disabled: Option<bool>,
+    pub is_fork: Option<bool>,
+    pub default_branch: Option<String>,
+    pub homepage: Option<String>,
+    pub stargazers_count: i64,
+    pub watchers_count: i64,
+    pub forks_count: i64,
+    pub open_issues_count: Option<i64>,
+    pub size: Option<i64>,
+    pub starred_at: Option<String>,
+    pub created_at: Option<String>,
+    pub updated_at: Option<String>,
+    pub pushed_at: Option<String>,
+    pub has_issues: Option<bool>,
+    pub has_discussions: Option<bool>,
+    pub has_wiki: Option<bool>,
+    pub has_pages: Option<bool>,
     pub html_url: String,
     pub is_starred: bool,
 }
@@ -48,6 +69,41 @@ pub struct CollectionItemRow {
     pub reason: String,
 }
 
+#[derive(Debug, sqlx::FromRow)]
+struct RepositoryRow {
+    id: i64,
+    account_id: i64,
+    github_id: i64,
+    name: String,
+    full_name: String,
+    owner_login: String,
+    owner_type: Option<String>,
+    description: Option<String>,
+    language: Option<String>,
+    license: Option<String>,
+    visibility: Option<String>,
+    archived: Option<bool>,
+    disabled: Option<bool>,
+    is_fork: Option<bool>,
+    default_branch: Option<String>,
+    homepage: Option<String>,
+    stargazers_count: i64,
+    watchers_count: i64,
+    forks_count: i64,
+    open_issues_count: Option<i64>,
+    size: Option<i64>,
+    starred_at: Option<String>,
+    created_at: Option<String>,
+    updated_at: Option<String>,
+    pushed_at: Option<String>,
+    has_issues: Option<bool>,
+    has_discussions: Option<bool>,
+    has_wiki: Option<bool>,
+    has_pages: Option<bool>,
+    html_url: String,
+    is_starred: bool,
+}
+
 impl Db {
     pub async fn upsert_account(&self, github_login: &str, github_token: &str) -> AppResult<i64> {
         sqlx::query(
@@ -73,11 +129,10 @@ impl Db {
     }
 
     pub async fn upsert_repository(&self, input: RepositoryInput) -> AppResult<i64> {
-        let mut conn = self
-            .pool()
-            .acquire()
-            .await
-            .map_err(|err| AppError::Storage(format!("acquire repository connection: {err}")))?;
+        let mut conn =
+            self.pool().acquire().await.map_err(|err| {
+                AppError::Storage(format!("acquire repository connection: {err}"))
+            })?;
         upsert_repository_with_connection(&mut *conn, &input).await
     }
 
@@ -90,91 +145,22 @@ impl Db {
         .bind(account_id)
         .fetch_all(self.pool())
         .await
-        .map_err(|err| AppError::Storage(format!(
-            "list active starred repository ids for account {account_id}: {err}"
-        )))?;
+        .map_err(|err| {
+            AppError::Storage(format!(
+                "list active starred repository ids for account {account_id}: {err}"
+            ))
+        })?;
 
         Ok(rows.into_iter().map(|(github_id,)| github_id).collect())
     }
 
     pub async fn get_repository(&self, id: i64) -> AppResult<Option<Repository>> {
-        let row = sqlx::query_as::<
-            _,
-            (
-                i64,
-                i64,
-                i64,
-                String,
-                String,
-                Option<String>,
-                Option<String>,
-                i64,
-                i64,
-                String,
-                bool,
-            ),
-        >(
-            r#"SELECT id, account_id, github_id, owner, name, description, primary_language, stars, forks, html_url, is_starred
-            FROM repositories
-            WHERE id = ?1"#,
-        )
-        .bind(id)
-        .fetch_optional(self.pool())
-        .await
-        .map_err(|err| AppError::Storage(err.to_string()))?;
-
-        let Some(
-            (
-                id,
-                account_id,
-                github_id,
-                owner,
-                name,
-                description,
-                primary_language,
-                stars,
-                forks,
-                html_url,
-                is_starred,
-            ),
-        ) = row else {
-            return Ok(None);
-        };
-
-        Ok(Some(Repository {
-            id,
-            account_id,
-            github_id,
-            owner,
-            name,
-            description,
-            primary_language,
-            stars,
-            forks,
-            html_url,
-            is_starred,
-        }))
+        load_repository(self.pool(), id).await
     }
 
     pub async fn first_unanalyzed_starred_repository(&self) -> AppResult<Option<Repository>> {
-        let row = sqlx::query_as::<
-            _,
-            (
-                i64,
-                i64,
-                i64,
-                String,
-                String,
-                Option<String>,
-                Option<String>,
-                i64,
-                i64,
-                String,
-                bool,
-            ),
-        >(
-            r#"SELECT r.id, r.account_id, r.github_id, r.owner, r.name, r.description,
-                r.primary_language, r.stars, r.forks, r.html_url, r.is_starred
+        let row = sqlx::query_as::<_, (i64,)>(
+            r#"SELECT r.id
             FROM repositories r
             LEFT JOIN repo_analyses a ON a.repository_id = r.id
             WHERE r.is_starred = 1 AND a.repository_id IS NULL
@@ -187,33 +173,10 @@ impl Db {
             AppError::Storage(format!("select first unanalyzed starred repository: {err}"))
         })?;
 
-        Ok(row.map(
-            |(
-                id,
-                account_id,
-                github_id,
-                owner,
-                name,
-                description,
-                primary_language,
-                stars,
-                forks,
-                html_url,
-                is_starred,
-            )| Repository {
-                id,
-                account_id,
-                github_id,
-                owner,
-                name,
-                description,
-                primary_language,
-                stars,
-                forks,
-                html_url,
-                is_starred,
-            },
-        ))
+        match row {
+            Some((repository_id,)) => load_repository(self.pool(), repository_id).await,
+            None => Ok(None),
+        }
     }
 
     pub async fn upsert_repo_analysis(
@@ -230,13 +193,11 @@ impl Db {
         output: &RepoAnalysisOutput,
         usage: Option<UsageInput>,
     ) -> AppResult<()> {
-        let mut tx = self
-            .pool()
-            .begin()
-            .await
-            .map_err(|err| AppError::Storage(format!(
+        let mut tx = self.pool().begin().await.map_err(|err| {
+            AppError::Storage(format!(
                 "begin save repo analysis transaction for repository {repository_id}: {err}"
-            )))?;
+            ))
+        })?;
 
         upsert_repo_analysis_with_connection(&mut *tx, repository_id, output).await?;
 
@@ -258,7 +219,10 @@ impl Db {
         Ok(())
     }
 
-    pub async fn get_repo_analysis(&self, repository_id: i64) -> AppResult<Option<RepoAnalysisRow>> {
+    pub async fn get_repo_analysis(
+        &self,
+        repository_id: i64,
+    ) -> AppResult<Option<RepoAnalysisRow>> {
         let row = sqlx::query_as::<_, (i64, String, i64, i64, String, String)>(
             r#"SELECT repository_id, summary, quality_score, activity_score, risk_level, analysis_json
             FROM repo_analyses
@@ -271,16 +235,23 @@ impl Db {
             AppError::Storage(format!("get repo analysis for repository {repository_id}: {err}"))
         })?;
 
-        let Some((repository_id, summary, quality_score, activity_score, risk_level, analysis_json)) = row else {
+        let Some((
+            repository_id,
+            summary,
+            quality_score,
+            activity_score,
+            risk_level,
+            analysis_json,
+        )) = row
+        else {
             return Ok(None);
         };
 
-        let parsed: RepoAnalysisOutput =
-            serde_json::from_str(&analysis_json).map_err(|err| {
-                AppError::Storage(format!(
-                    "get repo analysis JSON for repository {repository_id}: {err}"
-                ))
-            })?;
+        let parsed: RepoAnalysisOutput = serde_json::from_str(&analysis_json).map_err(|err| {
+            AppError::Storage(format!(
+                "get repo analysis JSON for repository {repository_id}: {err}"
+            ))
+        })?;
         let analysis_json = serde_json::to_value(parsed).map_err(|err| {
             AppError::Storage(format!(
                 "get repo analysis JSON for repository {repository_id}: {err}"
@@ -334,9 +305,7 @@ impl Db {
         .bind(collection_id)
         .fetch_optional(self.pool())
         .await
-        .map_err(|err| {
-            AppError::Storage(format!("get collection {collection_id}: {err}"))
-        })?;
+        .map_err(|err| AppError::Storage(format!("get collection {collection_id}: {err}")))?;
 
         let Some((id, title, description, summary_json_text)) = row else {
             return Ok(None);
@@ -356,10 +325,7 @@ impl Db {
         }))
     }
 
-    pub async fn collection_items(
-        &self,
-        collection_id: i64,
-    ) -> AppResult<Vec<CollectionItemRow>> {
+    pub async fn collection_items(&self, collection_id: i64) -> AppResult<Vec<CollectionItemRow>> {
         let rows = sqlx::query_as::<_, (i64, i64, i64, String)>(
             r#"SELECT id, collection_id, repository_id, reason
             FROM collection_items
@@ -377,12 +343,14 @@ impl Db {
 
         Ok(rows
             .into_iter()
-            .map(|(id, collection_id, repository_id, reason)| CollectionItemRow {
-                id,
-                collection_id,
-                repository_id,
-                reason,
-            })
+            .map(
+                |(id, collection_id, repository_id, reason)| CollectionItemRow {
+                    id,
+                    collection_id,
+                    repository_id,
+                    reason,
+                },
+            )
             .collect())
     }
 }
@@ -431,37 +399,97 @@ pub(crate) async fn upsert_repository_with_connection(
     conn: &mut sqlx::SqliteConnection,
     input: &RepositoryInput,
 ) -> AppResult<i64> {
+    let normalized_topics = normalize_topics(&input.topics);
+
     sqlx::query(
         r#"INSERT INTO repositories (
-            account_id, github_id, owner, name, description, primary_language, stars, forks, html_url, is_starred
-        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+            account_id, github_id, owner, name, full_name, owner_login, owner_type, description,
+            primary_language, language, license, visibility, archived, disabled, is_fork,
+            default_branch, homepage, stars, stargazers_count, watchers_count, forks, forks_count,
+            open_issues_count, size, starred_at, created_at, updated_at, pushed_at, has_issues,
+            has_discussions, has_wiki, has_pages, html_url, is_starred
+        ) VALUES (
+            ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15,
+            ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29,
+            ?30, ?31, ?32, ?33, ?34
+        )
         ON CONFLICT(account_id, github_id) DO UPDATE SET
             owner = excluded.owner,
             name = excluded.name,
+            full_name = excluded.full_name,
+            owner_login = excluded.owner_login,
+            owner_type = excluded.owner_type,
             description = excluded.description,
             primary_language = excluded.primary_language,
+            language = excluded.language,
+            license = excluded.license,
+            visibility = excluded.visibility,
+            archived = excluded.archived,
+            disabled = excluded.disabled,
+            is_fork = excluded.is_fork,
+            default_branch = excluded.default_branch,
+            homepage = excluded.homepage,
             stars = excluded.stars,
+            stargazers_count = excluded.stargazers_count,
+            watchers_count = excluded.watchers_count,
             forks = excluded.forks,
+            forks_count = excluded.forks_count,
+            open_issues_count = excluded.open_issues_count,
+            size = excluded.size,
+            starred_at = excluded.starred_at,
+            created_at = excluded.created_at,
+            updated_at = excluded.updated_at,
+            pushed_at = excluded.pushed_at,
+            has_issues = excluded.has_issues,
+            has_discussions = excluded.has_discussions,
+            has_wiki = excluded.has_wiki,
+            has_pages = excluded.has_pages,
             html_url = excluded.html_url,
             is_starred = excluded.is_starred,
             synced_at = CURRENT_TIMESTAMP"#,
     )
     .bind(input.account_id)
     .bind(input.github_id)
-    .bind(&input.owner)
+    .bind(&input.owner_login)
     .bind(&input.name)
+    .bind(&input.full_name)
+    .bind(&input.owner_login)
+    .bind(&input.owner_type)
     .bind(&input.description)
-    .bind(&input.primary_language)
-    .bind(input.stars)
-    .bind(input.forks)
+    .bind(&input.language)
+    .bind(&input.language)
+    .bind(&input.license)
+    .bind(&input.visibility)
+    .bind(input.archived)
+    .bind(input.disabled)
+    .bind(input.is_fork)
+    .bind(&input.default_branch)
+    .bind(&input.homepage)
+    .bind(input.stargazers_count)
+    .bind(input.stargazers_count)
+    .bind(input.watchers_count)
+    .bind(input.forks_count)
+    .bind(input.forks_count)
+    .bind(input.open_issues_count)
+    .bind(input.size)
+    .bind(&input.starred_at)
+    .bind(&input.created_at)
+    .bind(&input.updated_at)
+    .bind(&input.pushed_at)
+    .bind(input.has_issues)
+    .bind(input.has_discussions)
+    .bind(input.has_wiki)
+    .bind(input.has_pages)
     .bind(&input.html_url)
     .bind(input.is_starred)
     .execute(&mut *conn)
     .await
-    .map_err(|err| AppError::Storage(format!(
-        "upsert repository {} for account {}: {err}",
-        input.github_id, input.account_id
-    )))?;
+    .map_err(|err| {
+        AppError::Storage(format!(
+            "upsert repository {} for account {}: {err}",
+            input.github_id, input.account_id
+        ))
+    })?;
 
     let (id,) = sqlx::query_as::<_, (i64,)>(
         "SELECT id FROM repositories WHERE account_id = ?1 AND github_id = ?2",
@@ -470,10 +498,14 @@ pub(crate) async fn upsert_repository_with_connection(
     .bind(input.github_id)
     .fetch_one(&mut *conn)
     .await
-    .map_err(|err| AppError::Storage(format!(
-        "get repository id {} for account {}: {err}",
-        input.github_id, input.account_id
-    )))?;
+    .map_err(|err| {
+        AppError::Storage(format!(
+            "get repository id {} for account {}: {err}",
+            input.github_id, input.account_id
+        ))
+    })?;
+
+    replace_repository_topics_with_connection(conn, id, &normalized_topics).await?;
 
     Ok(id)
 }
@@ -490,9 +522,11 @@ pub(crate) async fn mark_account_repositories_unstarred_with_connection(
     .bind(account_id)
     .execute(&mut *conn)
     .await
-    .map_err(|err| AppError::Storage(format!(
-        "mark repositories as unstarred for account {account_id}: {err}"
-    )))?;
+    .map_err(|err| {
+        AppError::Storage(format!(
+            "mark repositories as unstarred for account {account_id}: {err}"
+        ))
+    })?;
 
     Ok(result.rows_affected())
 }
@@ -583,4 +617,156 @@ async fn replace_collection_items_with_connection(
     }
 
     Ok(())
+}
+
+async fn load_repository(pool: &sqlx::SqlitePool, id: i64) -> AppResult<Option<Repository>> {
+    let row = sqlx::query_as::<_, RepositoryRow>(
+        r#"SELECT
+            id,
+            account_id,
+            github_id,
+            name,
+            COALESCE(full_name, owner_login || '/' || name, owner || '/' || name, name) AS full_name,
+            COALESCE(owner_login, owner) AS owner_login,
+            owner_type,
+            description,
+            language,
+            license,
+            visibility,
+            archived,
+            disabled,
+            is_fork,
+            default_branch,
+            homepage,
+            COALESCE(stargazers_count, stars, 0) AS stargazers_count,
+            COALESCE(watchers_count, stars, 0) AS watchers_count,
+            COALESCE(forks_count, forks, 0) AS forks_count,
+            open_issues_count,
+            size,
+            starred_at,
+            created_at,
+            updated_at,
+            pushed_at,
+            has_issues,
+            has_discussions,
+            has_wiki,
+            has_pages,
+            html_url,
+            is_starred
+        FROM repositories
+        WHERE id = ?1"#,
+    )
+    .bind(id)
+    .fetch_optional(pool)
+    .await
+    .map_err(|err| AppError::Storage(format!("get repository {id}: {err}")))?;
+
+    let Some(row) = row else {
+        return Ok(None);
+    };
+
+    let topics = load_repository_topics_by_id(pool, row.id).await?;
+
+    Ok(Some(Repository {
+        id: row.id,
+        account_id: row.account_id,
+        github_id: row.github_id,
+        name: row.name,
+        full_name: row.full_name,
+        owner_login: row.owner_login,
+        owner_type: row.owner_type,
+        description: row.description,
+        topics,
+        language: row.language,
+        license: row.license,
+        visibility: row.visibility,
+        archived: row.archived,
+        disabled: row.disabled,
+        is_fork: row.is_fork,
+        default_branch: row.default_branch,
+        homepage: row.homepage,
+        stargazers_count: row.stargazers_count,
+        watchers_count: row.watchers_count,
+        forks_count: row.forks_count,
+        open_issues_count: row.open_issues_count,
+        size: row.size,
+        starred_at: row.starred_at,
+        created_at: row.created_at,
+        updated_at: row.updated_at,
+        pushed_at: row.pushed_at,
+        has_issues: row.has_issues,
+        has_discussions: row.has_discussions,
+        has_wiki: row.has_wiki,
+        has_pages: row.has_pages,
+        html_url: row.html_url,
+        is_starred: row.is_starred,
+    }))
+}
+
+async fn load_repository_topics_by_id(
+    pool: &sqlx::SqlitePool,
+    repository_id: i64,
+) -> AppResult<Vec<String>> {
+    sqlx::query_as::<_, (String,)>(
+        r#"SELECT topic
+        FROM repository_topics
+        WHERE repository_id = ?1
+        ORDER BY topic ASC"#,
+    )
+    .bind(repository_id)
+    .fetch_all(pool)
+    .await
+    .map(|rows| rows.into_iter().map(|(topic,)| topic).collect())
+    .map_err(|err| {
+        AppError::Storage(format!(
+            "list repository topics for repository {repository_id}: {err}"
+        ))
+    })
+}
+
+async fn replace_repository_topics_with_connection(
+    conn: &mut sqlx::SqliteConnection,
+    repository_id: i64,
+    topics: &[String],
+) -> AppResult<()> {
+    sqlx::query(
+        r#"DELETE FROM repository_topics
+        WHERE repository_id = ?1"#,
+    )
+    .bind(repository_id)
+    .execute(&mut *conn)
+    .await
+    .map_err(|err| {
+        AppError::Storage(format!(
+            "clear repository topics for repository {repository_id}: {err}"
+        ))
+    })?;
+
+    for topic in topics {
+        sqlx::query(
+            r#"INSERT INTO repository_topics (repository_id, topic)
+            VALUES (?1, ?2)"#,
+        )
+        .bind(repository_id)
+        .bind(topic)
+        .execute(&mut *conn)
+        .await
+        .map_err(|err| {
+            AppError::Storage(format!(
+                "insert repository topic '{topic}' for repository {repository_id}: {err}"
+            ))
+        })?;
+    }
+
+    Ok(())
+}
+
+fn normalize_topics(topics: &[String]) -> Vec<String> {
+    topics
+        .iter()
+        .map(|topic| topic.trim().to_lowercase())
+        .filter(|topic| !topic.is_empty())
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect()
 }

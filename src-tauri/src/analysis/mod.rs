@@ -17,14 +17,14 @@ pub async fn analyze_repository<A: RepoAnalyzer>(
         .ok_or_else(|| AppError::Storage(format!("repository {repository_id} not found")))?;
 
     let input = RepoAnalysisInput {
-        owner: repo.owner,
+        owner: repo.owner_login,
         name: repo.name,
         description: repo.description,
-        topics: vec![],
-        primary_language: repo.primary_language,
-        stars: repo.stars,
-        forks: repo.forks,
-        license: None,
+        topics: repo.topics,
+        primary_language: repo.language,
+        stars: repo.stargazers_count,
+        forks: repo.forks_count,
+        license: repo.license,
         readme_summary: None,
         activity_summary: None,
     };

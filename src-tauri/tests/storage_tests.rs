@@ -1,4 +1,50 @@
+use std::fs;
+
+use sqlx::{
+    sqlite::{SqliteConnectOptions, SqlitePoolOptions},
+    Row,
+};
 use startools_lib::storage::{AppSettings, Db, RepositoryInput, SettingsInput, UsageInput};
+
+fn sample_repository_input(account_id: i64, github_id: i64) -> RepositoryInput {
+    RepositoryInput {
+        account_id,
+        github_id,
+        name: "tauri".to_string(),
+        full_name: "tauri-apps/tauri".to_string(),
+        owner_login: "tauri-apps".to_string(),
+        owner_type: Some("Organization".to_string()),
+        description: Some("Desktop apps".to_string()),
+        topics: vec![
+            " Desktop ".to_string(),
+            "RUST".to_string(),
+            "desktop".to_string(),
+        ],
+        language: Some("Rust".to_string()),
+        license: Some("MIT".to_string()),
+        visibility: Some("public".to_string()),
+        archived: Some(false),
+        disabled: Some(false),
+        is_fork: Some(false),
+        default_branch: Some("main".to_string()),
+        homepage: Some("https://tauri.app".to_string()),
+        stargazers_count: 100,
+        watchers_count: 100,
+        forks_count: 10,
+        open_issues_count: Some(7),
+        size: Some(1234),
+        starred_at: Some("2026-04-01T10:00:00Z".to_string()),
+        created_at: Some("2020-01-01T00:00:00Z".to_string()),
+        updated_at: Some("2026-01-01T00:00:00Z".to_string()),
+        pushed_at: Some("2026-01-02T00:00:00Z".to_string()),
+        has_issues: Some(true),
+        has_discussions: Some(false),
+        has_wiki: Some(true),
+        has_pages: Some(false),
+        html_url: "https://github.com/tauri-apps/tauri".to_string(),
+        is_starred: true,
+    }
+}
 
 fn sample_output(summary: &str, quality_score: i64) -> startools_lib::ai::RepoAnalysisOutput {
     startools_lib::ai::RepoAnalysisOutput {
@@ -53,40 +99,178 @@ async fn repository_upsert_uses_account_and_github_id_identity() {
     let db = Db::in_memory().await.unwrap();
     let account_id = db.upsert_account("octo", "token").await.unwrap();
 
-    let id = db.upsert_repository(RepositoryInput {
-        account_id,
-        github_id: 42,
-        owner: "tauri-apps".to_string(),
-        name: "tauri".to_string(),
-        description: Some("Desktop apps".to_string()),
-        primary_language: Some("Rust".to_string()),
-        stars: 100,
-        forks: 10,
-        html_url: "https://github.com/tauri-apps/tauri".to_string(),
-        is_starred: true,
-    })
-    .await
-    .unwrap();
+    let id = db
+        .upsert_repository(sample_repository_input(account_id, 42))
+        .await
+        .unwrap();
 
-    let id2 = db.upsert_repository(RepositoryInput {
-        account_id,
-        github_id: 42,
-        owner: "tauri-apps".to_string(),
-        name: "tauri".to_string(),
-        description: Some("Desktop apps with web UIs".to_string()),
-        primary_language: Some("Rust".to_string()),
-        stars: 101,
-        forks: 11,
-        html_url: "https://github.com/tauri-apps/tauri".to_string(),
-        is_starred: false,
-    })
-    .await
-    .unwrap();
+    let mut updated = sample_repository_input(account_id, 42);
+    updated.description = Some("Desktop apps with web UIs".to_string());
+    updated.topics = vec!["WebView".to_string()];
+    updated.watchers_count = 101;
+    updated.forks_count = 11;
+    updated.is_starred = false;
+
+    let id2 = db.upsert_repository(updated).await.unwrap();
 
     assert_eq!(id, id2);
     let repo = db.get_repository(id).await.unwrap().unwrap();
-    assert_eq!(repo.stars, 101);
+    assert_eq!(repo.watchers_count, 101);
+    assert_eq!(repo.topics, vec!["webview".to_string()]);
     assert!(!repo.is_starred);
+}
+
+#[tokio::test]
+async fn repository_upsert_round_trips_enriched_metadata_and_replaces_normalized_topics() {
+    let db = Db::in_memory().await.unwrap();
+    let account_id = db.upsert_account("octo", "token").await.unwrap();
+
+    let repository_id = db
+        .upsert_repository(sample_repository_input(account_id, 42))
+        .await
+        .unwrap();
+
+    let repo = db.get_repository(repository_id).await.unwrap().unwrap();
+    assert_eq!(repo.full_name, "tauri-apps/tauri");
+    assert_eq!(repo.owner_login, "tauri-apps");
+    assert_eq!(repo.owner_type.as_deref(), Some("Organization"));
+    assert_eq!(repo.language.as_deref(), Some("Rust"));
+    assert_eq!(repo.license.as_deref(), Some("MIT"));
+    assert_eq!(repo.visibility.as_deref(), Some("public"));
+    assert_eq!(repo.archived, Some(false));
+    assert_eq!(repo.disabled, Some(false));
+    assert_eq!(repo.is_fork, Some(false));
+    assert_eq!(repo.default_branch.as_deref(), Some("main"));
+    assert_eq!(repo.homepage.as_deref(), Some("https://tauri.app"));
+    assert_eq!(repo.stargazers_count, 100);
+    assert_eq!(repo.watchers_count, 100);
+    assert_eq!(repo.forks_count, 10);
+    assert_eq!(repo.open_issues_count, Some(7));
+    assert_eq!(repo.size, Some(1234));
+    assert_eq!(repo.starred_at.as_deref(), Some("2026-04-01T10:00:00Z"));
+    assert_eq!(repo.created_at.as_deref(), Some("2020-01-01T00:00:00Z"));
+    assert_eq!(repo.updated_at.as_deref(), Some("2026-01-01T00:00:00Z"));
+    assert_eq!(repo.pushed_at.as_deref(), Some("2026-01-02T00:00:00Z"));
+    assert_eq!(repo.has_issues, Some(true));
+    assert_eq!(repo.has_discussions, Some(false));
+    assert_eq!(repo.has_wiki, Some(true));
+    assert_eq!(repo.has_pages, Some(false));
+    assert_eq!(repo.topics, vec!["desktop".to_string(), "rust".to_string()]);
+
+    let topic_rows = sqlx::query(
+        "SELECT topic FROM repository_topics WHERE repository_id = ?1 ORDER BY topic ASC",
+    )
+    .bind(repository_id)
+    .fetch_all(db.pool())
+    .await
+    .unwrap();
+    let topics = topic_rows
+        .into_iter()
+        .map(|row| row.get::<String, _>("topic"))
+        .collect::<Vec<_>>();
+    assert_eq!(topics, vec!["desktop".to_string(), "rust".to_string()]);
+
+    let mut replacement = sample_repository_input(account_id, 42);
+    replacement.topics = vec!["CLI".to_string(), "cli".to_string(), "  ".to_string()];
+    replacement.license = None;
+    replacement.homepage = None;
+
+    db.upsert_repository(replacement).await.unwrap();
+
+    let repo = db.get_repository(repository_id).await.unwrap().unwrap();
+    assert_eq!(repo.topics, vec!["cli".to_string()]);
+    assert_eq!(repo.license, None);
+    assert_eq!(repo.homepage, None);
+
+    let topic_count: (i64,) =
+        sqlx::query_as("SELECT COUNT(*) FROM repository_topics WHERE repository_id = ?1")
+            .bind(repository_id)
+            .fetch_one(db.pool())
+            .await
+            .unwrap();
+    assert_eq!(topic_count.0, 1);
+}
+
+#[tokio::test]
+async fn migrations_upgrade_existing_repository_table_and_create_metadata_tables() {
+    let db_path =
+        std::env::temp_dir().join(format!("startools-task2-{}.sqlite", uuid::Uuid::new_v4()));
+    let options = SqliteConnectOptions::new()
+        .filename(&db_path)
+        .create_if_missing(true);
+    let pool = SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect_with(options)
+        .await
+        .unwrap();
+
+    sqlx::query(
+        r#"CREATE TABLE repositories (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            account_id INTEGER NOT NULL,
+            github_id INTEGER NOT NULL,
+            owner TEXT NOT NULL,
+            name TEXT NOT NULL,
+            description TEXT,
+            primary_language TEXT,
+            stars INTEGER NOT NULL DEFAULT 0,
+            forks INTEGER NOT NULL DEFAULT 0,
+            html_url TEXT NOT NULL,
+            synced_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            UNIQUE(account_id, github_id)
+        )"#,
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        r#"INSERT INTO repositories (
+            id, account_id, github_id, owner, name, description, primary_language, stars, forks, html_url
+        ) VALUES (1, 9, 42, 'tauri-apps', 'tauri', 'Desktop apps', 'Rust', 100, 10, 'https://github.com/tauri-apps/tauri')"#,
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    pool.close().await;
+
+    let db = Db::connect(&db_path).await.unwrap();
+
+    let repo = db.get_repository(1).await.unwrap().unwrap();
+    assert_eq!(repo.account_id, 9);
+    assert_eq!(repo.github_id, 42);
+    assert_eq!(repo.full_name, "tauri-apps/tauri");
+    assert_eq!(repo.owner_login, "tauri-apps");
+    assert_eq!(repo.language.as_deref(), Some("Rust"));
+    assert_eq!(repo.stargazers_count, 100);
+    assert_eq!(repo.forks_count, 10);
+    assert_eq!(repo.is_starred, true);
+    assert!(repo.topics.is_empty());
+
+    for table_name in [
+        "repository_topics",
+        "github_star_lists",
+        "github_star_list_items",
+    ] {
+        let exists: (i64,) =
+            sqlx::query_as("SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = ?1")
+                .bind(table_name)
+                .fetch_one(db.pool())
+                .await
+                .unwrap();
+        assert_eq!(exists.0, 1, "missing table {table_name}");
+    }
+
+    let duplicate_topic = sqlx::query(
+        "INSERT INTO repository_topics (repository_id, topic) VALUES (?1, ?2), (?1, ?2)",
+    )
+    .bind(repo.id)
+    .bind("rust")
+    .execute(db.pool())
+    .await;
+    assert!(duplicate_topic.is_err());
+
+    drop(db);
+    let _ = fs::remove_file(&db_path);
 }
 
 #[tokio::test]
@@ -184,50 +368,42 @@ fn app_settings_serialization_omits_secrets_and_debug_redacts_them() {
 async fn first_unanalyzed_starred_repository_skips_existing_analysis_and_unstarred() {
     let db = Db::in_memory().await.unwrap();
     let account_id = db.upsert_account("octo", "token").await.unwrap();
-    let first = db
-        .upsert_repository(RepositoryInput {
-            account_id,
-            github_id: 1,
-            owner: "octo".to_string(),
-            name: "analyzed".to_string(),
-            description: None,
-            primary_language: Some("Rust".to_string()),
-            stars: 10,
-            forks: 1,
-            html_url: "https://github.com/octo/analyzed".to_string(),
-            is_starred: true,
-        })
-        .await
-        .unwrap();
-    let second = db
-        .upsert_repository(RepositoryInput {
-            account_id,
-            github_id: 2,
-            owner: "octo".to_string(),
-            name: "candidate".to_string(),
-            description: None,
-            primary_language: Some("TypeScript".to_string()),
-            stars: 20,
-            forks: 2,
-            html_url: "https://github.com/octo/candidate".to_string(),
-            is_starred: true,
-        })
-        .await
-        .unwrap();
-    db.upsert_repository(RepositoryInput {
-        account_id,
-        github_id: 3,
-        owner: "octo".to_string(),
-        name: "unstarred".to_string(),
-        description: None,
-        primary_language: None,
-        stars: 30,
-        forks: 3,
-        html_url: "https://github.com/octo/unstarred".to_string(),
-        is_starred: false,
-    })
-    .await
-    .unwrap();
+    let mut analyzed = sample_repository_input(account_id, 1);
+    analyzed.name = "analyzed".to_string();
+    analyzed.full_name = "octo/analyzed".to_string();
+    analyzed.owner_login = "octo".to_string();
+    analyzed.owner_type = None;
+    analyzed.topics = vec![];
+    analyzed.stargazers_count = 10;
+    analyzed.watchers_count = 10;
+    analyzed.forks_count = 1;
+    analyzed.html_url = "https://github.com/octo/analyzed".to_string();
+    let first = db.upsert_repository(analyzed).await.unwrap();
+    let mut candidate = sample_repository_input(account_id, 2);
+    candidate.name = "candidate".to_string();
+    candidate.full_name = "octo/candidate".to_string();
+    candidate.owner_login = "octo".to_string();
+    candidate.owner_type = None;
+    candidate.topics = vec![];
+    candidate.language = Some("TypeScript".to_string());
+    candidate.stargazers_count = 20;
+    candidate.watchers_count = 20;
+    candidate.forks_count = 2;
+    candidate.html_url = "https://github.com/octo/candidate".to_string();
+    let second = db.upsert_repository(candidate).await.unwrap();
+    let mut unstarred = sample_repository_input(account_id, 3);
+    unstarred.name = "unstarred".to_string();
+    unstarred.full_name = "octo/unstarred".to_string();
+    unstarred.owner_login = "octo".to_string();
+    unstarred.owner_type = None;
+    unstarred.topics = vec![];
+    unstarred.language = None;
+    unstarred.stargazers_count = 30;
+    unstarred.watchers_count = 30;
+    unstarred.forks_count = 3;
+    unstarred.html_url = "https://github.com/octo/unstarred".to_string();
+    unstarred.is_starred = false;
+    db.upsert_repository(unstarred).await.unwrap();
     db.upsert_repo_analysis(first, &sample_output("Already analyzed", 80))
         .await
         .unwrap();

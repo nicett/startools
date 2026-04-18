@@ -5,6 +5,47 @@ use startools_lib::commands::{
 use startools_lib::domain::TaskKind;
 use startools_lib::storage::{Db, NewTask, RepositoryInput, SettingsInput, UsageInput};
 
+fn sample_repository_input(
+    account_id: i64,
+    github_id: i64,
+    owner_login: &str,
+    name: &str,
+) -> RepositoryInput {
+    RepositoryInput {
+        account_id,
+        github_id,
+        name: name.to_string(),
+        full_name: format!("{owner_login}/{name}"),
+        owner_login: owner_login.to_string(),
+        owner_type: None,
+        description: Some("Star sync dashboard test".to_string()),
+        topics: vec!["rust".to_string()],
+        language: Some("Rust".to_string()),
+        license: None,
+        visibility: Some("public".to_string()),
+        archived: Some(false),
+        disabled: Some(false),
+        is_fork: Some(false),
+        default_branch: Some("main".to_string()),
+        homepage: None,
+        stargazers_count: 42,
+        watchers_count: 42,
+        forks_count: 7,
+        open_issues_count: None,
+        size: None,
+        starred_at: None,
+        created_at: Some("2020-01-01T00:00:00Z".to_string()),
+        updated_at: Some("2026-01-01T00:00:00Z".to_string()),
+        pushed_at: None,
+        has_issues: Some(true),
+        has_discussions: Some(false),
+        has_wiki: Some(true),
+        has_pages: Some(false),
+        html_url: format!("https://github.com/{owner_login}/{name}"),
+        is_starred: true,
+    }
+}
+
 #[test]
 fn dashboard_payload_serializes_with_all_frontend_keys() {
     let payload = DashboardPayload {
@@ -160,18 +201,12 @@ async fn dashboard_helper_returns_usage_totals_from_storage() {
     let db = Db::in_memory().await.unwrap();
     let account_id = db.upsert_account("octo", "token").await.unwrap();
     let repository_id = db
-        .upsert_repository(RepositoryInput {
+        .upsert_repository(sample_repository_input(
             account_id,
-            github_id: 101,
-            owner: "octo".to_string(),
-            name: "startools".to_string(),
-            description: Some("Star sync dashboard test".to_string()),
-            primary_language: Some("Rust".to_string()),
-            stars: 42,
-            forks: 7,
-            html_url: "https://github.com/octo/startools".to_string(),
-            is_starred: true,
-        })
+            101,
+            "octo",
+            "startools",
+        ))
         .await
         .unwrap();
     let task_id = db
@@ -182,7 +217,9 @@ async fn dashboard_helper_returns_usage_totals_from_storage() {
         .await
         .unwrap();
     db.claim_task(task_id).await.unwrap();
-    db.mark_task_failed(task_id, "analysis failed").await.unwrap();
+    db.mark_task_failed(task_id, "analysis failed")
+        .await
+        .unwrap();
     db.insert_usage(UsageInput {
         task_id: None,
         provider: "openai-compatible".to_string(),

@@ -5,6 +5,42 @@ use startools_lib::domain::UsageRecord;
 use startools_lib::error::AppError;
 use startools_lib::storage::{Db, RepositoryInput};
 
+fn sample_repository_input(account_id: i64, github_id: i64) -> RepositoryInput {
+    RepositoryInput {
+        account_id,
+        github_id,
+        name: "tauri".to_string(),
+        full_name: "tauri-apps/tauri".to_string(),
+        owner_login: "tauri-apps".to_string(),
+        owner_type: Some("Organization".to_string()),
+        description: Some("Desktop apps".to_string()),
+        topics: vec!["desktop".to_string()],
+        language: Some("Rust".to_string()),
+        license: Some("MIT".to_string()),
+        visibility: Some("public".to_string()),
+        archived: Some(false),
+        disabled: Some(false),
+        is_fork: Some(false),
+        default_branch: Some("main".to_string()),
+        homepage: Some("https://tauri.app".to_string()),
+        stargazers_count: 100,
+        watchers_count: 100,
+        forks_count: 10,
+        open_issues_count: Some(7),
+        size: Some(1234),
+        starred_at: Some("2026-04-01T10:00:00Z".to_string()),
+        created_at: Some("2020-01-01T00:00:00Z".to_string()),
+        updated_at: Some("2026-01-01T00:00:00Z".to_string()),
+        pushed_at: Some("2026-01-02T00:00:00Z".to_string()),
+        has_issues: Some(true),
+        has_discussions: Some(false),
+        has_wiki: Some(true),
+        has_pages: Some(false),
+        html_url: "https://github.com/tauri-apps/tauri".to_string(),
+        is_starred: true,
+    }
+}
+
 fn sample_output(summary: &str, quality_score: i64) -> RepoAnalysisOutput {
     RepoAnalysisOutput {
         summary: summary.to_string(),
@@ -66,20 +102,9 @@ impl RepoAnalyzer for MockAnalyzer {
 
 async fn seed_repo(db: &Db) -> i64 {
     let account_id = db.upsert_account("octo", "token").await.unwrap();
-    db.upsert_repository(RepositoryInput {
-        account_id,
-        github_id: 42,
-        owner: "tauri-apps".to_string(),
-        name: "tauri".to_string(),
-        description: Some("Desktop apps".to_string()),
-        primary_language: Some("Rust".to_string()),
-        stars: 100,
-        forks: 10,
-        html_url: "https://github.com/tauri-apps/tauri".to_string(),
-        is_starred: true,
-    })
-    .await
-    .unwrap()
+    db.upsert_repository(sample_repository_input(account_id, 42))
+        .await
+        .unwrap()
 }
 
 #[tokio::test]

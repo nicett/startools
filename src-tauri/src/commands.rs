@@ -308,7 +308,7 @@ async fn analyze_first_star_payload(db: &Db) -> AppResult<AnalyzeRepositoryPaylo
     };
 
     let repository_id = repo.id;
-    let repository_full_name = format!("{}/{}", repo.owner, repo.name);
+    let repository_full_name = repo.full_name.clone();
     let analyzer = RigRepoAnalyzer::new(config);
     analyze_repository(db, &analyzer, repository_id).await?;
     let analysis = db

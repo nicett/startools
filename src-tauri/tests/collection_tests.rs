@@ -1,27 +1,51 @@
 use startools_lib::analysis::{upsert_collection_draft, CollectionDraft, CollectionItemDraft};
 use startools_lib::storage::{Db, RepositoryInput};
 
-async fn seed_repository(
-    db: &Db,
+fn sample_repository_input(
     account_id: i64,
     github_id: i64,
-    owner: &str,
+    owner_login: &str,
     name: &str,
-) -> i64 {
-    db.upsert_repository(RepositoryInput {
+) -> RepositoryInput {
+    RepositoryInput {
         account_id,
         github_id,
-        owner: owner.to_string(),
         name: name.to_string(),
+        full_name: format!("{owner_login}/{name}"),
+        owner_login: owner_login.to_string(),
+        owner_type: Some("Organization".to_string()),
         description: None,
-        primary_language: Some("Rust".to_string()),
-        stars: 1,
-        forks: 1,
-        html_url: format!("https://github.com/{owner}/{name}"),
+        topics: vec!["rust".to_string()],
+        language: Some("Rust".to_string()),
+        license: None,
+        visibility: Some("public".to_string()),
+        archived: Some(false),
+        disabled: Some(false),
+        is_fork: Some(false),
+        default_branch: Some("main".to_string()),
+        homepage: None,
+        stargazers_count: 1,
+        watchers_count: 1,
+        forks_count: 1,
+        open_issues_count: None,
+        size: None,
+        starred_at: None,
+        created_at: Some("2020-01-01T00:00:00Z".to_string()),
+        updated_at: Some("2026-01-01T00:00:00Z".to_string()),
+        pushed_at: None,
+        has_issues: Some(true),
+        has_discussions: Some(false),
+        has_wiki: Some(true),
+        has_pages: Some(false),
+        html_url: format!("https://github.com/{owner_login}/{name}"),
         is_starred: true,
-    })
-    .await
-    .unwrap()
+    }
+}
+
+async fn seed_repository(db: &Db, account_id: i64, github_id: i64, owner: &str, name: &str) -> i64 {
+    db.upsert_repository(sample_repository_input(account_id, github_id, owner, name))
+        .await
+        .unwrap()
 }
 
 fn draft(
@@ -193,10 +217,9 @@ async fn duplicate_repository_id_in_draft_returns_error() {
     .await
     .unwrap_err();
 
-    assert!(
-        err.to_string()
-            .contains("duplicate repository_id 1 in collection draft 'Rust Desktop Apps'")
-    );
+    assert!(err
+        .to_string()
+        .contains("duplicate repository_id 1 in collection draft 'Rust Desktop Apps'"));
 }
 
 #[tokio::test]
