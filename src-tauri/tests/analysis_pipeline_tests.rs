@@ -1,4 +1,5 @@
 use async_trait::async_trait;
+use std::sync::{Arc, Mutex};
 use startools_lib::ai::{AiResponse, RepoAnalysisInput, RepoAnalysisOutput, RepoAnalyzer};
 use startools_lib::analysis::analyze_repository;
 use startools_lib::domain::UsageRecord;
@@ -100,11 +101,72 @@ impl RepoAnalyzer for MockAnalyzer {
     }
 }
 
+struct CapturingAnalyzer {
+    observed_input: Arc<Mutex<Option<RepoAnalysisInput>>>,
+}
+
+#[async_trait]
+impl RepoAnalyzer for CapturingAnalyzer {
+    fn provider(&self) -> &str {
+        "mock"
+    }
+
+    fn model(&self) -> &str {
+        "mock"
+    }
+
+    async fn analyze_repo(
+        &self,
+        input: RepoAnalysisInput,
+    ) -> startools_lib::error::AppResult<AiResponse<RepoAnalysisOutput>> {
+        *self.observed_input.lock().unwrap() = Some(input);
+        Ok(AiResponse {
+            output: sample_output("Captured metadata", 90),
+            usage: None,
+            raw_usage_json: None,
+        })
+    }
+}
+
 async fn seed_repo(db: &Db) -> i64 {
     let account_id = db.upsert_account("octo", "token").await.unwrap();
     db.upsert_repository(sample_repository_input(account_id, 42))
         .await
         .unwrap()
+}
+
+#[tokio::test]
+async fn repository_analysis_uses_enriched_repository_metadata_as_analyzer_input() {
+    let db = Db::in_memory().await.unwrap();
+    let account_id = db.upsert_account("octo", "token").await.unwrap();
+    let mut repository = sample_repository_input(account_id, 42);
+    repository.topics = vec![" Desktop ".to_string(), "AI".to_string()];
+    repository.license = Some("Apache-2.0".to_string());
+    repository.language = Some("Rust".to_string());
+    repository.stargazers_count = 123;
+    repository.forks_count = 45;
+    let repo_id = db.upsert_repository(repository).await.unwrap();
+    let observed_input = Arc::new(Mutex::new(None));
+
+    analyze_repository(
+        &db,
+        &CapturingAnalyzer {
+            observed_input: Arc::clone(&observed_input),
+        },
+        repo_id,
+    )
+    .await
+    .unwrap();
+
+    let captured = observed_input.lock().unwrap().clone().unwrap();
+    assert_eq!(captured.owner, "tauri-apps");
+    assert_eq!(captured.name, "tauri");
+    assert_eq!(captured.description.as_deref(), Some("Desktop apps"));
+    assert_eq!(captured.topics, vec!["ai".to_string(), "desktop".to_string()]);
+    assert_eq!(captured.primary_language.as_deref(), Some("Rust"));
+    assert_eq!(captured.license.as_deref(), Some("Apache-2.0"));
+    assert_eq!(captured.stars, 123);
+    assert_eq!(captured.forks, 45);
 }
 
 #[tokio::test]

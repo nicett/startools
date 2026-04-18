@@ -192,6 +192,41 @@ async fn repository_upsert_round_trips_enriched_metadata_and_replaces_normalized
 }
 
 #[tokio::test]
+async fn repository_upsert_rolls_back_row_and_topic_changes_when_topic_replace_fails() {
+    let db = Db::in_memory().await.unwrap();
+    let account_id = db.upsert_account("octo", "token").await.unwrap();
+    let repository_id = db
+        .upsert_repository(sample_repository_input(account_id, 42))
+        .await
+        .unwrap();
+
+    sqlx::query(
+        r#"CREATE TRIGGER fail_topic_replace
+        BEFORE INSERT ON repository_topics
+        WHEN NEW.topic = 'cli'
+        BEGIN
+            SELECT RAISE(FAIL, 'forced topic replace failure');
+        END;"#,
+    )
+    .execute(db.pool())
+    .await
+    .unwrap();
+
+    let mut replacement = sample_repository_input(account_id, 42);
+    replacement.description = Some("This update must roll back".to_string());
+    replacement.topics = vec!["cli".to_string()];
+    replacement.stargazers_count = 999;
+
+    let err = db.upsert_repository(replacement).await.unwrap_err();
+    assert!(err.to_string().contains("forced topic replace failure"));
+
+    let repo = db.get_repository(repository_id).await.unwrap().unwrap();
+    assert_eq!(repo.description.as_deref(), Some("Desktop apps"));
+    assert_eq!(repo.stargazers_count, 100);
+    assert_eq!(repo.topics, vec!["desktop".to_string(), "rust".to_string()]);
+}
+
+#[tokio::test]
 async fn migrations_upgrade_existing_repository_table_and_create_metadata_tables() {
     let db_path =
         std::env::temp_dir().join(format!("startools-task2-{}.sqlite", uuid::Uuid::new_v4()));

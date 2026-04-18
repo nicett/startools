@@ -129,11 +129,15 @@ impl Db {
     }
 
     pub async fn upsert_repository(&self, input: RepositoryInput) -> AppResult<i64> {
-        let mut conn =
-            self.pool().acquire().await.map_err(|err| {
-                AppError::Storage(format!("acquire repository connection: {err}"))
-            })?;
-        upsert_repository_with_connection(&mut *conn, &input).await
+        let mut tx = self.pool().begin().await.map_err(|err| {
+            AppError::Storage(format!("begin repository upsert transaction: {err}"))
+        })?;
+        let repository_id = upsert_repository_with_connection(&mut *tx, &input).await?;
+        tx.commit().await.map_err(|err| {
+            AppError::Storage(format!("commit repository upsert transaction: {err}"))
+        })?;
+
+        Ok(repository_id)
     }
 
     pub async fn active_starred_github_ids(&self, account_id: i64) -> AppResult<HashSet<i64>> {

@@ -283,10 +283,6 @@ async fn backfill_repository_metadata(pool: &SqlitePool) -> AppResult<()> {
         );
     }
 
-    if !columns.contains("is_starred") {
-        updates.push("UPDATE repositories SET is_starred = 1 WHERE is_starred IS NULL".to_string());
-    }
-
     for statement in updates {
         sqlx::query(&statement)
             .execute(pool)
