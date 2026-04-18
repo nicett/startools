@@ -295,6 +295,31 @@ fn repository_list_input_deserializes_partial_frontend_payload() {
 }
 
 #[test]
+fn repository_list_input_deserializes_frontend_camel_case_payload() {
+    let input: RepositoryListInput = serde_json::from_value(serde_json::json!({
+        "query": "tauri",
+        "analysisStatus": "ready",
+        "starredFrom": "2026-04-01T00:00:00Z",
+        "starredTo": "2026-04-30T00:00:00Z",
+        "pushedAfter": "2026-04-10T00:00:00Z",
+        "languages": ["Rust"],
+        "topics": ["desktop"],
+        "archived": false,
+        "sort": "recently_active"
+    }))
+    .unwrap();
+
+    assert_eq!(input.analysis_status.as_deref(), Some("ready"));
+    assert_eq!(input.starred_from.as_deref(), Some("2026-04-01T00:00:00Z"));
+    assert_eq!(input.starred_to.as_deref(), Some("2026-04-30T00:00:00Z"));
+    assert_eq!(input.pushed_after.as_deref(), Some("2026-04-10T00:00:00Z"));
+    assert_eq!(input.languages, vec!["Rust"]);
+    assert_eq!(input.topics, vec!["desktop"]);
+    assert_eq!(input.archived, Some(false));
+    assert_eq!(input.sort.as_deref(), Some("recently_active"));
+}
+
+#[test]
 fn repository_detail_payload_serializes_expected_keys() {
     let payload = RepositoryDetailPayload {
         id: 7,
@@ -418,6 +443,12 @@ async fn dashboard_helper_returns_usage_totals_from_storage() {
     })
     .await
     .unwrap();
+    sqlx::query("UPDATE repositories SET synced_at = ?1 WHERE id = ?2")
+        .bind("2026-04-18 12:34:56")
+        .bind(repository_id)
+        .execute(db.pool())
+        .await
+        .unwrap();
 
     let payload = load_dashboard_payload(&db).await.unwrap();
 
@@ -427,7 +458,85 @@ async fn dashboard_helper_returns_usage_totals_from_storage() {
     assert_eq!(payload.total_tokens, 1500);
     assert_eq!(payload.estimated_cost_usd, 0.006);
     assert_eq!(payload.github_login.as_deref(), Some("octo"));
-    assert!(payload.last_synced_at.is_some());
+    assert_eq!(
+        payload.last_synced_at.as_deref(),
+        Some("2026-04-18T12:34:56Z")
+    );
+}
+
+#[tokio::test]
+async fn dashboard_helper_scopes_account_fields_to_current_account() {
+    let db = Db::in_memory().await.unwrap();
+    let first_account_id = db.upsert_account("first", "token-1").await.unwrap();
+    let second_account_id = db.upsert_account("second", "token-2").await.unwrap();
+
+    let first_repository_id = db
+        .upsert_repository(sample_repository_input(
+            first_account_id,
+            101,
+            "first",
+            "legacy-repo",
+        ))
+        .await
+        .unwrap();
+    let second_repository_id = db
+        .upsert_repository(sample_repository_input(
+            second_account_id,
+            201,
+            "second",
+            "current-repo",
+        ))
+        .await
+        .unwrap();
+    let second_repository_two_id = db
+        .upsert_repository(sample_repository_input(
+            second_account_id,
+            202,
+            "second",
+            "current-repo-two",
+        ))
+        .await
+        .unwrap();
+
+    sqlx::query("UPDATE accounts SET updated_at = ?1 WHERE id = ?2")
+        .bind("2026-04-18 01:00:00")
+        .bind(first_account_id)
+        .execute(db.pool())
+        .await
+        .unwrap();
+    sqlx::query("UPDATE accounts SET updated_at = ?1 WHERE id = ?2")
+        .bind("2026-04-19 01:00:00")
+        .bind(second_account_id)
+        .execute(db.pool())
+        .await
+        .unwrap();
+    sqlx::query("UPDATE repositories SET synced_at = ?1 WHERE id = ?2")
+        .bind("2026-04-20 09:10:11")
+        .bind(first_repository_id)
+        .execute(db.pool())
+        .await
+        .unwrap();
+    sqlx::query("UPDATE repositories SET synced_at = ?1 WHERE id = ?2")
+        .bind("2026-04-18 12:34:56")
+        .bind(second_repository_id)
+        .execute(db.pool())
+        .await
+        .unwrap();
+    sqlx::query("UPDATE repositories SET synced_at = ?1 WHERE id = ?2")
+        .bind("2026-04-17 08:09:10")
+        .bind(second_repository_two_id)
+        .execute(db.pool())
+        .await
+        .unwrap();
+
+    let payload = load_dashboard_payload(&db).await.unwrap();
+
+    assert_eq!(payload.github_login.as_deref(), Some("second"));
+    assert_eq!(payload.repositories_count, 2);
+    assert_eq!(
+        payload.last_synced_at.as_deref(),
+        Some("2026-04-18T12:34:56Z")
+    );
 }
 
 #[tokio::test]

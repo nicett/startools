@@ -49,11 +49,15 @@ pub struct RepositoryInput {
 #[serde(default)]
 pub struct RepositoryListInput {
     pub query: Option<String>,
+    #[serde(alias = "analysisStatus")]
     pub analysis_status: Option<String>,
     pub languages: Vec<String>,
     pub topics: Vec<String>,
+    #[serde(alias = "starredFrom")]
     pub starred_from: Option<String>,
+    #[serde(alias = "starredTo")]
     pub starred_to: Option<String>,
+    #[serde(alias = "pushedAfter")]
     pub pushed_after: Option<String>,
     pub archived: Option<bool>,
     pub sort: Option<String>,

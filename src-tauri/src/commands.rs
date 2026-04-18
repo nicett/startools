@@ -187,28 +187,46 @@ pub async fn load_dashboard_payload(db: &Db) -> AppResult<DashboardPayload> {
         .fetch_one(db.pool())
         .await
         .map_err(|err| AppError::Storage(format!("count collections: {err}")))?;
-    let repositories_count =
-        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM repositories WHERE is_starred = 1")
-            .fetch_one(db.pool())
-            .await
-            .map_err(|err| AppError::Storage(format!("count starred repositories: {err}")))?;
     let failed_tasks_count =
         sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM tasks WHERE status = 'failed'")
             .fetch_one(db.pool())
             .await
             .map_err(|err| AppError::Storage(format!("count failed tasks: {err}")))?;
-    let github_login = sqlx::query_scalar::<_, String>(
-        "SELECT github_login FROM accounts ORDER BY updated_at DESC, id DESC LIMIT 1",
+    let current_account = sqlx::query_as::<_, (i64, String)>(
+        "SELECT id, github_login FROM accounts ORDER BY updated_at DESC, id DESC LIMIT 1",
     )
     .fetch_optional(db.pool())
     .await
     .map_err(|err| AppError::Storage(format!("load current GitHub account: {err}")))?;
-    let last_synced_at = sqlx::query_scalar::<_, Option<String>>(
-        "SELECT MAX(synced_at) FROM repositories WHERE is_starred = 1",
-    )
-    .fetch_one(db.pool())
-    .await
-    .map_err(|err| AppError::Storage(format!("load last starred repository sync time: {err}")))?;
+    let (github_login, repositories_count, last_synced_at) = match current_account {
+        Some((account_id, github_login)) => {
+            let repositories_count = sqlx::query_scalar::<_, i64>(
+                "SELECT COUNT(*) FROM repositories WHERE account_id = ?1 AND is_starred = 1",
+            )
+            .bind(account_id)
+            .fetch_one(db.pool())
+            .await
+            .map_err(|err| {
+                AppError::Storage(format!(
+                    "count starred repositories for account {account_id}: {err}"
+                ))
+            })?;
+            let last_synced_at = sqlx::query_scalar::<_, Option<String>>(
+                "SELECT strftime('%Y-%m-%dT%H:%M:%SZ', MAX(synced_at)) FROM repositories WHERE account_id = ?1 AND is_starred = 1",
+            )
+            .bind(account_id)
+            .fetch_one(db.pool())
+            .await
+            .map_err(|err| {
+                AppError::Storage(format!(
+                    "load last starred repository sync time for account {account_id}: {err}"
+                ))
+            })?;
+
+            (Some(github_login), repositories_count, last_synced_at)
+        }
+        None => (None, 0, None),
+    };
 
     Ok(DashboardPayload {
         collections_count,
