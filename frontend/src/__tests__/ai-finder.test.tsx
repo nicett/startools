@@ -108,3 +108,27 @@ test("selecting an AI candidate passes its repository id to the caller", async (
 
   expect(selectCandidate).toHaveBeenCalledWith(42);
 });
+
+test("renders zh-CN finder copy for desktop-only preview", async () => {
+  await i18n.changeLanguage("zh-CN");
+
+  render(
+    <AiFinderPanel
+      isRuntimeAvailable={false}
+      onRunFinder={vi.fn()}
+      onSelectCandidate={vi.fn()}
+    />,
+  );
+
+  expect(
+    screen.getByRole("textbox", {
+      name: "\u63cf\u8ff0\u4f60\u60f3\u6784\u5efa\u6216\u7814\u7a76\u7684\u5185\u5bb9",
+    }),
+  ).toBeInTheDocument();
+  expect(
+    screen.getByRole("button", { name: "\u67e5\u627e\u4ed3\u5e93" }),
+  ).toBeDisabled();
+  expect(
+    screen.getByText("AI \u627e\u9879\u76ee\u529f\u80fd\u4ec5\u5728 Tauri \u684c\u9762\u5e94\u7528\u4e2d\u53ef\u7528\u3002"),
+  ).toBeInTheDocument();
+});

@@ -141,3 +141,35 @@ test("renders null repository detail values safely", () => {
   expect(screen.getAllByText("Unknown").length).toBeGreaterThan(0);
   expect(screen.queryByRole("link", { name: "Open homepage" })).not.toBeInTheDocument();
 });
+
+test("renders zh-CN repository detail copy", async () => {
+  await i18n.changeLanguage("zh-CN");
+
+  render(
+    <RepositoryDetailPage
+      repository={repository}
+      isAnalyzing={false}
+      onAnalyze={vi.fn()}
+      onBack={vi.fn()}
+    />,
+  );
+
+  expect(
+    screen.getByRole("button", { name: "\u8fd4\u56de\u7ed3\u679c" }),
+  ).toBeInTheDocument();
+  expect(
+    screen.getByRole("link", { name: "\u6253\u5f00 GitHub" }),
+  ).toHaveAttribute("href", "https://github.com/tauri-apps/tauri");
+  expect(
+    screen.getByRole("link", { name: "\u6253\u5f00\u4e3b\u9875" }),
+  ).toHaveAttribute("href", "https://tauri.app");
+  expect(
+    screen.getByRole("button", { name: "\u5206\u6790\u4ed3\u5e93" }),
+  ).toBeInTheDocument();
+  expect(
+    screen.getByRole("heading", { name: "\u4ed3\u5e93\u57fa\u7840\u4fe1\u606f" }),
+  ).toBeInTheDocument();
+  expect(
+    screen.getByRole("heading", { name: "GitHub \u5143\u6570\u636e" }),
+  ).toBeInTheDocument();
+});
