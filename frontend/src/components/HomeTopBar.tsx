@@ -11,6 +11,7 @@ interface HomeTopBarProps {
   gitHubActionLabel: string;
   isGitHubActionDisabled: boolean;
   isGitHubActionPending: boolean;
+  isSettingsOpen: boolean;
   lastSyncedAt: string | null;
   onGitHubAction: () => void;
   onLocaleChange: (locale: AppLocale) => void;
@@ -27,6 +28,7 @@ export function HomeTopBar({
   gitHubActionLabel,
   isGitHubActionDisabled,
   isGitHubActionPending,
+  isSettingsOpen,
   lastSyncedAt,
   onGitHubAction,
   onLocaleChange,
@@ -71,7 +73,13 @@ export function HomeTopBar({
           <span>{gitHubActionLabel}</span>
         </button>
 
-        <button className={buttonClassName} onClick={onOpenSettings} type="button">
+        <button
+          aria-controls="settings-panel"
+          aria-expanded={isSettingsOpen}
+          className={buttonClassName}
+          onClick={onOpenSettings}
+          type="button"
+        >
           <Settings2 className="h-4 w-4" />
           <span>{t("home.topBar.settings")}</span>
         </button>

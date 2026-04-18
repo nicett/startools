@@ -1,9 +1,61 @@
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import App from "./App";
 import i18n from "./i18n";
+import type { DashboardPayload, SettingsPayload } from "./types";
+
+const apiMocks = vi.hoisted(() => ({
+  analyzeFirstStar: vi.fn(),
+  getDashboard: vi.fn(),
+  getSettings: vi.fn(),
+  hasTauriRuntime: vi.fn(),
+  saveSettings: vi.fn(),
+  startGitHubLogin: vi.fn(),
+  syncGitHubStars: vi.fn(),
+  testChatModel: vi.fn(),
+}));
+
+vi.mock("./lib/api", () => apiMocks);
+
+const disconnectedSettings: SettingsPayload = {
+  github_configured: false,
+  chat_provider: null,
+  chat_model: null,
+  chat_configured: false,
+  chat_base_url: null,
+  embedding_provider: null,
+  embedding_model: null,
+  embedding_configured: false,
+  embedding_base_url: null,
+  input_price_per_million: null,
+  output_price_per_million: null,
+  local_credentials_notice:
+    "Credentials are stored locally on this machine and are not uploaded to an application backend.",
+};
+
+const connectedSettings: SettingsPayload = {
+  ...disconnectedSettings,
+  github_configured: true,
+};
+
+const emptyDashboard: DashboardPayload = {
+  collections_count: 0,
+  repositories_count: 0,
+  failed_tasks_count: 0,
+  total_tokens: 0,
+  estimated_cost_usd: 0,
+  github_login: null,
+  last_synced_at: null,
+};
+
+const connectedDashboard: DashboardPayload = {
+  ...emptyDashboard,
+  repositories_count: 12,
+  github_login: "octo",
+  last_synced_at: "2026-04-18T10:00:00Z",
+};
 
 describe("App home shell", () => {
   afterEach(() => {
@@ -11,6 +63,44 @@ describe("App home shell", () => {
   });
 
   beforeEach(async () => {
+    vi.resetAllMocks();
+    apiMocks.hasTauriRuntime.mockReturnValue(false);
+    apiMocks.getSettings.mockResolvedValue(disconnectedSettings);
+    apiMocks.getDashboard.mockResolvedValue(emptyDashboard);
+    apiMocks.saveSettings.mockResolvedValue(disconnectedSettings);
+    apiMocks.startGitHubLogin.mockResolvedValue({
+      github_login: "octo",
+      sync: {
+        pages_fetched: 1,
+        starred_seen: 12,
+        repositories_upserted: 12,
+        repositories_unstarred: 0,
+        analysis_tasks_enqueued: 12,
+      },
+    });
+    apiMocks.syncGitHubStars.mockResolvedValue({
+      pages_fetched: 1,
+      starred_seen: 12,
+      repositories_upserted: 12,
+      repositories_unstarred: 0,
+      analysis_tasks_enqueued: 3,
+    });
+    apiMocks.testChatModel.mockResolvedValue({
+      provider: "openai-compatible",
+      model: "gpt-4o-mini",
+      message: "ok",
+    });
+    apiMocks.analyzeFirstStar.mockResolvedValue({
+      analyzed: false,
+      repository_id: null,
+      repository_full_name: null,
+      summary: null,
+      quality_score: null,
+      risk_level: null,
+      dashboard: emptyDashboard,
+      message: "No repositories to analyze.",
+    });
+
     window.localStorage.setItem("startools.locale", "en");
     await i18n.changeLanguage("en");
   });
@@ -34,10 +124,56 @@ describe("App home shell", () => {
 
     expect(screen.queryByRole("heading", { name: "Settings" })).not.toBeInTheDocument();
 
-    await user.click(screen.getByRole("button", { name: "Settings" }));
+    const settingsButton = screen.getByRole("button", { name: "Settings" });
+    expect(settingsButton).toHaveAttribute("aria-expanded", "false");
+    expect(settingsButton).toHaveAttribute("aria-controls", "settings-panel");
+
+    await user.click(settingsButton);
 
     expect(screen.getByRole("heading", { name: "Settings" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Save AI Settings" })).toBeInTheDocument();
+    expect(settingsButton).toHaveAttribute("aria-expanded", "true");
+  });
+
+  it("switches to browse mode from the home shell", async () => {
+    const user = userEvent.setup();
+
+    render(<App />);
+
+    const aiButton = screen.getByRole("button", { name: "AI Find Project" });
+    const browseButton = screen.getByRole("button", { name: "Browse" });
+
+    await user.click(browseButton);
+
+    expect(aiButton).toHaveAttribute("aria-pressed", "false");
+    expect(browseButton).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByText("Repository browser is coming next.")).toBeInTheDocument();
+  });
+
+  it("routes the top-bar GitHub action to login when disconnected in Tauri mode", async () => {
+    const user = userEvent.setup();
+    apiMocks.hasTauriRuntime.mockReturnValue(true);
+
+    render(<App />);
+
+    await user.click(await screen.findByRole("button", { name: "Connect GitHub" }));
+
+    await waitFor(() => expect(apiMocks.startGitHubLogin).toHaveBeenCalledTimes(1));
+    expect(apiMocks.syncGitHubStars).not.toHaveBeenCalled();
+  });
+
+  it("routes the top-bar GitHub action to sync when connected in Tauri mode", async () => {
+    const user = userEvent.setup();
+    apiMocks.hasTauriRuntime.mockReturnValue(true);
+    apiMocks.getSettings.mockResolvedValue(connectedSettings);
+    apiMocks.getDashboard.mockResolvedValue(connectedDashboard);
+
+    render(<App />);
+
+    await user.click(await screen.findByRole("button", { name: "Sync Stars" }));
+
+    await waitFor(() => expect(apiMocks.syncGitHubStars).toHaveBeenCalledTimes(1));
+    expect(apiMocks.startGitHubLogin).not.toHaveBeenCalled();
   });
 
   it("still allows locale switching from the top bar and settings view", async () => {

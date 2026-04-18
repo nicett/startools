@@ -236,9 +236,9 @@ export const resources = {
       },
       progress: {
         stage: "阶段",
-        starredRepos: "已加星仓库",
+        starredRepos: "已标星仓库",
         tokens: "Tokens",
-        estimatedCost: "预计费用",
+        estimatedCost: "预估费用",
         failures: "失败任务",
       },
       collections: {
@@ -252,7 +252,7 @@ export const resources = {
         repositoryCount: "{{count}} 个仓库",
         updatedAt: "更新于 {{date}}",
         coreTechnologies: "核心技术",
-        bestFor: "适用场景",
+        bestFor: "适合场景",
         risk: "风险",
       },
       settings: {

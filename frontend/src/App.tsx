@@ -282,6 +282,7 @@ export function App() {
           gitHubActionLabel={gitHubActionLabel}
           isGitHubActionDisabled={isGitHubActionDisabled}
           isGitHubActionPending={isGitHubActionPending}
+          isSettingsOpen={isSettingsOpen}
           lastSyncedAt={dashboard.last_synced_at}
           onGitHubAction={handleGitHubAction}
           onLocaleChange={handleLocaleChange}
@@ -318,7 +319,7 @@ export function App() {
           </div>
 
           {isSettingsOpen ? (
-            <aside className="min-w-0">
+            <aside className="min-w-0" id="settings-panel">
               <SettingsPage
                 settings={settings}
                 currentLocale={currentLocale}
