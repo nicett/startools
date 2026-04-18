@@ -1,8 +1,8 @@
 use startools_lib::commands::{
     analyze_repository_payload, get_repository_detail_payload, load_dashboard_payload,
-    load_settings_payload, AnalyzeRepositoryPayload, ChatTestPayload, DashboardPayload,
-    RepositoryDetailPayload, RepositoryListInput, RepositoryListItemPayload, RepositoryListPayload,
-    SettingsPayload,
+    load_settings_payload, AnalyzeRepositoryPayload, AiFinderCandidatePayload, AiFinderInput,
+    AiFinderPayload, ChatTestPayload, DashboardPayload, RepositoryDetailPayload, RepositoryListInput,
+    RepositoryListItemPayload, RepositoryListPayload, SettingsPayload,
 };
 use startools_lib::domain::TaskKind;
 use startools_lib::storage::{Db, NewTask, RepositoryInput, SettingsInput, UsageInput};
@@ -277,6 +277,89 @@ fn repository_list_payload_serializes_expected_keys() {
     assert_eq!(json["repositories"][0]["full_name"], "tauri-apps/tauri");
     assert_eq!(json["repositories"][0]["analysis_status"], "ready");
     assert_eq!(json["repositories"][0]["topics"][0], "desktop");
+}
+
+#[test]
+fn ai_finder_input_deserializes_frontend_payload_shape() {
+    let input: AiFinderInput = serde_json::from_value(serde_json::json!({
+        "query": "ui library",
+        "clarification_answer": "framework-agnostic"
+    }))
+    .unwrap();
+
+    assert_eq!(input.query, "ui library");
+    assert_eq!(
+        input.clarification_answer.as_deref(),
+        Some("framework-agnostic")
+    );
+}
+
+#[test]
+fn ai_finder_payload_serializes_expected_keys() {
+    let payload = AiFinderPayload {
+        needs_clarification: true,
+        clarification_question: Some(
+            "Do you remember whether it was React-oriented or framework-agnostic?".to_string(),
+        ),
+        candidates: vec![AiFinderCandidatePayload {
+            id: 7,
+            full_name: "tauri-apps/tauri".to_string(),
+            description: Some("Desktop apps".to_string()),
+            primary_language: Some("Rust".to_string()),
+            topics: vec!["desktop".to_string()],
+            starred_at: Some("2026-04-01T00:00:00Z".to_string()),
+            pushed_at: Some("2026-04-11T00:00:00Z".to_string()),
+            archived: false,
+            analysis_status: "ready".to_string(),
+            quality_score: Some(8),
+            risk_level: Some("low".to_string()),
+            ai_summary_snippet: Some("Rust desktop framework".to_string()),
+            match_reasons: vec!["matches ui library".to_string()],
+            score: 17,
+        }],
+    };
+
+    let json = serde_json::to_value(payload).unwrap();
+    let object = json.as_object().unwrap();
+    let keys: std::collections::BTreeSet<_> = object.keys().map(String::as_str).collect();
+    let candidate = json["candidates"][0].as_object().unwrap();
+    let candidate_keys: std::collections::BTreeSet<_> =
+        candidate.keys().map(String::as_str).collect();
+
+    assert_eq!(
+        keys,
+        std::collections::BTreeSet::from([
+            "candidates",
+            "clarification_question",
+            "needs_clarification",
+        ])
+    );
+    assert_eq!(
+        candidate_keys,
+        std::collections::BTreeSet::from([
+            "ai_summary_snippet",
+            "analysis_status",
+            "archived",
+            "description",
+            "full_name",
+            "id",
+            "match_reasons",
+            "primary_language",
+            "pushed_at",
+            "quality_score",
+            "risk_level",
+            "score",
+            "starred_at",
+            "topics",
+        ])
+    );
+    assert_eq!(json["needs_clarification"], true);
+    assert_eq!(
+        json["clarification_question"],
+        "Do you remember whether it was React-oriented or framework-agnostic?"
+    );
+    assert_eq!(json["candidates"][0]["full_name"], "tauri-apps/tauri");
+    assert_eq!(json["candidates"][0]["score"], 17);
 }
 
 #[test]

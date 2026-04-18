@@ -16,9 +16,11 @@ use crate::github::{
     create_login_session, sync_starred_repositories, GitHubClient, GitHubOAuthClient,
     SyncStarsResult,
 };
+use crate::search::ai_finder::run_ai_finder_payload as run_ai_finder_search_payload;
 use crate::storage::repositories::RepositoryBrowseRow;
 pub use crate::storage::repositories::RepositoryListInput;
 use crate::storage::{AppSettings, Db, NewTask, SettingsInput};
+pub use crate::search::ai_finder::{AiFinderCandidatePayload, AiFinderInput, AiFinderPayload};
 
 const GITHUB_CALLBACK_ADDR: &str = "127.0.0.1:38081";
 const GITHUB_CALLBACK_URL: &str = "http://127.0.0.1:38081/github/oauth/callback";
@@ -928,6 +930,16 @@ pub async fn semantic_search(
     semantic_search_payloads(&query)
         .await
         .map_err(|error| sanitize_command_error(error, "Failed to search repositories"))
+}
+
+#[tauri::command]
+pub async fn run_ai_finder(
+    state: State<'_, AppState>,
+    input: AiFinderInput,
+) -> Result<AiFinderPayload, CommandError> {
+    run_ai_finder_search_payload(&state.db, input)
+        .await
+        .map_err(|error| sanitize_command_error(error, "Failed to run AI finder"))
 }
 
 #[cfg(test)]

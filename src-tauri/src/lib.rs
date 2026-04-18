@@ -39,7 +39,8 @@ pub fn run() {
             commands::analyze_repository,
             commands::list_repositories,
             commands::get_repository_detail,
-            commands::semantic_search
+            commands::semantic_search,
+            commands::run_ai_finder
         ])
         .plugin(tauri_plugin_opener::init())
         .run(tauri::generate_context!())
