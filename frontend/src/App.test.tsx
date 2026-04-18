@@ -4,13 +4,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import App from "./App";
 import i18n from "./i18n";
-import type { DashboardPayload, SettingsPayload } from "./types";
+import type { DashboardPayload, RepositoryListItem, SettingsPayload } from "./types";
 
 const apiMocks = vi.hoisted(() => ({
   analyzeFirstStar: vi.fn(),
   getDashboard: vi.fn(),
   getSettings: vi.fn(),
   hasTauriRuntime: vi.fn(),
+  listRepositories: vi.fn(),
   saveSettings: vi.fn(),
   startGitHubLogin: vi.fn(),
   syncGitHubStars: vi.fn(),
@@ -57,6 +58,21 @@ const connectedDashboard: DashboardPayload = {
   last_synced_at: "2026-04-18T10:00:00Z",
 };
 
+const browseRepository: RepositoryListItem = {
+  id: 42,
+  full_name: "tauri-apps/tauri",
+  description: "Desktop apps",
+  primary_language: "Rust",
+  topics: ["desktop"],
+  starred_at: "2026-04-01T09:00:00Z",
+  pushed_at: "2026-04-15T10:00:00Z",
+  archived: false,
+  analysis_status: "ready",
+  quality_score: 91,
+  risk_level: "low",
+  ai_summary_snippet: "Desktop framework",
+};
+
 describe("App home shell", () => {
   afterEach(() => {
     cleanup();
@@ -67,6 +83,7 @@ describe("App home shell", () => {
     apiMocks.hasTauriRuntime.mockReturnValue(false);
     apiMocks.getSettings.mockResolvedValue(disconnectedSettings);
     apiMocks.getDashboard.mockResolvedValue(emptyDashboard);
+    apiMocks.listRepositories.mockResolvedValue({ total: 0, repositories: [] });
     apiMocks.saveSettings.mockResolvedValue(disconnectedSettings);
     apiMocks.startGitHubLogin.mockResolvedValue({
       github_login: "octo",
@@ -135,7 +152,7 @@ describe("App home shell", () => {
     expect(settingsButton).toHaveAttribute("aria-expanded", "true");
   });
 
-  it("switches to browse mode from the home shell", async () => {
+  it("switches to browse mode without calling Tauri in browser preview", async () => {
     const user = userEvent.setup();
 
     render(<App />);
@@ -147,7 +164,34 @@ describe("App home shell", () => {
 
     expect(aiButton).toHaveAttribute("aria-pressed", "false");
     expect(browseButton).toHaveAttribute("aria-pressed", "true");
-    expect(screen.getByText("Repository browser is coming next.")).toBeInTheDocument();
+    expect(screen.getByRole("searchbox", { name: "Search repositories" })).toBeInTheDocument();
+    expect(screen.getByText("No repositories match these filters")).toBeInTheDocument();
+    expect(apiMocks.listRepositories).not.toHaveBeenCalled();
+  });
+
+  it("loads browse repositories through Tauri when browse mode is active", async () => {
+    const user = userEvent.setup();
+    apiMocks.hasTauriRuntime.mockReturnValue(true);
+    apiMocks.listRepositories.mockResolvedValue({
+      total: 1,
+      repositories: [browseRepository],
+    });
+
+    render(<App />);
+
+    await user.click(screen.getByRole("button", { name: "Browse" }));
+
+    await waitFor(() =>
+      expect(apiMocks.listRepositories).toHaveBeenCalledWith({
+        query: null,
+        analysis_status: "all",
+        languages: [],
+        topics: [],
+        archived: null,
+        sort: "default",
+      }),
+    );
+    expect(await screen.findByText("tauri-apps/tauri")).toBeInTheDocument();
   });
 
   it("routes the top-bar GitHub action to login when disconnected in Tauri mode", async () => {

@@ -1,9 +1,10 @@
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 
 import { HomeModeSwitch } from "./components/HomeModeSwitch";
 import { HomeTopBar } from "./components/HomeTopBar";
 import { ProgressPanel } from "./components/ProgressPanel";
+import { RepositoryBrowser } from "./components/RepositoryBrowser";
 import { SettingsPage } from "./components/SettingsPage";
 import { normalizeLocale, persistLocale, type AppLocale } from "./i18n/locale";
 import {
@@ -11,12 +12,19 @@ import {
   getDashboard,
   getSettings,
   hasTauriRuntime,
+  listRepositories,
   saveSettings,
   startGitHubLogin,
   syncGitHubStars,
   testChatModel,
 } from "./lib/api";
-import type { DashboardPayload, SaveSettingsInput, SettingsPayload } from "./types";
+import type {
+  DashboardPayload,
+  RepositoryListInput,
+  RepositoryListItem,
+  SaveSettingsInput,
+  SettingsPayload,
+} from "./types";
 
 type MessageDescriptor = {
   key: string;
@@ -33,6 +41,15 @@ const emptyDashboard: DashboardPayload = {
   estimated_cost_usd: 0,
   github_login: null,
   last_synced_at: null,
+};
+
+const defaultBrowseInput: RepositoryListInput = {
+  query: null,
+  analysis_status: "all",
+  languages: [],
+  topics: [],
+  archived: null,
+  sort: "default",
 };
 
 const demoSettings: SettingsPayload = {
@@ -56,6 +73,11 @@ export function App() {
   const [settings, setSettings] = useState<SettingsPayload>(demoSettings);
   const [dashboard, setDashboard] = useState<DashboardPayload>(emptyDashboard);
   const [homeMode, setHomeMode] = useState<HomeMode>("ai");
+  const [browseInput, setBrowseInput] = useState<RepositoryListInput>(defaultBrowseInput);
+  const [browseRepositories, setBrowseRepositories] = useState<RepositoryListItem[]>([]);
+  const [browseTotal, setBrowseTotal] = useState(0);
+  const [isBrowseLoading, setIsBrowseLoading] = useState(false);
+  const [browseErrorMessage, setBrowseErrorMessage] = useState<string | null>(null);
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
   const [currentStage, setCurrentStage] = useState<MessageDescriptor>({
     key: "app.homeShellReady",
@@ -109,6 +131,49 @@ export function App() {
       cancelled = true;
     };
   }, [tauriRuntime]);
+
+  useEffect(() => {
+    if (!tauriRuntime) {
+      setBrowseRepositories([]);
+      setBrowseTotal(0);
+      setBrowseErrorMessage(null);
+      return;
+    }
+
+    if (homeMode !== "browse") {
+      return;
+    }
+
+    let cancelled = false;
+    setIsBrowseLoading(true);
+    setBrowseErrorMessage(null);
+
+    void (async () => {
+      try {
+        const payload = await listRepositories(browseInput);
+        if (cancelled) {
+          return;
+        }
+        setBrowseRepositories(payload.repositories);
+        setBrowseTotal(payload.total);
+      } catch (error) {
+        if (cancelled) {
+          return;
+        }
+        setBrowseRepositories([]);
+        setBrowseTotal(0);
+        setBrowseErrorMessage(getErrorMessage(error));
+      } finally {
+        if (!cancelled) {
+          setIsBrowseLoading(false);
+        }
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [browseInput, homeMode, tauriRuntime]);
 
   async function refreshLocalState() {
     if (!tauriRuntime) {
@@ -260,6 +325,14 @@ export function App() {
     }
   }
 
+  const handleBrowseInputChange = useCallback((input: RepositoryListInput) => {
+    setBrowseInput(input);
+  }, []);
+
+  const handleOpenRepository = useCallback((repositoryId: number) => {
+    setStatusMessage({ key: "browse.openPending", values: { id: repositoryId } });
+  }, []);
+
   const gitHubActionLabel = settings.github_configured
     ? isSyncing
       ? t("settings.syncing")
@@ -315,7 +388,18 @@ export function App() {
               failedTasksCount={dashboard.failed_tasks_count}
             />
 
-            <HomeModePlaceholder mode={homeMode} />
+            {homeMode === "browse" ? (
+              <RepositoryBrowser
+                errorMessage={browseErrorMessage}
+                isLoading={isBrowseLoading}
+                repositories={browseRepositories}
+                total={browseTotal}
+                onInputChange={handleBrowseInputChange}
+                onOpenRepository={handleOpenRepository}
+              />
+            ) : (
+              <HomeModePlaceholder mode={homeMode} />
+            )}
           </div>
 
           {isSettingsOpen ? (
