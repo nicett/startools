@@ -36,6 +36,9 @@ pub fn run() {
             commands::sync_github_stars,
             commands::test_chat_model,
             commands::analyze_first_star,
+            commands::analyze_repository,
+            commands::list_repositories,
+            commands::get_repository_detail,
             commands::semantic_search
         ])
         .plugin(tauri_plugin_opener::init())

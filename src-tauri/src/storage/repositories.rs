@@ -4,7 +4,9 @@ use crate::{
     error::{AppError, AppResult},
 };
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
+
+use serde::{Deserialize, Serialize};
 
 use super::{usage::insert_usage_with_connection, Db, UsageInput};
 
@@ -41,6 +43,37 @@ pub struct RepositoryInput {
     pub has_pages: Option<bool>,
     pub html_url: String,
     pub is_starred: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RepositoryListInput {
+    pub query: Option<String>,
+    pub analysis_status: Option<String>,
+    pub languages: Vec<String>,
+    pub topics: Vec<String>,
+    pub starred_from: Option<String>,
+    pub starred_to: Option<String>,
+    pub pushed_after: Option<String>,
+    pub archived: Option<bool>,
+    pub sort: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct RepositoryBrowseRow {
+    pub id: i64,
+    pub full_name: String,
+    pub description: Option<String>,
+    pub primary_language: Option<String>,
+    pub topics: Vec<String>,
+    pub starred_at: Option<String>,
+    pub pushed_at: Option<String>,
+    pub archived: bool,
+    pub analysis_status: String,
+    pub quality_score: Option<i64>,
+    pub risk_level: Option<String>,
+    pub ai_summary_snippet: Option<String>,
+    pub stargazers_count: i64,
 }
 
 #[derive(Debug, Clone)]
@@ -160,6 +193,92 @@ impl Db {
 
     pub async fn get_repository(&self, id: i64) -> AppResult<Option<Repository>> {
         load_repository(self.pool(), id).await
+    }
+
+    pub async fn list_repositories(
+        &self,
+        input: &RepositoryListInput,
+    ) -> AppResult<Vec<RepositoryBrowseRow>> {
+        validate_repository_list_input(input)?;
+
+        let rows = sqlx::query_as::<
+            _,
+            (
+                i64,
+                String,
+                Option<String>,
+                Option<String>,
+                Option<String>,
+                Option<String>,
+                Option<bool>,
+                i64,
+                Option<i64>,
+                Option<String>,
+                Option<i64>,
+                Option<String>,
+            ),
+        >(
+            r#"SELECT
+                r.id,
+                COALESCE(r.full_name, r.owner_login || '/' || r.name, r.owner || '/' || r.name, r.name) AS full_name,
+                r.description,
+                COALESCE(r.primary_language, r.language) AS primary_language,
+                r.starred_at,
+                r.pushed_at,
+                r.archived,
+                COALESCE(r.stargazers_count, r.stars, 0) AS stargazers_count,
+                a.repository_id,
+                a.summary,
+                a.quality_score,
+                a.risk_level
+            FROM repositories r
+            LEFT JOIN repo_analyses a ON a.repository_id = r.id
+            WHERE r.is_starred = 1"#,
+        )
+        .fetch_all(self.pool())
+        .await
+        .map_err(|err| AppError::Storage(format!("list repositories: {err}")))?;
+
+        let mut rows = rows
+            .into_iter()
+            .map(
+                |(
+                    id,
+                    full_name,
+                    description,
+                    primary_language,
+                    starred_at,
+                    pushed_at,
+                    archived,
+                    stargazers_count,
+                    analysis_repository_id,
+                    summary,
+                    quality_score,
+                    risk_level,
+                )| RepositoryBrowseRow {
+                    id,
+                    full_name,
+                    description,
+                    primary_language,
+                    topics: vec![],
+                    starred_at,
+                    pushed_at,
+                    archived: archived.unwrap_or(false),
+                    analysis_status: if analysis_repository_id.is_some() {
+                        "ready".to_string()
+                    } else {
+                        "pending".to_string()
+                    },
+                    quality_score,
+                    risk_level,
+                    ai_summary_snippet: summary.map(summary_snippet),
+                    stargazers_count,
+                },
+            )
+            .collect::<Vec<_>>();
+
+        hydrate_browse_topics(self.pool(), &mut rows).await?;
+        Ok(apply_repository_filters_and_sort(rows, input))
     }
 
     pub async fn first_unanalyzed_starred_repository(&self) -> AppResult<Option<Repository>> {
@@ -357,6 +476,238 @@ impl Db {
             )
             .collect())
     }
+}
+
+fn validate_repository_list_input(input: &RepositoryListInput) -> AppResult<()> {
+    if let Some(status) = input.analysis_status.as_deref().map(normalize_filter_value) {
+        if !matches!(status.as_str(), "all" | "ready" | "pending") {
+            return Err(AppError::Config(format!(
+                "unsupported repository analysis_status '{status}'"
+            )));
+        }
+    }
+
+    if let Some(sort) = input.sort.as_deref().map(normalize_filter_value) {
+        if !matches!(
+            sort.as_str(),
+            "default"
+                | "recently_starred"
+                | "recently_active"
+                | "star_count"
+                | "name"
+                | "ai_quality"
+                | "ai_risk"
+        ) {
+            return Err(AppError::Config(format!(
+                "unsupported repository sort '{sort}'"
+            )));
+        }
+    }
+
+    Ok(())
+}
+
+async fn hydrate_browse_topics(
+    pool: &sqlx::SqlitePool,
+    rows: &mut [RepositoryBrowseRow],
+) -> AppResult<()> {
+    if rows.is_empty() {
+        return Ok(());
+    }
+
+    let topic_rows = sqlx::query_as::<_, (i64, String)>(
+        r#"SELECT repository_id, topic
+        FROM repository_topics
+        ORDER BY topic ASC"#,
+    )
+    .fetch_all(pool)
+    .await
+    .map_err(|err| AppError::Storage(format!("hydrate repository browser topics: {err}")))?;
+
+    let mut topics_by_repository = HashMap::<i64, Vec<String>>::new();
+    for (repository_id, topic) in topic_rows {
+        topics_by_repository
+            .entry(repository_id)
+            .or_default()
+            .push(topic);
+    }
+
+    for row in rows {
+        row.topics = topics_by_repository.remove(&row.id).unwrap_or_default();
+    }
+
+    Ok(())
+}
+
+fn apply_repository_filters_and_sort(
+    rows: Vec<RepositoryBrowseRow>,
+    input: &RepositoryListInput,
+) -> Vec<RepositoryBrowseRow> {
+    let query = input.query.as_deref().map(normalize_filter_value);
+    let analysis_status = input.analysis_status.as_deref().map(normalize_filter_value);
+    let languages = input
+        .languages
+        .iter()
+        .map(|value| normalize_filter_value(value))
+        .filter(|value| !value.is_empty())
+        .collect::<BTreeSet<_>>();
+    let topics = input
+        .topics
+        .iter()
+        .map(|value| normalize_filter_value(value))
+        .filter(|value| !value.is_empty())
+        .collect::<BTreeSet<_>>();
+
+    let mut rows = rows
+        .into_iter()
+        .filter(|row| {
+            input
+                .archived
+                .is_none_or(|archived| row.archived == archived)
+        })
+        .filter(|row| {
+            analysis_status
+                .as_deref()
+                .is_none_or(|status| status == "all" || row.analysis_status == status)
+        })
+        .filter(|row| {
+            input
+                .starred_from
+                .as_deref()
+                .is_none_or(|from| row.starred_at.as_deref().is_some_and(|value| value >= from))
+        })
+        .filter(|row| {
+            input
+                .starred_to
+                .as_deref()
+                .is_none_or(|to| row.starred_at.as_deref().is_some_and(|value| value <= to))
+        })
+        .filter(|row| {
+            input
+                .pushed_after
+                .as_deref()
+                .is_none_or(|after| row.pushed_at.as_deref().is_some_and(|value| value > after))
+        })
+        .filter(|row| {
+            languages.is_empty()
+                || row
+                    .primary_language
+                    .as_deref()
+                    .map(normalize_filter_value)
+                    .is_some_and(|language| languages.contains(&language))
+        })
+        .filter(|row| {
+            topics.is_empty()
+                || row
+                    .topics
+                    .iter()
+                    .map(|topic| normalize_filter_value(topic))
+                    .any(|topic| topics.contains(&topic))
+        })
+        .filter(|row| {
+            query.as_deref().is_none_or(|query| {
+                query.is_empty()
+                    || normalize_filter_value(&row.full_name).contains(query)
+                    || row
+                        .description
+                        .as_deref()
+                        .map(normalize_filter_value)
+                        .is_some_and(|description| description.contains(query))
+                    || row
+                        .primary_language
+                        .as_deref()
+                        .map(normalize_filter_value)
+                        .is_some_and(|language| language.contains(query))
+                    || row
+                        .topics
+                        .iter()
+                        .map(|topic| normalize_filter_value(topic))
+                        .any(|topic| topic.contains(query))
+            })
+        })
+        .collect::<Vec<_>>();
+
+    let sort = input
+        .sort
+        .as_deref()
+        .map(normalize_filter_value)
+        .unwrap_or_else(|| "default".to_string());
+    sort_repository_rows(&mut rows, &sort);
+    rows
+}
+
+fn sort_repository_rows(rows: &mut [RepositoryBrowseRow], sort: &str) {
+    match sort {
+        "recently_starred" => rows.sort_by(|left, right| {
+            right
+                .starred_at
+                .cmp(&left.starred_at)
+                .then_with(|| left.full_name.cmp(&right.full_name))
+        }),
+        "recently_active" => rows.sort_by(|left, right| {
+            right
+                .pushed_at
+                .cmp(&left.pushed_at)
+                .then_with(|| left.full_name.cmp(&right.full_name))
+        }),
+        "star_count" => rows.sort_by(|left, right| {
+            right
+                .stargazers_count
+                .cmp(&left.stargazers_count)
+                .then_with(|| left.full_name.cmp(&right.full_name))
+        }),
+        "name" => rows.sort_by(|left, right| left.full_name.cmp(&right.full_name)),
+        "ai_quality" => rows.sort_by(|left, right| {
+            right
+                .quality_score
+                .cmp(&left.quality_score)
+                .then_with(|| right.starred_at.cmp(&left.starred_at))
+                .then_with(|| left.full_name.cmp(&right.full_name))
+        }),
+        "ai_risk" => rows.sort_by(|left, right| {
+            risk_rank(right.risk_level.as_deref())
+                .cmp(&risk_rank(left.risk_level.as_deref()))
+                .then_with(|| right.starred_at.cmp(&left.starred_at))
+                .then_with(|| left.full_name.cmp(&right.full_name))
+        }),
+        _ => rows.sort_by(|left, right| {
+            analysis_rank(right.analysis_status.as_str())
+                .cmp(&analysis_rank(left.analysis_status.as_str()))
+                .then_with(|| right.starred_at.cmp(&left.starred_at))
+                .then_with(|| left.full_name.cmp(&right.full_name))
+        }),
+    }
+}
+
+fn analysis_rank(status: &str) -> i64 {
+    match status {
+        "ready" => 1,
+        _ => 0,
+    }
+}
+
+fn risk_rank(risk_level: Option<&str>) -> i64 {
+    match risk_level.map(normalize_filter_value).as_deref() {
+        Some("critical") => 4,
+        Some("high") => 3,
+        Some("medium") => 2,
+        Some("low") => 1,
+        _ => 0,
+    }
+}
+
+fn normalize_filter_value(value: &str) -> String {
+    value.trim().to_lowercase()
+}
+
+fn summary_snippet(summary: String) -> String {
+    const MAX_CHARS: usize = 200;
+    let summary = summary.trim();
+    if summary.chars().count() <= MAX_CHARS {
+        return summary.to_string();
+    }
+
+    summary.chars().take(MAX_CHARS).collect()
 }
 
 async fn upsert_repo_analysis_with_connection(

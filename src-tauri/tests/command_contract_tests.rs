@@ -1,6 +1,8 @@
 use startools_lib::commands::{
-    load_dashboard_payload, load_settings_payload, AnalyzeRepositoryPayload, ChatTestPayload,
-    DashboardPayload, SettingsPayload,
+    analyze_repository_payload, get_repository_detail_payload, load_dashboard_payload,
+    load_settings_payload, AnalyzeRepositoryPayload, ChatTestPayload, DashboardPayload,
+    RepositoryDetailPayload, RepositoryListInput, RepositoryListItemPayload, RepositoryListPayload,
+    SettingsPayload,
 };
 use startools_lib::domain::TaskKind;
 use startools_lib::storage::{Db, NewTask, RepositoryInput, SettingsInput, UsageInput};
@@ -46,6 +48,26 @@ fn sample_repository_input(
     }
 }
 
+fn sample_output(summary: &str, quality_score: i64) -> startools_lib::ai::RepoAnalysisOutput {
+    startools_lib::ai::RepoAnalysisOutput {
+        summary: summary.to_string(),
+        domains: vec!["desktop".to_string()],
+        tech_stack: vec!["Rust".to_string()],
+        use_cases: vec!["desktop apps".to_string()],
+        maturity: "mature".to_string(),
+        maintenance_status: "active".to_string(),
+        learning_value: "high".to_string(),
+        quality_score,
+        activity_score: 91,
+        risk_level: "low".to_string(),
+        risk_notes: vec!["watch release notes".to_string()],
+        adoption_suggestion: "Use for Rust desktop apps".to_string(),
+        alternatives_or_related: vec!["Electron".to_string()],
+        recommended_for: vec!["Rust teams".to_string()],
+        not_recommended_for: vec!["No-Rust teams".to_string()],
+    }
+}
+
 #[test]
 fn dashboard_payload_serializes_with_all_frontend_keys() {
     let payload = DashboardPayload {
@@ -54,6 +76,8 @@ fn dashboard_payload_serializes_with_all_frontend_keys() {
         failed_tasks_count: 1,
         total_tokens: 1500,
         estimated_cost_usd: 0.006,
+        github_login: Some("octo".to_string()),
+        last_synced_at: Some("2026-04-18T10:00:00Z".to_string()),
     };
 
     let json = serde_json::to_value(payload).unwrap();
@@ -66,6 +90,8 @@ fn dashboard_payload_serializes_with_all_frontend_keys() {
             "collections_count",
             "repositories_count",
             "failed_tasks_count",
+            "github_login",
+            "last_synced_at",
             "total_tokens",
             "estimated_cost_usd",
         ])
@@ -75,6 +101,8 @@ fn dashboard_payload_serializes_with_all_frontend_keys() {
     assert_eq!(json["failed_tasks_count"], 1);
     assert_eq!(json["total_tokens"], 1500);
     assert_eq!(json["estimated_cost_usd"], 0.006);
+    assert_eq!(json["github_login"], "octo");
+    assert_eq!(json["last_synced_at"], "2026-04-18T10:00:00Z");
 }
 
 #[test]
@@ -186,6 +214,8 @@ fn analyze_repository_payload_serializes_no_work_state() {
             failed_tasks_count: 0,
             total_tokens: 0,
             estimated_cost_usd: 0.0,
+            github_login: None,
+            last_synced_at: None,
         },
         message: "No unanalyzed starred repositories.".to_string(),
     };
@@ -194,6 +224,161 @@ fn analyze_repository_payload_serializes_no_work_state() {
     assert_eq!(json["analyzed"], false);
     assert!(json["repository_id"].is_null());
     assert_eq!(json["message"], "No unanalyzed starred repositories.");
+}
+
+#[test]
+fn repository_list_payload_serializes_expected_keys() {
+    let payload = RepositoryListPayload {
+        total: 1,
+        repositories: vec![RepositoryListItemPayload {
+            id: 7,
+            full_name: "tauri-apps/tauri".to_string(),
+            description: Some("Desktop apps".to_string()),
+            primary_language: Some("Rust".to_string()),
+            topics: vec!["desktop".to_string()],
+            starred_at: Some("2026-04-01T00:00:00Z".to_string()),
+            pushed_at: Some("2026-04-11T00:00:00Z".to_string()),
+            archived: false,
+            analysis_status: "ready".to_string(),
+            quality_score: Some(8),
+            risk_level: Some("low".to_string()),
+            ai_summary_snippet: Some("Rust desktop framework".to_string()),
+        }],
+    };
+
+    let json = serde_json::to_value(payload).unwrap();
+    let object = json.as_object().unwrap();
+    let keys: std::collections::BTreeSet<_> = object.keys().map(String::as_str).collect();
+    let item = json["repositories"][0].as_object().unwrap();
+    let item_keys: std::collections::BTreeSet<_> = item.keys().map(String::as_str).collect();
+
+    assert_eq!(
+        keys,
+        std::collections::BTreeSet::from(["repositories", "total"])
+    );
+    assert_eq!(
+        item_keys,
+        std::collections::BTreeSet::from([
+            "ai_summary_snippet",
+            "analysis_status",
+            "archived",
+            "description",
+            "full_name",
+            "id",
+            "primary_language",
+            "pushed_at",
+            "quality_score",
+            "risk_level",
+            "starred_at",
+            "topics",
+        ])
+    );
+    assert_eq!(json["total"], 1);
+    assert_eq!(json["repositories"][0]["full_name"], "tauri-apps/tauri");
+    assert_eq!(json["repositories"][0]["analysis_status"], "ready");
+    assert_eq!(json["repositories"][0]["topics"][0], "desktop");
+}
+
+#[test]
+fn repository_list_input_deserializes_partial_frontend_payload() {
+    let input: RepositoryListInput = serde_json::from_value(serde_json::json!({
+        "query": "tauri",
+        "analysis_status": "ready"
+    }))
+    .unwrap();
+
+    assert_eq!(input.query.as_deref(), Some("tauri"));
+    assert_eq!(input.analysis_status.as_deref(), Some("ready"));
+    assert!(input.languages.is_empty());
+    assert!(input.topics.is_empty());
+    assert_eq!(input.sort, None);
+}
+
+#[test]
+fn repository_detail_payload_serializes_expected_keys() {
+    let payload = RepositoryDetailPayload {
+        id: 7,
+        github_id: 123456,
+        name: "tauri".to_string(),
+        full_name: "tauri-apps/tauri".to_string(),
+        owner_login: "tauri-apps".to_string(),
+        description: Some("Desktop apps".to_string()),
+        topics: vec!["desktop".to_string()],
+        primary_language: Some("Rust".to_string()),
+        license: Some("MIT".to_string()),
+        visibility: Some("public".to_string()),
+        archived: false,
+        disabled: false,
+        is_fork: false,
+        default_branch: Some("dev".to_string()),
+        homepage: Some("https://tauri.app".to_string()),
+        html_url: "https://github.com/tauri-apps/tauri".to_string(),
+        stars: 1000,
+        watchers: 900,
+        forks: 80,
+        open_issues_count: 12,
+        size: Some(42),
+        starred_at: Some("2026-04-01T00:00:00Z".to_string()),
+        created_at: Some("2020-01-01T00:00:00Z".to_string()),
+        updated_at: Some("2026-04-10T00:00:00Z".to_string()),
+        pushed_at: Some("2026-04-11T00:00:00Z".to_string()),
+        has_issues: true,
+        has_discussions: true,
+        has_wiki: false,
+        has_pages: true,
+        analysis_status: "ready".to_string(),
+        ai_summary: Some("Rust desktop framework".to_string()),
+        quality_score: Some(8),
+        activity_score: Some(9),
+        risk_level: Some("low".to_string()),
+    };
+
+    let json = serde_json::to_value(payload).unwrap();
+    let object = json.as_object().unwrap();
+    let keys: std::collections::BTreeSet<_> = object.keys().map(String::as_str).collect();
+
+    assert_eq!(
+        keys,
+        std::collections::BTreeSet::from([
+            "activity_score",
+            "ai_summary",
+            "analysis_status",
+            "archived",
+            "created_at",
+            "default_branch",
+            "description",
+            "disabled",
+            "forks",
+            "full_name",
+            "github_id",
+            "has_discussions",
+            "has_issues",
+            "has_pages",
+            "has_wiki",
+            "homepage",
+            "html_url",
+            "id",
+            "is_fork",
+            "license",
+            "name",
+            "open_issues_count",
+            "owner_login",
+            "primary_language",
+            "pushed_at",
+            "quality_score",
+            "risk_level",
+            "size",
+            "starred_at",
+            "stars",
+            "topics",
+            "updated_at",
+            "visibility",
+            "watchers",
+        ])
+    );
+    assert_eq!(json["full_name"], "tauri-apps/tauri");
+    assert_eq!(json["analysis_status"], "ready");
+    assert_eq!(json["ai_summary"], "Rust desktop framework");
 }
 
 #[tokio::test]
@@ -241,6 +426,60 @@ async fn dashboard_helper_returns_usage_totals_from_storage() {
     assert_eq!(payload.failed_tasks_count, 1);
     assert_eq!(payload.total_tokens, 1500);
     assert_eq!(payload.estimated_cost_usd, 0.006);
+    assert_eq!(payload.github_login.as_deref(), Some("octo"));
+    assert!(payload.last_synced_at.is_some());
+}
+
+#[tokio::test]
+async fn repository_detail_helper_hydrates_repository_and_analysis_metadata() {
+    let db = Db::in_memory().await.unwrap();
+    let account_id = db.upsert_account("octo", "token").await.unwrap();
+    let repository_id = db
+        .upsert_repository(sample_repository_input(
+            account_id,
+            101,
+            "octo",
+            "startools",
+        ))
+        .await
+        .unwrap();
+    db.upsert_repo_analysis(
+        repository_id,
+        &sample_output("Repository browser backend", 89),
+    )
+    .await
+    .unwrap();
+
+    let payload = get_repository_detail_payload(&db, repository_id)
+        .await
+        .unwrap();
+
+    assert_eq!(payload.id, repository_id);
+    assert_eq!(payload.github_id, 101);
+    assert_eq!(payload.full_name, "octo/startools");
+    assert_eq!(payload.analysis_status, "ready");
+    assert_eq!(
+        payload.ai_summary.as_deref(),
+        Some("Repository browser backend")
+    );
+    assert_eq!(payload.quality_score, Some(89));
+    assert_eq!(payload.activity_score, Some(91));
+    assert_eq!(payload.risk_level.as_deref(), Some("low"));
+}
+
+#[tokio::test]
+async fn detail_and_analyze_helpers_error_when_repository_is_missing() {
+    let db = Db::in_memory().await.unwrap();
+
+    let detail_error = get_repository_detail_payload(&db, 999).await.unwrap_err();
+    let analyze_error = analyze_repository_payload(&db, 999).await.unwrap_err();
+
+    assert!(detail_error
+        .to_string()
+        .contains("repository 999 not found"));
+    assert!(analyze_error
+        .to_string()
+        .contains("repository 999 not found"));
 }
 
 #[tokio::test]

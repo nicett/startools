@@ -4,6 +4,7 @@ use sqlx::{
     sqlite::{SqliteConnectOptions, SqlitePoolOptions},
     Row,
 };
+use startools_lib::storage::repositories::RepositoryListInput;
 use startools_lib::storage::{AppSettings, Db, RepositoryInput, SettingsInput, UsageInput};
 
 fn sample_repository_input(account_id: i64, github_id: i64) -> RepositoryInput {
@@ -451,4 +452,119 @@ async fn first_unanalyzed_starred_repository_skips_existing_analysis_and_unstarr
 
     assert_eq!(repo.id, second);
     assert_eq!(repo.name, "candidate");
+}
+
+#[tokio::test]
+async fn list_repositories_default_sort_puts_ready_repositories_first_then_recently_starred() {
+    let db = Db::in_memory().await.unwrap();
+    let account_id = db.upsert_account("octo", "token").await.unwrap();
+
+    let mut pending_recent = sample_repository_input(account_id, 10);
+    pending_recent.name = "pending-recent".to_string();
+    pending_recent.full_name = "octo/pending-recent".to_string();
+    pending_recent.owner_login = "octo".to_string();
+    pending_recent.starred_at = Some("2026-04-18T00:00:00Z".to_string());
+    let pending_recent_id = db.upsert_repository(pending_recent).await.unwrap();
+
+    let mut ready_older = sample_repository_input(account_id, 11);
+    ready_older.name = "ready-older".to_string();
+    ready_older.full_name = "octo/ready-older".to_string();
+    ready_older.owner_login = "octo".to_string();
+    ready_older.starred_at = Some("2026-04-10T00:00:00Z".to_string());
+    let ready_older_id = db.upsert_repository(ready_older).await.unwrap();
+    db.upsert_repo_analysis(ready_older_id, &sample_output("Older ready summary", 70))
+        .await
+        .unwrap();
+
+    let mut ready_recent = sample_repository_input(account_id, 12);
+    ready_recent.name = "ready-recent".to_string();
+    ready_recent.full_name = "octo/ready-recent".to_string();
+    ready_recent.owner_login = "octo".to_string();
+    ready_recent.starred_at = Some("2026-04-12T00:00:00Z".to_string());
+    let ready_recent_id = db.upsert_repository(ready_recent).await.unwrap();
+    db.upsert_repo_analysis(ready_recent_id, &sample_output("Recent ready summary", 90))
+        .await
+        .unwrap();
+
+    let rows = db
+        .list_repositories(&RepositoryListInput::default())
+        .await
+        .unwrap();
+
+    assert_eq!(
+        rows.iter().map(|row| row.id).collect::<Vec<_>>(),
+        vec![ready_recent_id, ready_older_id, pending_recent_id]
+    );
+    assert_eq!(rows[0].analysis_status, "ready");
+    assert_eq!(rows[0].quality_score, Some(90));
+    assert_eq!(
+        rows[0].ai_summary_snippet.as_deref(),
+        Some("Recent ready summary")
+    );
+}
+
+#[tokio::test]
+async fn list_repositories_applies_composable_metadata_filters() {
+    let db = Db::in_memory().await.unwrap();
+    let account_id = db.upsert_account("octo", "token").await.unwrap();
+
+    let mut matching = sample_repository_input(account_id, 20);
+    matching.name = "tauri".to_string();
+    matching.full_name = "tauri-apps/tauri".to_string();
+    matching.owner_login = "tauri-apps".to_string();
+    matching.description = Some("Desktop runtime".to_string());
+    matching.topics = vec!["desktop".to_string(), "rust".to_string()];
+    matching.language = Some("Rust".to_string());
+    matching.archived = Some(false);
+    matching.starred_at = Some("2026-04-12T00:00:00Z".to_string());
+    matching.pushed_at = Some("2026-04-15T00:00:00Z".to_string());
+    let matching_id = db.upsert_repository(matching).await.unwrap();
+    db.upsert_repo_analysis(matching_id, &sample_output("Desktop app framework", 88))
+        .await
+        .unwrap();
+
+    let mut wrong_topic = sample_repository_input(account_id, 21);
+    wrong_topic.name = "axum".to_string();
+    wrong_topic.full_name = "tokio-rs/axum".to_string();
+    wrong_topic.owner_login = "tokio-rs".to_string();
+    wrong_topic.description = Some("Web framework".to_string());
+    wrong_topic.topics = vec!["web".to_string()];
+    wrong_topic.language = Some("Rust".to_string());
+    wrong_topic.starred_at = Some("2026-04-13T00:00:00Z".to_string());
+    wrong_topic.pushed_at = Some("2026-04-15T00:00:00Z".to_string());
+    let wrong_topic_id = db.upsert_repository(wrong_topic).await.unwrap();
+    db.upsert_repo_analysis(wrong_topic_id, &sample_output("Web framework", 77))
+        .await
+        .unwrap();
+
+    let mut pending = sample_repository_input(account_id, 22);
+    pending.name = "wry".to_string();
+    pending.full_name = "tauri-apps/wry".to_string();
+    pending.owner_login = "tauri-apps".to_string();
+    pending.description = Some("Desktop webview".to_string());
+    pending.topics = vec!["desktop".to_string()];
+    pending.language = Some("Rust".to_string());
+    pending.starred_at = Some("2026-04-14T00:00:00Z".to_string());
+    pending.pushed_at = Some("2026-04-16T00:00:00Z".to_string());
+    db.upsert_repository(pending).await.unwrap();
+
+    let rows = db
+        .list_repositories(&RepositoryListInput {
+            query: Some("desktop".to_string()),
+            analysis_status: Some("ready".to_string()),
+            languages: vec!["rust".to_string()],
+            topics: vec!["desktop".to_string()],
+            starred_from: Some("2026-04-01T00:00:00Z".to_string()),
+            starred_to: Some("2026-04-30T00:00:00Z".to_string()),
+            pushed_after: Some("2026-04-10T00:00:00Z".to_string()),
+            archived: Some(false),
+            sort: Some("default".to_string()),
+        })
+        .await
+        .unwrap();
+
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].id, matching_id);
+    assert_eq!(rows[0].full_name, "tauri-apps/tauri");
+    assert_eq!(rows[0].topics, vec!["desktop", "rust"]);
 }

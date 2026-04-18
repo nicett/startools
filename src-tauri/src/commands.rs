@@ -9,13 +9,15 @@ use tokio::{
 use url::Url;
 
 use crate::ai::{rig_chat_config_from_settings, RigChatConfig, RigRepoAnalyzer};
-use crate::analysis::analyze_repository;
+use crate::analysis::analyze_repository as run_repository_analysis;
 use crate::app_state::AppState;
 use crate::error::{AppError, AppResult, CommandError};
 use crate::github::{
     create_login_session, sync_starred_repositories, GitHubClient, GitHubOAuthClient,
     SyncStarsResult,
 };
+use crate::storage::repositories::RepositoryBrowseRow;
+pub use crate::storage::repositories::RepositoryListInput;
 use crate::storage::{AppSettings, Db, NewTask, SettingsInput};
 
 const GITHUB_CALLBACK_ADDR: &str = "127.0.0.1:38081";
@@ -36,6 +38,8 @@ pub struct DashboardPayload {
     pub failed_tasks_count: i64,
     pub total_tokens: i64,
     pub estimated_cost_usd: f64,
+    pub github_login: Option<String>,
+    pub last_synced_at: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -89,6 +93,66 @@ pub struct AnalyzeRepositoryPayload {
     pub message: String,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RepositoryListPayload {
+    pub total: i64,
+    pub repositories: Vec<RepositoryListItemPayload>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RepositoryListItemPayload {
+    pub id: i64,
+    pub full_name: String,
+    pub description: Option<String>,
+    pub primary_language: Option<String>,
+    pub topics: Vec<String>,
+    pub starred_at: Option<String>,
+    pub pushed_at: Option<String>,
+    pub archived: bool,
+    pub analysis_status: String,
+    pub quality_score: Option<i64>,
+    pub risk_level: Option<String>,
+    pub ai_summary_snippet: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RepositoryDetailPayload {
+    pub id: i64,
+    pub github_id: i64,
+    pub name: String,
+    pub full_name: String,
+    pub owner_login: String,
+    pub description: Option<String>,
+    pub topics: Vec<String>,
+    pub primary_language: Option<String>,
+    pub license: Option<String>,
+    pub visibility: Option<String>,
+    pub archived: bool,
+    pub disabled: bool,
+    pub is_fork: bool,
+    pub default_branch: Option<String>,
+    pub homepage: Option<String>,
+    pub html_url: String,
+    pub stars: i64,
+    pub watchers: i64,
+    pub forks: i64,
+    pub open_issues_count: i64,
+    pub size: Option<i64>,
+    pub starred_at: Option<String>,
+    pub created_at: Option<String>,
+    pub updated_at: Option<String>,
+    pub pushed_at: Option<String>,
+    pub has_issues: bool,
+    pub has_discussions: bool,
+    pub has_wiki: bool,
+    pub has_pages: bool,
+    pub analysis_status: String,
+    pub ai_summary: Option<String>,
+    pub quality_score: Option<i64>,
+    pub activity_score: Option<i64>,
+    pub risk_level: Option<String>,
+}
+
 #[derive(Debug, Clone, Deserialize)]
 struct GitHubCallbackQuery {
     code: Option<String>,
@@ -133,6 +197,18 @@ pub async fn load_dashboard_payload(db: &Db) -> AppResult<DashboardPayload> {
             .fetch_one(db.pool())
             .await
             .map_err(|err| AppError::Storage(format!("count failed tasks: {err}")))?;
+    let github_login = sqlx::query_scalar::<_, String>(
+        "SELECT github_login FROM accounts ORDER BY updated_at DESC, id DESC LIMIT 1",
+    )
+    .fetch_optional(db.pool())
+    .await
+    .map_err(|err| AppError::Storage(format!("load current GitHub account: {err}")))?;
+    let last_synced_at = sqlx::query_scalar::<_, Option<String>>(
+        "SELECT MAX(synced_at) FROM repositories WHERE is_starred = 1",
+    )
+    .fetch_one(db.pool())
+    .await
+    .map_err(|err| AppError::Storage(format!("load last starred repository sync time: {err}")))?;
 
     Ok(DashboardPayload {
         collections_count,
@@ -140,6 +216,8 @@ pub async fn load_dashboard_payload(db: &Db) -> AppResult<DashboardPayload> {
         failed_tasks_count,
         total_tokens: usage.total_tokens,
         estimated_cost_usd: usage.estimated_cost_usd,
+        github_login,
+        last_synced_at,
     })
 }
 
@@ -310,18 +388,133 @@ async fn analyze_first_star_payload(db: &Db) -> AppResult<AnalyzeRepositoryPaylo
     let repository_id = repo.id;
     let repository_full_name = repo.full_name.clone();
     let analyzer = RigRepoAnalyzer::new(config);
-    analyze_repository(db, &analyzer, repository_id).await?;
-    let analysis = db
-        .get_repo_analysis(repository_id)
-        .await?
-        .ok_or_else(|| {
-            AppError::Storage(format!("repository analysis {repository_id} was not saved"))
-        })?;
+    run_repository_analysis(db, &analyzer, repository_id).await?;
+    let analysis = db.get_repo_analysis(repository_id).await?.ok_or_else(|| {
+        AppError::Storage(format!("repository analysis {repository_id} was not saved"))
+    })?;
 
     Ok(AnalyzeRepositoryPayload {
         analyzed: true,
         repository_id: Some(repository_id),
         repository_full_name: Some(repository_full_name),
+        summary: Some(analysis.summary),
+        quality_score: Some(analysis.quality_score),
+        risk_level: Some(analysis.risk_level),
+        dashboard: load_dashboard_payload(db).await?,
+        message: "Repository analysis complete.".to_string(),
+    })
+}
+
+impl From<RepositoryBrowseRow> for RepositoryListItemPayload {
+    fn from(row: RepositoryBrowseRow) -> Self {
+        Self {
+            id: row.id,
+            full_name: row.full_name,
+            description: row.description,
+            primary_language: row.primary_language,
+            topics: row.topics,
+            starred_at: row.starred_at,
+            pushed_at: row.pushed_at,
+            archived: row.archived,
+            analysis_status: row.analysis_status,
+            quality_score: row.quality_score,
+            risk_level: row.risk_level,
+            ai_summary_snippet: row.ai_summary_snippet,
+        }
+    }
+}
+
+pub async fn list_repositories_payload(
+    db: &Db,
+    input: RepositoryListInput,
+) -> AppResult<RepositoryListPayload> {
+    let repositories = db
+        .list_repositories(&input)
+        .await?
+        .into_iter()
+        .map(RepositoryListItemPayload::from)
+        .collect::<Vec<_>>();
+
+    Ok(RepositoryListPayload {
+        total: repositories.len() as i64,
+        repositories,
+    })
+}
+
+pub async fn get_repository_detail_payload(
+    db: &Db,
+    repository_id: i64,
+) -> AppResult<RepositoryDetailPayload> {
+    let repository = db
+        .get_repository(repository_id)
+        .await?
+        .ok_or_else(|| AppError::Storage(format!("repository {repository_id} not found")))?;
+    let analysis = db.get_repo_analysis(repository_id).await?;
+
+    Ok(RepositoryDetailPayload {
+        id: repository.id,
+        github_id: repository.github_id,
+        name: repository.name,
+        full_name: repository.full_name,
+        owner_login: repository.owner_login,
+        description: repository.description,
+        topics: repository.topics,
+        primary_language: repository.language,
+        license: repository.license,
+        visibility: repository.visibility,
+        archived: repository.archived.unwrap_or(false),
+        disabled: repository.disabled.unwrap_or(false),
+        is_fork: repository.is_fork.unwrap_or(false),
+        default_branch: repository.default_branch,
+        homepage: repository.homepage,
+        html_url: repository.html_url,
+        stars: repository.stargazers_count,
+        watchers: repository.watchers_count,
+        forks: repository.forks_count,
+        open_issues_count: repository.open_issues_count.unwrap_or(0),
+        size: repository.size,
+        starred_at: repository.starred_at,
+        created_at: repository.created_at,
+        updated_at: repository.updated_at,
+        pushed_at: repository.pushed_at,
+        has_issues: repository.has_issues.unwrap_or(false),
+        has_discussions: repository.has_discussions.unwrap_or(false),
+        has_wiki: repository.has_wiki.unwrap_or(false),
+        has_pages: repository.has_pages.unwrap_or(false),
+        analysis_status: if analysis.is_some() {
+            "ready".to_string()
+        } else {
+            "pending".to_string()
+        },
+        ai_summary: analysis.as_ref().map(|analysis| analysis.summary.clone()),
+        quality_score: analysis.as_ref().map(|analysis| analysis.quality_score),
+        activity_score: analysis.as_ref().map(|analysis| analysis.activity_score),
+        risk_level: analysis.map(|analysis| analysis.risk_level),
+    })
+}
+
+pub async fn analyze_repository_payload(
+    db: &Db,
+    repository_id: i64,
+) -> AppResult<AnalyzeRepositoryPayload> {
+    let repository = db
+        .get_repository(repository_id)
+        .await?
+        .ok_or_else(|| AppError::Storage(format!("repository {repository_id} not found")))?;
+    let config = chat_config_from_db(db).await?;
+    let analyzer = RigRepoAnalyzer::new(config);
+    run_repository_analysis(db, &analyzer, repository.id).await?;
+    let analysis = db.get_repo_analysis(repository.id).await?.ok_or_else(|| {
+        AppError::Storage(format!(
+            "repository analysis {} was not saved",
+            repository.id
+        ))
+    })?;
+
+    Ok(AnalyzeRepositoryPayload {
+        analyzed: true,
+        repository_id: Some(repository.id),
+        repository_full_name: Some(repository.full_name),
         summary: Some(analysis.summary),
         quality_score: Some(analysis.quality_score),
         risk_level: Some(analysis.risk_level),
@@ -375,11 +568,8 @@ async fn github_login_payload(app: &AppHandle, db: &Db) -> AppResult<GitHubLogin
             || AppError::Config("GitHub sign-in is unavailable in this build".to_string()),
         )?;
 
-    let oauth_client = GitHubOAuthClient::new(
-        client_id,
-        client_secret,
-        GITHUB_CALLBACK_URL.to_string(),
-    );
+    let oauth_client =
+        GitHubOAuthClient::new(client_id, client_secret, GITHUB_CALLBACK_URL.to_string());
     let session = create_login_session();
     let authorize_url = oauth_client.authorize_url(&session.state, &session.code_challenge)?;
     let listener = TcpListener::bind(GITHUB_CALLBACK_ADDR)
@@ -392,7 +582,9 @@ async fn github_login_payload(app: &AppHandle, db: &Db) -> AppResult<GitHubLogin
 
     app.opener()
         .open_url(authorize_url.as_str(), None::<&str>)
-        .map_err(|err| AppError::Config(format!("Failed to open GitHub login in browser: {err}")))?;
+        .map_err(|err| {
+            AppError::Config(format!("Failed to open GitHub login in browser: {err}"))
+        })?;
 
     let (mut stream, callback) = accept_github_callback(listener).await?;
     let accept_language = callback.accept_language.clone();
@@ -427,7 +619,9 @@ async fn finish_github_login(
         .code
         .as_deref()
         .filter(|code| !code.trim().is_empty())
-        .ok_or_else(|| AppError::GitHub("GitHub login failed: missing authorization code".to_string()))?;
+        .ok_or_else(|| {
+            AppError::GitHub("GitHub login failed: missing authorization code".to_string())
+        })?;
     let state = callback
         .state
         .as_deref()
@@ -476,15 +670,22 @@ async fn finish_github_login(
 async fn accept_github_callback(
     listener: TcpListener,
 ) -> AppResult<(tokio::net::TcpStream, GitHubCallbackQuery)> {
-    let (mut stream, _) = timeout(Duration::from_secs(GITHUB_LOGIN_TIMEOUT_SECS), listener.accept())
-        .await
-        .map_err(|_| AppError::GitHub("GitHub login timed out waiting for browser callback".to_string()))?
-        .map_err(|err| AppError::GitHub(format!("GitHub callback failed: {err}")))?;
+    let (mut stream, _) = timeout(
+        Duration::from_secs(GITHUB_LOGIN_TIMEOUT_SECS),
+        listener.accept(),
+    )
+    .await
+    .map_err(|_| {
+        AppError::GitHub("GitHub login timed out waiting for browser callback".to_string())
+    })?
+    .map_err(|err| AppError::GitHub(format!("GitHub callback failed: {err}")))?;
 
     let mut buffer = vec![0_u8; 8192];
     let bytes_read = timeout(Duration::from_secs(10), stream.read(&mut buffer))
         .await
-        .map_err(|_| AppError::GitHub("GitHub callback timed out while reading request".to_string()))?
+        .map_err(|_| {
+            AppError::GitHub("GitHub callback timed out while reading request".to_string())
+        })?
         .map_err(|err| AppError::GitHub(format!("GitHub callback read failed: {err}")))?;
 
     let request = String::from_utf8_lossy(&buffer[..bytes_read]).to_string();
@@ -497,13 +698,17 @@ async fn accept_github_callback(
     let target = parts.next().unwrap_or_default();
 
     if method != "GET" {
-        return Err(AppError::GitHub("GitHub callback used an unsupported method".to_string()));
+        return Err(AppError::GitHub(
+            "GitHub callback used an unsupported method".to_string(),
+        ));
     }
 
     let url = Url::parse(&format!("http://127.0.0.1{target}"))
         .map_err(|err| AppError::GitHub(format!("GitHub callback URL was invalid: {err}")))?;
     if url.path() != GITHUB_CALLBACK_PATH {
-        return Err(AppError::GitHub("GitHub callback path did not match".to_string()));
+        return Err(AppError::GitHub(
+            "GitHub callback path did not match".to_string(),
+        ));
     }
 
     let callback = GitHubCallbackQuery {
@@ -595,15 +800,17 @@ fn merge_settings(existing: Option<AppSettings>, patch: SettingsInput) -> Settin
         embedding_base_url: patch.embedding_base_url.or(existing.embedding_base_url),
         embedding_api_key: patch.embedding_api_key.or(existing.embedding_api_key),
         embedding_model: patch.embedding_model.or(existing.embedding_model),
-        input_price_per_million: patch.input_price_per_million.or(existing.input_price_per_million),
-        output_price_per_million: patch.output_price_per_million.or(existing.output_price_per_million),
+        input_price_per_million: patch
+            .input_price_per_million
+            .or(existing.input_price_per_million),
+        output_price_per_million: patch
+            .output_price_per_million
+            .or(existing.output_price_per_million),
     }
 }
 
 fn non_empty(value: Option<&str>) -> Option<&str> {
-    value
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
+    value.map(str::trim).filter(|value| !value.is_empty())
 }
 
 #[tauri::command]
@@ -650,9 +857,7 @@ pub async fn sync_github_stars(
 }
 
 #[tauri::command]
-pub async fn test_chat_model(
-    state: State<'_, AppState>,
-) -> Result<ChatTestPayload, CommandError> {
+pub async fn test_chat_model(state: State<'_, AppState>) -> Result<ChatTestPayload, CommandError> {
     test_chat_model_payload(&state.db)
         .await
         .map_err(|error| sanitize_command_error(error, "Failed to test chat model"))
@@ -665,6 +870,36 @@ pub async fn analyze_first_star(
     analyze_first_star_payload(&state.db)
         .await
         .map_err(|error| sanitize_command_error(error, "Failed to analyze repository"))
+}
+
+#[tauri::command]
+pub async fn analyze_repository(
+    state: State<'_, AppState>,
+    repository_id: i64,
+) -> Result<AnalyzeRepositoryPayload, CommandError> {
+    analyze_repository_payload(&state.db, repository_id)
+        .await
+        .map_err(|error| sanitize_command_error(error, "Failed to analyze repository"))
+}
+
+#[tauri::command]
+pub async fn list_repositories(
+    state: State<'_, AppState>,
+    input: RepositoryListInput,
+) -> Result<RepositoryListPayload, CommandError> {
+    list_repositories_payload(&state.db, input)
+        .await
+        .map_err(|error| sanitize_command_error(error, "Failed to load repositories"))
+}
+
+#[tauri::command]
+pub async fn get_repository_detail(
+    state: State<'_, AppState>,
+    repository_id: i64,
+) -> Result<RepositoryDetailPayload, CommandError> {
+    get_repository_detail_payload(&state.db, repository_id)
+        .await
+        .map_err(|error| sanitize_command_error(error, "Failed to load repository detail"))
 }
 
 #[tauri::command]
