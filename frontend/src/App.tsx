@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { ArrowLeft } from "lucide-react";
 
 import { AiFinderPanel } from "./components/AiFinderPanel";
 import { HomeModeSwitch } from "./components/HomeModeSwitch";
@@ -38,6 +39,7 @@ type MessageDescriptor = {
 };
 
 type HomeMode = "ai" | "browse";
+type AppView = "home" | "settings";
 
 const emptyDashboard: DashboardPayload = {
   collections_count: 0,
@@ -78,6 +80,7 @@ export function App() {
   const { t, i18n } = useTranslation();
   const [settings, setSettings] = useState<SettingsPayload>(demoSettings);
   const [dashboard, setDashboard] = useState<DashboardPayload>(emptyDashboard);
+  const [activeView, setActiveView] = useState<AppView>("home");
   const [homeMode, setHomeMode] = useState<HomeMode>("ai");
   const [browseInput, setBrowseInput] = useState<RepositoryListInput>(defaultBrowseInput);
   const [browseRepositories, setBrowseRepositories] = useState<RepositoryListItem[]>([]);
@@ -89,7 +92,6 @@ export function App() {
   const [isDetailOpen, setIsDetailOpen] = useState(false);
   const [isDetailLoading, setIsDetailLoading] = useState(false);
   const [detailErrorMessage, setDetailErrorMessage] = useState<string | null>(null);
-  const [isSettingsOpen, setIsSettingsOpen] = useState(false);
   const [currentStage, setCurrentStage] = useState<MessageDescriptor>({
     key: "app.homeShellReady",
   });
@@ -443,6 +445,7 @@ export function App() {
   const isGitHubActionDisabled = settings.github_configured ? isSyncing : isSigningIn;
   const isGitHubActionPending = settings.github_configured ? isSyncing : isSigningIn;
   const handleGitHubAction = settings.github_configured ? handleSyncStars : handleGitHubLogin;
+  const isSettingsOpen = activeView === "settings";
 
   return (
     <main className="min-h-screen bg-background text-foreground">
@@ -455,79 +458,85 @@ export function App() {
           isSettingsOpen={isSettingsOpen}
           onGitHubAction={handleGitHubAction}
           onLocaleChange={handleLocaleChange}
-          onOpenSettings={() => setIsSettingsOpen(true)}
+          onOpenSettings={() => setActiveView("settings")}
         />
 
-        <section
-          className={`grid gap-6 ${
-            isSettingsOpen ? "xl:grid-cols-[minmax(0,1fr)_minmax(320px,360px)]" : ""
-          }`}
-        >
-          <div className="flex min-w-0 flex-col gap-6">
-            <section className="grid gap-3 xl:grid-cols-[minmax(260px,360px)_minmax(0,1fr)] xl:items-stretch">
-              <HomeModeSwitch mode={homeMode} onModeChange={setHomeMode} />
-              <HomeWorkspaceSummary
-                currentLocale={currentLocale}
-                currentStage={formattedCurrentStage}
-                estimatedCostUsd={dashboard.estimated_cost_usd}
-                failedTasksCount={dashboard.failed_tasks_count}
-                githubConfigured={settings.github_configured}
-                githubLogin={dashboard.github_login}
-                lastSyncedAt={dashboard.last_synced_at}
-                repositoriesCount={dashboard.repositories_count}
-                statusMessage={formattedStatusMessage}
-                totalTokens={dashboard.total_tokens}
-              />
-            </section>
+        {isSettingsOpen ? (
+          <section className="grid min-w-0 gap-4" id="settings-panel">
+            <button
+              className="inline-flex min-h-10 w-fit items-center gap-2 rounded-md border px-3 text-sm font-medium hover:bg-muted"
+              onClick={() => setActiveView("home")}
+              type="button"
+            >
+              <ArrowLeft className="h-4 w-4" />
+              <span>{t("settings.backToHome")}</span>
+            </button>
+            <SettingsPage
+              settings={settings}
+              currentLocale={currentLocale}
+              isSigningIn={isSigningIn}
+              isSyncing={isSyncing}
+              isSavingAiSettings={isSavingAiSettings}
+              isTestingChat={isTestingChat}
+              isAnalyzingFirstStar={isAnalyzingFirstStar}
+              statusMessage={formattedStatusMessage}
+              onLocaleChange={handleLocaleChange}
+              onSignInWithGitHub={handleGitHubLogin}
+              onSyncStars={handleSyncStars}
+              onSaveAiSettings={handleSaveAiSettings}
+              onTestChatConnection={handleTestChatConnection}
+              onAnalyzeFirstStar={handleAnalyzeFirstStar}
+            />
+          </section>
+        ) : (
+          <section className="grid gap-6">
+            <div className="flex min-w-0 flex-col gap-6">
+              <section className="grid gap-3 xl:grid-cols-[minmax(260px,360px)_minmax(0,1fr)] xl:items-stretch">
+                <HomeModeSwitch mode={homeMode} onModeChange={setHomeMode} />
+                <HomeWorkspaceSummary
+                  currentLocale={currentLocale}
+                  currentStage={formattedCurrentStage}
+                  estimatedCostUsd={dashboard.estimated_cost_usd}
+                  failedTasksCount={dashboard.failed_tasks_count}
+                  githubConfigured={settings.github_configured}
+                  githubLogin={dashboard.github_login}
+                  lastSyncedAt={dashboard.last_synced_at}
+                  repositoriesCount={dashboard.repositories_count}
+                  statusMessage={formattedStatusMessage}
+                  totalTokens={dashboard.total_tokens}
+                />
+              </section>
 
-            {isDetailOpen ? (
-              <RepositoryDetailPage
-                errorMessage={detailErrorMessage}
-                isAnalyzing={isAnalyzingRepository}
-                isLoading={isDetailLoading}
-                repository={detailRepository}
-                onAnalyze={handleAnalyzeRepository}
-                onBack={handleBackToResults}
-              />
-            ) : homeMode === "browse" ? (
-              <RepositoryBrowser
-                errorMessage={browseErrorMessage}
-                isLoading={isBrowseLoading}
-                repositories={browseRepositories}
-                total={browseTotal}
-                onInputChange={handleBrowseInputChange}
-                onOpenRepository={handleOpenRepository}
-              />
-            ) : (
-              <AiFinderPanel
-                isRuntimeAvailable={tauriRuntime}
-                onRunFinder={runAiFinder}
-                onSelectCandidate={handleOpenRepository}
-              />
-            )}
-          </div>
-
-          {isSettingsOpen ? (
-            <aside className="min-w-0" id="settings-panel">
-              <SettingsPage
-                settings={settings}
-                currentLocale={currentLocale}
-                isSigningIn={isSigningIn}
-                isSyncing={isSyncing}
-                isSavingAiSettings={isSavingAiSettings}
-                isTestingChat={isTestingChat}
-                isAnalyzingFirstStar={isAnalyzingFirstStar}
-                statusMessage={formattedStatusMessage}
-                onLocaleChange={handleLocaleChange}
-                onSignInWithGitHub={handleGitHubLogin}
-                onSyncStars={handleSyncStars}
-                onSaveAiSettings={handleSaveAiSettings}
-                onTestChatConnection={handleTestChatConnection}
-                onAnalyzeFirstStar={handleAnalyzeFirstStar}
-              />
-            </aside>
-          ) : null}
-        </section>
+              <section className="min-h-[520px]">
+                {isDetailOpen ? (
+                  <RepositoryDetailPage
+                    errorMessage={detailErrorMessage}
+                    isAnalyzing={isAnalyzingRepository}
+                    isLoading={isDetailLoading}
+                    repository={detailRepository}
+                    onAnalyze={handleAnalyzeRepository}
+                    onBack={handleBackToResults}
+                  />
+                ) : homeMode === "browse" ? (
+                  <RepositoryBrowser
+                    errorMessage={browseErrorMessage}
+                    isLoading={isBrowseLoading}
+                    repositories={browseRepositories}
+                    total={browseTotal}
+                    onInputChange={handleBrowseInputChange}
+                    onOpenRepository={handleOpenRepository}
+                  />
+                ) : (
+                  <AiFinderPanel
+                    isRuntimeAvailable={tauriRuntime}
+                    onRunFinder={runAiFinder}
+                    onSelectCandidate={handleOpenRepository}
+                  />
+                )}
+              </section>
+            </div>
+          </section>
+        )}
       </section>
     </main>
   );

@@ -283,6 +283,7 @@ export const resources = {
       },
       settings: {
         title: "Settings",
+        backToHome: "Back to home",
         language: "Language",
         localCredentialsNotice:
           "Credentials are stored locally on this machine and are not uploaded to an application backend.",
@@ -601,6 +602,7 @@ export const resources = {
       },
       settings: {
         title: "设置",
+        backToHome: "\u8fd4\u56de\u9996\u9875",
         language: "语言",
         localCredentialsNotice: "凭据仅保存在当前设备本地，不会上传到应用后端。",
         github: "GitHub",

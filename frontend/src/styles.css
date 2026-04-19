@@ -27,6 +27,10 @@
   --ring: 222.2 84% 4.9%;
 }
 
+html {
+  scrollbar-gutter: stable;
+}
+
 body {
   margin: 0;
   background: hsl(var(--background));

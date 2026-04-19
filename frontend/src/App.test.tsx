@@ -215,12 +215,13 @@ describe("App home shell", () => {
     expect(screen.getByText("AI finder is available in the Tauri desktop app.")).toBeInTheDocument();
   });
 
-  it("keeps settings hidden until opened from the shell", async () => {
+  it("opens settings as a standalone view and returns to the previous home mode", async () => {
     const user = userEvent.setup();
 
     render(<App />);
 
     expect(screen.queryByRole("heading", { name: "Settings" })).not.toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Browse" }));
 
     const settingsButton = screen.getByRole("button", { name: "Settings" });
     expect(settingsButton).toHaveAttribute("aria-expanded", "false");
@@ -230,7 +231,17 @@ describe("App home shell", () => {
 
     expect(screen.getByRole("heading", { name: "Settings" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Save AI Settings" })).toBeInTheDocument();
-    expect(settingsButton).toHaveAttribute("aria-expanded", "true");
+    expect(screen.queryByRole("searchbox", { name: "Search repositories" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "AI Find Project" })).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Back to home" }));
+
+    expect(screen.queryByRole("heading", { name: "Settings" })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Browse" })).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    expect(screen.getByRole("searchbox", { name: "Search repositories" })).toBeInTheDocument();
   });
 
   it("switches to browse mode without calling Tauri in browser preview", async () => {
@@ -469,7 +480,7 @@ describe("App home shell", () => {
     expect(await screen.findByText("vitejs/vite")).toBeInTheDocument();
   });
 
-  it("still allows locale switching from the top bar and settings view", async () => {
+  it("still allows locale switching while settings is a standalone view", async () => {
     const user = userEvent.setup();
 
     render(<App />);
@@ -480,11 +491,11 @@ describe("App home shell", () => {
     expect(
       screen.getByRole("heading", { name: "\u8bbe\u7f6e" }),
     ).toBeInTheDocument();
-    expect(
-      screen.getByRole("button", { name: "AI \u627e\u9879\u76ee" }),
-    ).toHaveAttribute("aria-pressed", "true");
-    expect(
-      screen.getByRole("textbox", { name: "\u63cf\u8ff0\u4f60\u60f3\u6784\u5efa\u6216\u7814\u7a76\u7684\u5185\u5bb9" }),
-    ).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "AI \u627e\u9879\u76ee" })).not.toBeInTheDocument();
+
+    await user.click(screen.getAllByRole("button", { name: "English" })[0]);
+
+    expect(screen.getByRole("heading", { name: "Settings" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Back to home" })).toBeInTheDocument();
   });
 });
