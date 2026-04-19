@@ -13,7 +13,7 @@ interface SettingsPageProps {
   isTestingChat: boolean;
   isAnalyzingFirstStar: boolean;
   statusMessage?: string | null;
-  onLocaleChange: (locale: AppLocale) => void;
+  onLocaleChange: (locale: AppLocale) => void | Promise<void>;
   onSignInWithGitHub: () => void;
   onSyncStars: () => void;
   onSaveAiSettings: (input: SaveSettingsInput) => void;
@@ -47,10 +47,12 @@ function providerLabel(
 
 export function SettingsPage({
   settings,
+  currentLocale,
   isSavingAiSettings,
   isTestingChat,
   isAnalyzingFirstStar,
   statusMessage,
+  onLocaleChange,
   onSaveAiSettings,
   onTestChatConnection,
   onAnalyzeFirstStar,
@@ -121,6 +123,24 @@ export function SettingsPage({
     <section className="rounded-md border p-4">
       <h2 className="text-xl font-semibold">{t("settings.title")}</h2>
       <p className="mt-2 text-sm text-muted-foreground">{t("settings.localCredentialsNotice")}</p>
+
+      <div className="mt-6 border-t pt-4">
+        <label className="grid max-w-xs gap-1 text-sm">
+          <span className="text-muted-foreground">{t("settings.language")}</span>
+          <select
+            aria-label={t("settings.language")}
+            className={fieldClassName}
+            onChange={(event) => {
+              void onLocaleChange(event.target.value as AppLocale);
+            }}
+            value={currentLocale}
+          >
+            <option value="zh-CN">{"\u4e2d\u6587"}</option>
+            <option value="en">EN</option>
+          </select>
+        </label>
+      </div>
+
       <dl className="mt-4 grid gap-3 md:grid-cols-3">
         <div>
           <dt className="text-sm text-muted-foreground">{t("settings.github")}</dt>

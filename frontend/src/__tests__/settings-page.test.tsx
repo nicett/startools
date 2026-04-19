@@ -89,7 +89,7 @@ test("renders configured model values", () => {
   expect(screen.getByText("text-embedding-3-small")).toBeInTheDocument();
 });
 
-test("keeps locale and GitHub account controls out of settings content", () => {
+test("renders locale switch in settings while keeping GitHub account controls out", () => {
   render(
     <SettingsPage
       settings={{
@@ -121,10 +121,40 @@ test("keeps locale and GitHub account controls out of settings content", () => {
     />,
   );
 
+  expect(screen.getByRole("combobox", { name: /\u8bed\u8a00/ })).toBeInTheDocument();
+  expect(screen.getByRole("option", { name: "\u4e2d\u6587" })).toBeInTheDocument();
+  expect(screen.getByRole("option", { name: "EN" })).toBeInTheDocument();
   expect(screen.queryByRole("button", { name: /\u8fde\u63a5 GitHub/ })).not.toBeInTheDocument();
   expect(screen.queryByRole("button", { name: /\u540c\u6b65 Star/ })).not.toBeInTheDocument();
   expect(screen.queryByRole("button", { name: "English" })).not.toBeInTheDocument();
-  expect(screen.queryByText(/\u8bed\u8a00/)).not.toBeInTheDocument();
+});
+
+test("calls locale change from the settings locale switch", async () => {
+  const onLocaleChange = vi.fn();
+  const user = userEvent.setup();
+  await i18n.changeLanguage("en");
+
+  render(
+    <SettingsPage
+      settings={configuredSettings}
+      currentLocale="en"
+      isSigningIn={false}
+      isSyncing={false}
+      isSavingAiSettings={false}
+      isTestingChat={false}
+      isAnalyzingFirstStar={false}
+      onLocaleChange={onLocaleChange}
+      onSignInWithGitHub={vi.fn()}
+      onSyncStars={vi.fn()}
+      onSaveAiSettings={vi.fn()}
+      onTestChatConnection={vi.fn()}
+      onAnalyzeFirstStar={vi.fn()}
+    />,
+  );
+
+  await user.selectOptions(screen.getByRole("combobox", { name: /Language/ }), "zh-CN");
+
+  expect(onLocaleChange).toHaveBeenCalledWith("zh-CN");
 });
 
 test("renders ai settings controls in simplified chinese", () => {

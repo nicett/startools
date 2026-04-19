@@ -233,10 +233,7 @@ describe("App home shell", () => {
     const status = within(toolbar).getByRole("region", { name: "Workspace status" });
     expect(status).toBeInTheDocument();
     expect(within(status).getByRole("button", { name: "Connect GitHub" })).toBeInTheDocument();
-    const localeSelect = within(toolbar).getByRole("combobox", { name: "Language" });
-    expect(localeSelect).toBeInTheDocument();
-    expect(within(localeSelect).getByRole("option", { name: "中文" })).toBeInTheDocument();
-    expect(within(localeSelect).getByRole("option", { name: "EN" })).toBeInTheDocument();
+    expect(within(toolbar).queryByRole("combobox", { name: "Language" })).not.toBeInTheDocument();
   });
 
   it("opens settings as a standalone view and keeps navigation responsible for returning home", async () => {
@@ -258,6 +255,7 @@ describe("App home shell", () => {
     expect(screen.queryByRole("button", { name: "Back to home" })).not.toBeInTheDocument();
     const settingsPanel = screen.getByRole("heading", { name: "Settings" }).closest("section");
     expect(settingsPanel).not.toBeNull();
+    expect(within(settingsPanel as HTMLElement).getByRole("combobox", { name: "Language" })).toBeInTheDocument();
     expect(within(settingsPanel as HTMLElement).queryByRole("button", { name: "Connect GitHub" })).not.toBeInTheDocument();
     expect(within(settingsPanel as HTMLElement).queryByRole("button", { name: "Sync Stars" })).not.toBeInTheDocument();
     expect(within(settingsPanel as HTMLElement).queryByRole("button", { name: "English" })).not.toBeInTheDocument();
@@ -560,8 +558,8 @@ describe("App home shell", () => {
 
     render(<App />);
 
+    await user.click(screen.getByRole("button", { name: "Settings" }));
     await user.selectOptions(screen.getByRole("combobox", { name: "Language" }), "zh-CN");
-    await user.click(screen.getByRole("button", { name: "\u8bbe\u7f6e" }));
 
     expect(
       screen.getByRole("heading", { name: "\u8bbe\u7f6e" }),
@@ -575,7 +573,8 @@ describe("App home shell", () => {
 
     expect(screen.getByRole("heading", { name: "Settings" })).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Back to home" })).not.toBeInTheDocument();
-    expect(screen.getByRole("option", { name: "EN" })).toBeInTheDocument();
-    expect(screen.getByRole("option", { name: "\u4e2d\u6587" })).toBeInTheDocument();
+    const localeSelect = screen.getByRole("combobox", { name: "Language" });
+    expect(within(localeSelect).getByRole("option", { name: "EN" })).toBeInTheDocument();
+    expect(within(localeSelect).getByRole("option", { name: "\u4e2d\u6587" })).toBeInTheDocument();
   });
 });

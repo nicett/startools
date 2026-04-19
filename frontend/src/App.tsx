@@ -510,14 +510,14 @@ export function App() {
         <section className="flex min-h-0 min-w-0 flex-col">
           <header
             aria-label="Workspace toolbar"
-            className="grid min-h-16 gap-3 border-b bg-background px-4 py-3 md:grid-cols-[minmax(0,1fr)_auto] lg:px-6 xl:grid-cols-[minmax(160px,240px)_minmax(0,1fr)_auto] xl:items-center"
+            className="grid min-h-16 gap-3 border-b bg-background px-4 py-3 lg:px-6 xl:grid-cols-[minmax(160px,240px)_minmax(0,1fr)] xl:items-center"
           >
             <div className="min-w-0">
               <p className="truncate text-lg font-semibold">{workspaceTitle}</p>
               <p className="truncate text-sm text-muted-foreground">{workspaceSubtitle}</p>
             </div>
 
-            <div className="min-w-0 md:col-span-2 xl:col-span-1">
+            <div className="min-w-0">
               <WorkspaceToolbarStatus
                 currentLocale={currentLocale}
                 currentStage={toolbarCurrentStage}
@@ -537,7 +537,8 @@ export function App() {
               />
             </div>
 
-            <div className="flex flex-wrap items-center gap-2 md:col-start-2 md:row-start-1 md:justify-end xl:col-start-auto xl:row-start-auto">
+            {false ? (
+              <div className="flex flex-wrap items-center gap-2 md:col-start-2 md:row-start-1 md:justify-end xl:col-start-auto xl:row-start-auto">
               <select
                 aria-label={t("settings.language")}
                 className="min-h-10 rounded-md border bg-background px-3 text-sm outline-none transition-colors hover:bg-muted/40 focus-visible:ring-2 focus-visible:ring-ring"
@@ -549,7 +550,8 @@ export function App() {
                 <option value="zh-CN">中文</option>
                 <option value="en">EN</option>
               </select>
-            </div>
+              </div>
+            ) : null}
           </header>
 
           <section
