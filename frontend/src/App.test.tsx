@@ -327,6 +327,20 @@ describe("App home shell", () => {
     expect(screen.getByText("tauri-apps/tauri")).toBeInTheDocument();
   });
 
+  it("shows a desktop runtime unavailable message for task center in browser preview", async () => {
+    const user = userEvent.setup();
+
+    render(<App />);
+
+    await user.click(screen.getByRole("button", { name: "Task Center" }));
+
+    expect(
+      await screen.findByText("Task center is available in the Tauri desktop app."),
+    ).toBeInTheDocument();
+    expect(apiMocks.getTaskCenter).not.toHaveBeenCalled();
+    expect(screen.queryByText("No task data available yet.")).not.toBeInTheDocument();
+  });
+
   it("switches to browse mode without calling Tauri in browser preview", async () => {
     const user = userEvent.setup();
 

@@ -219,7 +219,7 @@ export function App() {
 
     if (!tauriRuntime) {
       setTaskCenterPayload(null);
-      setTaskCenterErrorMessage(null);
+      setTaskCenterErrorMessage(t("tasks.runtimeUnavailable"));
       setIsTaskCenterLoading(false);
       return;
     }
