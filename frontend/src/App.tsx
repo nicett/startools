@@ -1,10 +1,11 @@
 import { type ReactNode, useCallback, useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { FolderKanban, Settings2, Sparkles } from "lucide-react";
+import { FolderKanban, ListTodo, Settings2, Sparkles } from "lucide-react";
 
 import { AiFinderPanel } from "./components/AiFinderPanel";
 import { RepositoryBrowser } from "./components/RepositoryBrowser";
 import { RepositoryDetailPage } from "./components/RepositoryDetailPage";
+import { TaskCenterPage } from "./components/TaskCenterPage";
 import { SettingsPage } from "./components/SettingsPage";
 import { WorkspaceToolbarStatus } from "./components/WorkspaceToolbarStatus";
 import { normalizeLocale, persistLocale, type AppLocale } from "./i18n/locale";
@@ -13,6 +14,7 @@ import {
   analyzeRepository,
   getDashboard,
   getRepositoryDetail,
+  getTaskCenter,
   getSettings,
   hasTauriRuntime,
   listRepositories,
@@ -29,6 +31,8 @@ import type {
   RepositoryListItem,
   SaveSettingsInput,
   SettingsPayload,
+  TaskCenterFilter,
+  TaskCenterPayload,
 } from "./types";
 
 type MessageDescriptor = {
@@ -37,7 +41,7 @@ type MessageDescriptor = {
 };
 
 type HomeMode = "ai" | "browse";
-type AppView = "home" | "settings";
+type AppView = "home" | "settings" | "tasks";
 
 const emptyDashboard: DashboardPayload = {
   collections_count: 0,
@@ -84,6 +88,10 @@ export function App() {
   const [dashboard, setDashboard] = useState<DashboardPayload>(emptyDashboard);
   const [activeView, setActiveView] = useState<AppView>("home");
   const [homeMode, setHomeMode] = useState<HomeMode>("ai");
+  const [taskCenterFilter, setTaskCenterFilter] = useState<TaskCenterFilter>("all");
+  const [taskCenterPayload, setTaskCenterPayload] = useState<TaskCenterPayload | null>(null);
+  const [isTaskCenterLoading, setIsTaskCenterLoading] = useState(false);
+  const [taskCenterErrorMessage, setTaskCenterErrorMessage] = useState<string | null>(null);
   const [browseInput, setBrowseInput] = useState<RepositoryListInput>(defaultBrowseInput);
   const [browseRepositories, setBrowseRepositories] = useState<RepositoryListItem[]>([]);
   const [browseTotal, setBrowseTotal] = useState(0);
@@ -203,6 +211,48 @@ export function App() {
       cancelled = true;
     };
   }, [browseInput, browseReloadVersion, homeMode, tauriRuntime]);
+
+  useEffect(() => {
+    if (activeView !== "tasks") {
+      return;
+    }
+
+    if (!tauriRuntime) {
+      setTaskCenterPayload(null);
+      setTaskCenterErrorMessage(null);
+      setIsTaskCenterLoading(false);
+      return;
+    }
+
+    let cancelled = false;
+    setIsTaskCenterLoading(true);
+    setTaskCenterErrorMessage(null);
+    setTaskCenterPayload(null);
+
+    void (async () => {
+      try {
+        const payload = await getTaskCenter(taskCenterFilter === "all" ? undefined : taskCenterFilter);
+        if (cancelled) {
+          return;
+        }
+        setTaskCenterPayload(payload);
+      } catch (error) {
+        if (cancelled) {
+          return;
+        }
+        setTaskCenterPayload(null);
+        setTaskCenterErrorMessage(getErrorMessage(error));
+      } finally {
+        if (!cancelled) {
+          setIsTaskCenterLoading(false);
+        }
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [activeView, taskCenterFilter, tauriRuntime]);
 
   async function refreshLocalState() {
     if (!tauriRuntime) {
@@ -467,7 +517,10 @@ export function App() {
   }
 
   const isSettingsOpen = activeView === "settings";
-  const workspaceTitle = isSettingsOpen
+  const isTaskCenterOpen = activeView === "tasks";
+  const workspaceTitle = isTaskCenterOpen
+    ? t("tasks.title")
+    : isSettingsOpen
     ? t("settings.title")
     : isDetailOpen && detailRepository
       ? detailRepository.full_name
@@ -496,16 +549,22 @@ export function App() {
             className="flex gap-2 overflow-x-auto p-3 md:flex-1 md:flex-col md:overflow-x-visible md:overflow-y-auto md:p-4"
           >
             <ShellNavButton
-              active={!isSettingsOpen && homeMode === "ai"}
+              active={activeView === "home" && homeMode === "ai"}
               icon={<Sparkles className="h-4 w-4" />}
               label={t("home.mode.ai")}
               onClick={() => switchToHomeMode("ai")}
             />
             <ShellNavButton
-              active={!isSettingsOpen && homeMode === "browse"}
+              active={activeView === "home" && homeMode === "browse"}
               icon={<FolderKanban className="h-4 w-4" />}
               label={t("home.mode.browse")}
               onClick={() => switchToHomeMode("browse")}
+            />
+            <ShellNavButton
+              active={isTaskCenterOpen}
+              icon={<ListTodo className="h-4 w-4" />}
+              label={t("tasks.title")}
+              onClick={() => setActiveView("tasks")}
             />
             <ShellNavButton
               active={isSettingsOpen}
@@ -570,6 +629,16 @@ export function App() {
                     onSaveAiSettings={handleSaveAiSettings}
                     onTestChatConnection={handleTestChatConnection}
                     onAnalyzeFirstStar={handleAnalyzeFirstStar}
+                  />
+                </section>
+              ) : isTaskCenterOpen ? (
+                <section className="min-h-[520px]">
+                  <TaskCenterPage
+                    filter={taskCenterFilter}
+                    isLoading={isTaskCenterLoading}
+                    errorMessage={taskCenterErrorMessage}
+                    payload={taskCenterPayload}
+                    onFilterChange={setTaskCenterFilter}
                   />
                 </section>
               ) : (

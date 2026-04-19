@@ -10,6 +10,7 @@ import type {
   RepositoryDetailPayload,
   RepositoryListItem,
   SettingsPayload,
+  TaskCenterPayload,
 } from "./types";
 
 const apiMocks = vi.hoisted(() => ({
@@ -17,6 +18,7 @@ const apiMocks = vi.hoisted(() => ({
   analyzeRepository: vi.fn(),
   getDashboard: vi.fn(),
   getRepositoryDetail: vi.fn(),
+  getTaskCenter: vi.fn(),
   getSettings: vi.fn(),
   hasTauriRuntime: vi.fn(),
   listRepositories: vi.fn(),
@@ -148,6 +150,28 @@ const repositoryDetail: RepositoryDetailPayload = {
   risk_level: "low",
 };
 
+const taskCenterPayload: TaskCenterPayload = {
+  overview: {
+    running_count: 2,
+    pending_count: 4,
+    failed_count: 1,
+    completed_recent_count: 6,
+    active_stage_label: "Running",
+  },
+  items: [
+    {
+      task_id: 11,
+      task_kind: "sync_stars",
+      task_label: "Sync stars",
+      repository_id: 42,
+      repository_full_name: "tauri-apps/tauri",
+      status: "running",
+      updated_at: "2026-04-20T01:30:00Z",
+      last_error: null,
+    },
+  ],
+};
+
 describe("App home shell", () => {
   afterEach(() => {
     cleanup();
@@ -158,6 +182,7 @@ describe("App home shell", () => {
     apiMocks.hasTauriRuntime.mockReturnValue(false);
     apiMocks.getSettings.mockResolvedValue(disconnectedSettings);
     apiMocks.getDashboard.mockResolvedValue(emptyDashboard);
+    apiMocks.getTaskCenter.mockResolvedValue(taskCenterPayload);
     apiMocks.listRepositories.mockResolvedValue({ total: 0, repositories: [] });
     apiMocks.getRepositoryDetail.mockResolvedValue(repositoryDetail);
     apiMocks.runAiFinder.mockResolvedValue({
@@ -286,6 +311,20 @@ describe("App home shell", () => {
       "true",
     );
     expect(screen.getByRole("searchbox", { name: "Search repositories" })).toBeInTheDocument();
+  });
+
+  it("opens task center from the primary navigation and loads task data", async () => {
+    const user = userEvent.setup();
+    apiMocks.hasTauriRuntime.mockReturnValue(true);
+
+    render(<App />);
+
+    await user.click(screen.getByRole("button", { name: "Task Center" }));
+
+    await waitFor(() => expect(apiMocks.getTaskCenter).toHaveBeenCalledWith(undefined));
+    expect(await screen.findByRole("heading", { name: "Task Center" })).toBeInTheDocument();
+    expect(screen.getByText("Sync stars")).toBeInTheDocument();
+    expect(screen.getByText("tauri-apps/tauri")).toBeInTheDocument();
   });
 
   it("switches to browse mode without calling Tauri in browser preview", async () => {
