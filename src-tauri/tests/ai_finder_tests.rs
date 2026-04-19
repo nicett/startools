@@ -1,5 +1,11 @@
-use startools_lib::search::ai_finder::{run_ai_finder_payload, AiFinderInput};
-use startools_lib::storage::{Db, RepositoryInput};
+use async_trait::async_trait;
+use startools_lib::error::{AppError, AppResult};
+use startools_lib::search::ai_finder::{
+    run_ai_finder_payload, run_ai_finder_payload_with_vector_store, AiFinderInput,
+};
+use startools_lib::search::{VectorSearchHit, VectorStore, VectorUpsert};
+use startools_lib::storage::{repositories::RepositoryListInput, Db, RepositoryInput};
+use std::sync::{Arc, Mutex};
 
 fn sample_repository_input(
     account_id: i64,
@@ -109,7 +115,10 @@ async fn seeded_db() -> Db {
         .unwrap();
     db.upsert_repo_analysis(
         frameworkless_repo,
-        &sample_output("Headless component primitives that stay framework-agnostic", 87),
+        &sample_output(
+            "Headless component primitives that stay framework-agnostic",
+            87,
+        ),
     )
     .await
     .unwrap();
@@ -135,6 +144,27 @@ async fn seeded_db() -> Db {
     .unwrap();
 
     db
+}
+
+#[derive(Clone, Default)]
+struct FakeVectorStore {
+    upserts: Arc<Mutex<Vec<VectorUpsert>>>,
+    hits: Vec<VectorSearchHit>,
+}
+
+#[async_trait]
+impl VectorStore for FakeVectorStore {
+    async fn upsert_text(&self, input: VectorUpsert) -> AppResult<()> {
+        self.upserts
+            .lock()
+            .map_err(|err| AppError::Search(format!("capture vector upsert: {err}")))?
+            .push(input);
+        Ok(())
+    }
+
+    async fn search(&self, _query: &str, limit: usize) -> AppResult<Vec<VectorSearchHit>> {
+        Ok(self.hits.iter().take(limit).cloned().collect())
+    }
 }
 
 #[tokio::test]
@@ -203,18 +233,14 @@ async fn ai_finder_returns_explicit_match_reasons_for_ranked_candidates() {
     assert_eq!(first.full_name, "octo/react-components");
     assert!(first.score > 0);
     assert!(!first.match_reasons.is_empty());
-    assert!(
-        first
-            .match_reasons
-            .iter()
-            .any(|reason| reason.contains("React-oriented"))
-    );
-    assert!(
-        first
-            .match_reasons
-            .iter()
-            .any(|reason| reason.contains("ui library") || reason.contains("UI"))
-    );
+    assert!(first
+        .match_reasons
+        .iter()
+        .any(|reason| reason.contains("React-oriented")));
+    assert!(first
+        .match_reasons
+        .iter()
+        .any(|reason| reason.contains("ui library") || reason.contains("UI")));
 
     if let Some(second) = payload.candidates.get(1) {
         assert!(first.score >= second.score);
@@ -258,4 +284,66 @@ async fn ai_finder_ignores_noisy_low_signal_tokens() {
     assert!(!payload.needs_clarification);
     assert!(payload.clarification_question.is_none());
     assert!(payload.candidates.is_empty());
+}
+
+#[tokio::test]
+async fn ai_finder_can_return_semantic_matches_from_vector_hits() {
+    let db = seeded_db().await;
+    let account = db.current_account().await.unwrap().unwrap();
+    let repositories = db
+        .list_repositories(account.id, &RepositoryListInput::default())
+        .await
+        .unwrap();
+    let frameworkless_repository_id = repositories
+        .iter()
+        .find(|repository| repository.full_name == "octo/frameworkless-ui")
+        .map(|repository| repository.id)
+        .unwrap();
+    let vector_store = FakeVectorStore {
+        upserts: Arc::new(Mutex::new(Vec::new())),
+        hits: vec![VectorSearchHit {
+            vector_doc_id: format!(
+                "repository:{frameworkless_repository_id}:repo_analysis_summary"
+            ),
+            score: Some(0.93),
+        }],
+    };
+
+    let payload = run_ai_finder_payload_with_vector_store(
+        &db,
+        AiFinderInput {
+            query: "无样式组件原语".to_string(),
+            clarification_answer: None,
+        },
+        Some(&vector_store),
+    )
+    .await
+    .unwrap();
+
+    assert!(!payload.needs_clarification);
+    assert!(payload.clarification_question.is_none());
+    assert_eq!(payload.candidates.len(), 1);
+    assert_eq!(payload.candidates[0].full_name, "octo/frameworkless-ui");
+    assert!(payload.candidates[0]
+        .match_reasons
+        .iter()
+        .any(|reason| reason.contains("semantic")));
+
+    let upserts = vector_store.upserts.lock().unwrap();
+    assert_eq!(upserts.len(), 3);
+    assert!(upserts.iter().any(|upsert| {
+        upsert.vector_doc_id
+            == format!("repository:{frameworkless_repository_id}:repo_analysis_summary")
+    }));
+
+    let docs = db
+        .vector_documents_for_entity("repository", frameworkless_repository_id)
+        .await
+        .unwrap();
+    assert_eq!(docs.len(), 1);
+    assert_eq!(
+        docs[0].vector_doc_id,
+        format!("repository:{frameworkless_repository_id}:repo_analysis_summary")
+    );
+    assert!(docs[0].source_text.contains("Framework-agnostic"));
 }

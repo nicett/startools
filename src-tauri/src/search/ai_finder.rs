@@ -1,7 +1,10 @@
+use std::collections::HashMap;
+
 use serde::{Deserialize, Serialize};
 
 use crate::{
     error::AppResult,
+    search::{VectorDocumentInput, VectorDocumentKind, VectorSearchHit, VectorStore, VectorUpsert},
     storage::{
         repositories::{RepositoryBrowseRow, RepositoryListInput},
         Db,
@@ -53,6 +56,14 @@ struct CandidateScore {
 }
 
 pub async fn run_ai_finder_payload(db: &Db, input: AiFinderInput) -> AppResult<AiFinderPayload> {
+    run_ai_finder_payload_with_vector_store(db, input, None).await
+}
+
+pub async fn run_ai_finder_payload_with_vector_store(
+    db: &Db,
+    input: AiFinderInput,
+    vector_store: Option<&dyn VectorStore>,
+) -> AppResult<AiFinderPayload> {
     let query = input.query.trim();
     if query.is_empty() {
         return Ok(AiFinderPayload {
@@ -84,7 +95,12 @@ pub async fn run_ai_finder_payload(db: &Db, input: AiFinderInput) -> AppResult<A
     let rows = db
         .list_repositories(account.id, &RepositoryListInput::default())
         .await?;
-    let candidates = rank_candidates(&rows, query, clarification_answer);
+    let semantic_matches = if let Some(vector_store) = vector_store {
+        load_semantic_matches(db, &rows, vector_store, query).await?
+    } else {
+        HashMap::new()
+    };
+    let candidates = rank_candidates(&rows, query, clarification_answer, &semantic_matches);
 
     Ok(AiFinderPayload {
         needs_clarification: false,
@@ -97,6 +113,7 @@ fn rank_candidates(
     rows: &[RepositoryBrowseRow],
     query: &str,
     clarification_answer: Option<&str>,
+    semantic_matches: &HashMap<i64, SemanticMatch>,
 ) -> Vec<AiFinderCandidatePayload> {
     let query_profile = profile_text(query);
     let answer_profile = clarification_answer.map(profile_text);
@@ -105,7 +122,13 @@ fn rank_candidates(
     let mut candidates = rows
         .iter()
         .filter_map(|row| {
-            let score = score_candidate(row, &query_profile, answer_profile.as_ref(), orientation);
+            let score = score_candidate(
+                row,
+                &query_profile,
+                answer_profile.as_ref(),
+                orientation,
+                semantic_matches.get(&row.id),
+            );
             (score.score > 0).then(|| AiFinderCandidatePayload {
                 id: row.id,
                 full_name: row.full_name.clone(),
@@ -143,10 +166,16 @@ fn score_candidate(
     query: &NormalizedText,
     clarification_answer: Option<&NormalizedText>,
     orientation: Option<Orientation>,
+    semantic_match: Option<&SemanticMatch>,
 ) -> CandidateScore {
     let mut score = 0_i64;
     let mut reasons = Vec::new();
     let fields = CandidateFields::from(row);
+
+    if let Some(semantic_match) = semantic_match {
+        score += semantic_match.score;
+        reasons.push(semantic_match.reason.clone());
+    }
 
     for term in query.terms.iter() {
         score += score_text_field_match(
@@ -478,5 +507,164 @@ impl CandidateFields {
             || self.summary_snippet.contains("framework-agnostic")
             || self.summary_snippet.contains("headless")
             || self.summary_snippet.contains("frameworkless")
+    }
+}
+
+#[derive(Debug, Clone)]
+struct SemanticMatch {
+    score: i64,
+    reason: String,
+}
+
+async fn load_semantic_matches(
+    db: &Db,
+    rows: &[RepositoryBrowseRow],
+    vector_store: &dyn VectorStore,
+    query: &str,
+) -> AppResult<HashMap<i64, SemanticMatch>> {
+    if rows.is_empty() || query.trim().is_empty() {
+        return Ok(HashMap::new());
+    }
+
+    ensure_repository_vector_documents(db, rows, vector_store).await?;
+    let hits = vector_store.search(query, rows.len().min(20)).await?;
+    Ok(semantic_matches_from_hits(&hits))
+}
+
+async fn ensure_repository_vector_documents(
+    db: &Db,
+    rows: &[RepositoryBrowseRow],
+    vector_store: &dyn VectorStore,
+) -> AppResult<()> {
+    for row in rows {
+        let vector_doc_id = repository_vector_doc_id(row.id);
+        let source_text = repository_vector_source_text(row);
+        let existing = db.vector_documents_for_entity("repository", row.id).await?;
+        let already_indexed = existing.iter().any(|document| {
+            document.document_kind == VectorDocumentKind::RepoAnalysisSummary
+                && document.vector_doc_id == vector_doc_id
+                && document.source_text == source_text
+        });
+
+        if already_indexed {
+            continue;
+        }
+
+        vector_store
+            .upsert_text(VectorUpsert {
+                vector_doc_id: vector_doc_id.clone(),
+                text: source_text.clone(),
+                entity_type: "repository".to_string(),
+                entity_id: row.id,
+                document_kind: VectorDocumentKind::RepoAnalysisSummary.as_str().to_string(),
+            })
+            .await?;
+
+        db.upsert_vector_document(VectorDocumentInput {
+            entity_type: "repository".to_string(),
+            entity_id: row.id,
+            document_kind: VectorDocumentKind::RepoAnalysisSummary,
+            vector_doc_id,
+            source_text,
+        })
+        .await?;
+    }
+
+    Ok(())
+}
+
+fn semantic_matches_from_hits(hits: &[VectorSearchHit]) -> HashMap<i64, SemanticMatch> {
+    let mut matches = HashMap::new();
+
+    for hit in hits {
+        let Some(repository_id) = repository_id_from_vector_doc_id(&hit.vector_doc_id) else {
+            continue;
+        };
+        let semantic_match = SemanticMatch {
+            score: semantic_hit_score(hit.score),
+            reason: semantic_hit_reason(hit.score),
+        };
+        matches
+            .entry(repository_id)
+            .and_modify(|current: &mut SemanticMatch| {
+                if semantic_match.score > current.score {
+                    *current = semantic_match.clone();
+                }
+            })
+            .or_insert(semantic_match);
+    }
+
+    matches
+}
+
+fn repository_vector_doc_id(repository_id: i64) -> String {
+    format!(
+        "repository:{repository_id}:{}",
+        VectorDocumentKind::RepoAnalysisSummary.as_str()
+    )
+}
+
+fn repository_id_from_vector_doc_id(vector_doc_id: &str) -> Option<i64> {
+    let mut parts = vector_doc_id.split(':');
+    let entity_type = parts.next()?;
+    let entity_id = parts.next()?.parse::<i64>().ok()?;
+    let document_kind = parts.next()?;
+
+    (entity_type == "repository"
+        && document_kind == VectorDocumentKind::RepoAnalysisSummary.as_str())
+    .then_some(entity_id)
+}
+
+fn repository_vector_source_text(row: &RepositoryBrowseRow) -> String {
+    let mut lines = vec![format!("Repository: {}", row.full_name)];
+
+    if let Some(description) = row
+        .description
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        lines.push(format!("Description: {description}"));
+    }
+
+    if let Some(primary_language) = row
+        .primary_language
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        lines.push(format!("Primary language: {primary_language}"));
+    }
+
+    if !row.topics.is_empty() {
+        lines.push(format!("Topics: {}", row.topics.join(", ")));
+    }
+
+    if let Some(summary) = row
+        .ai_summary_snippet
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        lines.push(format!("AI summary: {summary}"));
+    }
+
+    lines.join("\n")
+}
+
+fn semantic_hit_score(score: Option<f32>) -> i64 {
+    match score {
+        Some(score) if score.is_finite() => ((score.clamp(0.0, 1.0) * 40.0).round() as i64).max(18),
+        _ => 24,
+    }
+}
+
+fn semantic_hit_reason(score: Option<f32>) -> String {
+    match score {
+        Some(score) if score.is_finite() => format!(
+            "semantic match from saved repository profile ({:.0}%)",
+            score.clamp(0.0, 1.0) * 100.0
+        ),
+        _ => "semantic match from saved repository profile".to_string(),
     }
 }

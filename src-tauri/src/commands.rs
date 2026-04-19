@@ -16,8 +16,14 @@ use crate::github::{
     create_login_session, sync_starred_repositories, GitHubClient, GitHubOAuthClient,
     SyncStarsResult,
 };
-use crate::search::ai_finder::run_ai_finder_payload as run_ai_finder_search_payload;
 pub use crate::search::ai_finder::{AiFinderCandidatePayload, AiFinderInput, AiFinderPayload};
+use crate::search::{
+    ai_finder::{
+        run_ai_finder_payload as run_rule_based_ai_finder_payload,
+        run_ai_finder_payload_with_vector_store,
+    },
+    LanceDbVectorStore, VectorStoreConfig,
+};
 use crate::storage::repositories::RepositoryBrowseRow;
 pub use crate::storage::repositories::RepositoryListInput;
 use crate::storage::{AppSettings, Db, NewTask, SettingsInput};
@@ -366,6 +372,53 @@ async fn chat_config_from_db(db: &Db) -> AppResult<RigChatConfig> {
         .await?
         .ok_or_else(|| AppError::Config("AI settings are not configured".to_string()))?;
     rig_chat_config_from_settings(&settings)
+}
+
+fn vector_store_from_settings(
+    settings: Option<AppSettings>,
+    vector_db_path: &str,
+) -> AppResult<Option<LanceDbVectorStore>> {
+    let Some(settings) = settings else {
+        return Ok(None);
+    };
+
+    let provider = non_empty(settings.embedding_provider.as_deref());
+    let api_key = non_empty(settings.embedding_api_key.as_deref());
+    let model = non_empty(settings.embedding_model.as_deref());
+
+    let (provider, api_key, model) = match (provider, api_key, model) {
+        (Some(provider), Some(api_key), Some(model)) => (provider, api_key, model),
+        _ => return Ok(None),
+    };
+
+    Ok(Some(LanceDbVectorStore::new(
+        vector_db_path.to_string(),
+        VectorStoreConfig {
+            provider: provider.to_string(),
+            base_url: settings
+                .embedding_base_url
+                .as_deref()
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                .map(str::to_owned),
+            api_key: api_key.to_string(),
+            model: model.to_string(),
+        },
+    )))
+}
+
+async fn run_ai_finder_command_payload(
+    db: &Db,
+    vector_db_path: &str,
+    input: AiFinderInput,
+) -> AppResult<AiFinderPayload> {
+    let vector_store = vector_store_from_settings(db.get_settings().await?, vector_db_path)?;
+
+    if let Some(vector_store) = vector_store.as_ref() {
+        run_ai_finder_payload_with_vector_store(db, input, Some(vector_store)).await
+    } else {
+        run_rule_based_ai_finder_payload(db, input).await
+    }
 }
 
 async fn test_chat_model_payload(db: &Db) -> AppResult<ChatTestPayload> {
@@ -952,7 +1005,7 @@ pub async fn run_ai_finder(
     state: State<'_, AppState>,
     input: AiFinderInput,
 ) -> Result<AiFinderPayload, CommandError> {
-    run_ai_finder_search_payload(&state.db, input)
+    run_ai_finder_command_payload(&state.db, &state.vector_db_path, input)
         .await
         .map_err(|error| sanitize_command_error(error, "Failed to run AI finder"))
 }

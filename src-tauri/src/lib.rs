@@ -22,10 +22,14 @@ pub fn run() {
             fs::create_dir_all(&app_data_dir)?;
 
             let db_path = app_data_dir.join("startools.sqlite");
+            let vector_db_path = app_data_dir.join("startools-search.lancedb");
             let db = tauri::async_runtime::block_on(storage::Db::connect(&db_path))
                 .map_err(|err| -> Box<dyn std::error::Error> { Box::new(err) })?;
 
-            app.manage(AppState::new(db));
+            app.manage(AppState::new(
+                db,
+                vector_db_path.to_string_lossy().into_owned(),
+            ));
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
