@@ -590,8 +590,7 @@ export function App() {
               <WorkspaceToolbarStatus
                 currentLocale={currentLocale}
                 currentStage={toolbarCurrentStage}
-                estimatedCostUsd={dashboard.estimated_cost_usd}
-                failedTasksCount={dashboard.failed_tasks_count}
+                failedRepositoriesCount={dashboard.failed_repositories_count}
                 githubConfigured={settings.github_configured}
                 githubLogin={dashboard.github_login}
                 isSigningIn={isSigningIn}
@@ -599,10 +598,19 @@ export function App() {
                 lastSyncedAt={dashboard.last_synced_at}
                 onConnectGitHub={handleGitHubLogin}
                 onDisconnectGitHub={handleDisconnectGitHub}
+                onOpenFailedTasks={() => {
+                  setTaskCenterFilter("failed");
+                  setActiveView("tasks");
+                }}
+                onOpenTaskCenter={() => {
+                  setTaskCenterFilter("all");
+                  setActiveView("tasks");
+                }}
                 onSyncStars={handleSyncStars}
+                pendingRepositoriesCount={dashboard.pending_repositories_count}
                 repositoriesCount={dashboard.repositories_count}
+                runningRepositoriesCount={dashboard.running_repositories_count}
                 statusMessage={toolbarStatusMessage}
-                totalTokens={dashboard.total_tokens}
               />
             </div>
           </header>

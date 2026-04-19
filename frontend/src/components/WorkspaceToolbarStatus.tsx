@@ -1,34 +1,34 @@
 import {
   AlertTriangle,
-  BadgeDollarSign,
   Clock3,
   Github,
+  ListTodo,
   RefreshCw,
   Star,
-  Zap,
 } from "lucide-react";
 import type { ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 
 import type { AppLocale } from "../i18n/locale";
-import { formatUsd } from "../lib/format";
 
 interface WorkspaceToolbarStatusProps {
   currentLocale: AppLocale;
   currentStage: string | null;
-  failedTasksCount: number;
+  failedRepositoriesCount: number;
   githubConfigured: boolean;
   githubLogin: string | null;
   isSigningIn: boolean;
   isSyncing: boolean;
   lastSyncedAt: string | null;
+  onOpenFailedTasks: () => void;
+  onOpenTaskCenter: () => void;
   onConnectGitHub: () => void;
   onDisconnectGitHub: () => void;
   onSyncStars: () => void;
+  pendingRepositoriesCount: number;
   repositoriesCount: number;
+  runningRepositoriesCount: number;
   statusMessage: string | null;
-  totalTokens: number;
-  estimatedCostUsd: number;
 }
 
 const actionButtonClassName =
@@ -40,19 +40,21 @@ const secondaryActionButtonClassName =
 export function WorkspaceToolbarStatus({
   currentLocale,
   currentStage,
-  failedTasksCount,
+  failedRepositoriesCount,
   githubConfigured,
   githubLogin,
   isSigningIn,
   isSyncing,
   lastSyncedAt,
+  onOpenFailedTasks,
+  onOpenTaskCenter,
   onConnectGitHub,
   onDisconnectGitHub,
   onSyncStars,
+  pendingRepositoriesCount,
   repositoriesCount,
+  runningRepositoriesCount,
   statusMessage,
-  totalTokens,
-  estimatedCostUsd,
 }: WorkspaceToolbarStatusProps) {
   const { t } = useTranslation();
   const githubIdentityLabel = githubConfigured && githubLogin
@@ -103,26 +105,33 @@ export function WorkspaceToolbarStatus({
             </p>
           ) : null}
 
-          <dl className="mt-2 grid shrink-0 grid-cols-2 gap-1.5 sm:grid-cols-4">
+          <dl className="mt-2 grid shrink-0 grid-cols-2 gap-1.5 sm:grid-cols-3 lg:grid-cols-5">
             <ToolbarMetric
               icon={<Star className="h-3.5 w-3.5" />}
               label={t("home.workspace.stars")}
               value={formatCompactNumber(repositoriesCount, currentLocale)}
             />
             <ToolbarMetric
-              icon={<Zap className="h-3.5 w-3.5" />}
-              label={t("home.workspace.tokens")}
-              value={formatCompactNumber(totalTokens, currentLocale)}
+              icon={<RefreshCw className="h-3.5 w-3.5" />}
+              label={t("tasks.overview.running")}
+              value={formatCompactNumber(runningRepositoriesCount, currentLocale)}
             />
             <ToolbarMetric
-              icon={<BadgeDollarSign className="h-3.5 w-3.5" />}
-              label={t("home.workspace.cost")}
-              value={formatUsd(estimatedCostUsd)}
+              icon={<Clock3 className="h-3.5 w-3.5" />}
+              label={t("tasks.overview.pending")}
+              value={formatCompactNumber(pendingRepositoriesCount, currentLocale)}
             />
-            <ToolbarMetric
+            <ToolbarMetricButton
               icon={<AlertTriangle className="h-3.5 w-3.5" />}
-              label={t("home.workspace.failures")}
-              value={formatCompactNumber(failedTasksCount, currentLocale)}
+              label={t("tasks.overview.failed")}
+              value={formatCompactNumber(failedRepositoriesCount, currentLocale)}
+              onClick={onOpenFailedTasks}
+            />
+            <ToolbarMetricButton
+              icon={<ListTodo className="h-3.5 w-3.5" />}
+              label={t("tasks.title")}
+              value=""
+              onClick={onOpenTaskCenter}
             />
           </dl>
         </div>
@@ -198,6 +207,32 @@ function ToolbarMetric({
       </dt>
       <dd className="text-sm font-semibold leading-5">{value}</dd>
     </div>
+  );
+}
+
+function ToolbarMetricButton({
+  icon,
+  label,
+  value,
+  onClick,
+}: {
+  icon: ReactNode;
+  label: string;
+  value: string;
+  onClick: () => void;
+}) {
+  return (
+    <button
+      className="flex min-w-[5.75rem] flex-col rounded border bg-background/70 px-2 py-1 text-left transition-colors hover:bg-background/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
+      onClick={onClick}
+      type="button"
+    >
+      <span className="flex items-center gap-1.5 text-[0.6875rem] leading-4 text-muted-foreground">
+        {icon}
+        <span>{label}</span>
+      </span>
+      {value ? <span className="text-sm font-semibold leading-5">{value}</span> : null}
+    </button>
   );
 }
 

@@ -319,7 +319,8 @@ describe("App home shell", () => {
 
     render(<App />);
 
-    await user.click(screen.getByRole("button", { name: "Task Center" }));
+    const navigation = screen.getByRole("navigation", { name: "Primary" });
+    await user.click(within(navigation).getByRole("button", { name: "Task Center" }));
 
     await waitFor(() => expect(apiMocks.getTaskCenter).toHaveBeenCalledWith(undefined));
     expect(await screen.findByRole("heading", { name: "Task Center" })).toBeInTheDocument();
@@ -327,12 +328,46 @@ describe("App home shell", () => {
     expect(screen.getByText("tauri-apps/tauri")).toBeInTheDocument();
   });
 
+  it("opens task center failed filter from the toolbar metric", async () => {
+    const user = userEvent.setup();
+    apiMocks.hasTauriRuntime.mockReturnValue(true);
+    apiMocks.getDashboard.mockResolvedValue({
+      ...connectedDashboard,
+      failed_repositories_count: 5,
+    });
+
+    render(<App />);
+
+    const toolbar = await screen.findByRole("banner", { name: "Workspace toolbar" });
+    const status = within(toolbar).getByRole("region", { name: "Workspace status" });
+    await user.click(within(status).getByRole("button", { name: /Failed/i }));
+
+    await waitFor(() => expect(apiMocks.getTaskCenter).toHaveBeenCalledWith("failed"));
+    expect(await screen.findByRole("heading", { name: "Task Center" })).toBeInTheDocument();
+  });
+
+  it("opens task center all filter from the toolbar metric", async () => {
+    const user = userEvent.setup();
+    apiMocks.hasTauriRuntime.mockReturnValue(true);
+
+    render(<App />);
+
+    const toolbar = await screen.findByRole("banner", { name: "Workspace toolbar" });
+    const status = within(toolbar).getByRole("region", { name: "Workspace status" });
+    await user.click(within(status).getByRole("button", { name: /Task Center/i }));
+
+    await waitFor(() => expect(apiMocks.getTaskCenter).toHaveBeenCalledWith(undefined));
+    expect(await screen.findByRole("heading", { name: "Task Center" })).toBeInTheDocument();
+  });
+
   it("shows a desktop runtime unavailable message for task center in browser preview", async () => {
     const user = userEvent.setup();
 
     render(<App />);
 
-    await user.click(screen.getByRole("button", { name: "Task Center" }));
+    const toolbar = screen.getByRole("banner", { name: "Workspace toolbar" });
+    const status = within(toolbar).getByRole("region", { name: "Workspace status" });
+    await user.click(within(status).getByRole("button", { name: /Task Center/i }));
 
     expect(
       await screen.findByText("Task center is available in the Tauri desktop app."),
@@ -562,9 +597,9 @@ describe("App home shell", () => {
     apiMocks.getDashboard.mockResolvedValue({
       ...connectedDashboard,
       repositories_count: 699,
-      total_tokens: 12345,
-      estimated_cost_usd: 0.1234,
-      failed_tasks_count: 2,
+      running_repositories_count: 3,
+      pending_repositories_count: 7,
+      failed_repositories_count: 2,
     });
 
     render(<App />);
@@ -577,12 +612,16 @@ describe("App home shell", () => {
     expect(within(status).getByRole("button", { name: "Sign out" })).toBeInTheDocument();
     expect(within(status).getByText("Stars")).toBeInTheDocument();
     expect(within(status).getByText("699")).toBeInTheDocument();
-    expect(within(status).getByText("Tokens")).toBeInTheDocument();
-    expect(within(status).getByText("12.3K")).toBeInTheDocument();
-    expect(within(status).getByText("Cost")).toBeInTheDocument();
-    expect(within(status).getByText("$0.1234")).toBeInTheDocument();
-    expect(within(status).getByText("Failures")).toBeInTheDocument();
+    expect(within(status).getByText("Running")).toBeInTheDocument();
+    expect(within(status).getByText("3")).toBeInTheDocument();
+    expect(within(status).getByText("Pending")).toBeInTheDocument();
+    expect(within(status).getByText("7")).toBeInTheDocument();
+    expect(within(status).getByRole("button", { name: /Failed/i })).toBeInTheDocument();
     expect(within(status).getByText("2")).toBeInTheDocument();
+    expect(within(status).getByRole("button", { name: /Task Center/i })).toBeInTheDocument();
+    expect(within(status).queryByText("Tokens")).not.toBeInTheDocument();
+    expect(within(status).queryByText("Cost")).not.toBeInTheDocument();
+    expect(within(status).queryByText("Failures")).not.toBeInTheDocument();
 
     expect(screen.queryByRole("region", { name: "Workspace" })).not.toBeInTheDocument();
     expect(screen.queryByText("Status")).not.toBeInTheDocument();
@@ -605,9 +644,9 @@ describe("App home shell", () => {
     apiMocks.getDashboard.mockResolvedValue({
       ...connectedDashboard,
       repositories_count: 699,
-      total_tokens: 12345,
-      estimated_cost_usd: 0.1234,
-      failed_tasks_count: 2,
+      running_repositories_count: 3,
+      pending_repositories_count: 7,
+      failed_repositories_count: 2,
     });
 
     render(<App />);
@@ -615,9 +654,13 @@ describe("App home shell", () => {
     const toolbar = screen.getByRole("banner", { name: "Workspace toolbar" });
     const status = await within(toolbar).findByRole("region", { name: "Workspace status" });
     expect(within(status).getByText("\u5df2\u6807\u661f")).toBeInTheDocument();
-    expect(within(status).getByText("Tokens")).toBeInTheDocument();
-    expect(within(status).getByText("\u9884\u4f30\u8d39\u7528")).toBeInTheDocument();
-    expect(within(status).getByText("\u5931\u8d25\u4efb\u52a1")).toBeInTheDocument();
+    expect(within(status).getByText("\u8fd0\u884c\u4e2d")).toBeInTheDocument();
+    expect(within(status).getByText("\u5f85\u5904\u7406")).toBeInTheDocument();
+    expect(within(status).getByRole("button", { name: /\u5931\u8d25/ })).toBeInTheDocument();
+    expect(within(status).getByRole("button", { name: /\u4efb\u52a1\u4e2d\u5fc3/ })).toBeInTheDocument();
+    expect(within(status).queryByText("Tokens")).not.toBeInTheDocument();
+    expect(within(status).queryByText("\u9884\u4f30\u8d39\u7528")).not.toBeInTheDocument();
+    expect(within(status).queryByText("\u5931\u8d25\u4efb\u52a1")).not.toBeInTheDocument();
   });
 
   it("reloads browse repositories after sync while browse mode is active", async () => {
