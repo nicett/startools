@@ -27,6 +27,7 @@ pub(crate) fn task_kind_to_db_value(kind: TaskKind) -> &'static str {
         TaskKind::SyncStars => "sync_stars",
         TaskKind::FetchRepoContext => "fetch_repo_context",
         TaskKind::AnalyzeRepo => "analyze_repo",
+        TaskKind::BuildRepoVectorIndex => "build_repo_vector_index",
         TaskKind::EmbedRepoAnalysis => "embed_repo_analysis",
         TaskKind::EmbedReadmeSummary => "embed_readme_summary",
         TaskKind::GenerateCollections => "generate_collections",
@@ -40,6 +41,7 @@ fn task_kind_from_db_value(value: &str) -> AppResult<TaskKind> {
         "sync_stars" => Ok(TaskKind::SyncStars),
         "fetch_repo_context" => Ok(TaskKind::FetchRepoContext),
         "analyze_repo" => Ok(TaskKind::AnalyzeRepo),
+        "build_repo_vector_index" => Ok(TaskKind::BuildRepoVectorIndex),
         "embed_repo_analysis" => Ok(TaskKind::EmbedRepoAnalysis),
         "embed_readme_summary" => Ok(TaskKind::EmbedReadmeSummary),
         "generate_collections" => Ok(TaskKind::GenerateCollections),
@@ -108,6 +110,46 @@ impl Db {
             retry_count,
             last_error,
         )?))
+    }
+
+    pub async fn claim_next_task_of_kinds(
+        &self,
+        supported_kinds: &[TaskKind],
+    ) -> AppResult<Option<StoredTask>> {
+        if supported_kinds.is_empty() {
+            return Ok(None);
+        }
+
+        let supported = supported_kinds
+            .iter()
+            .map(|kind| format!("'{}'", task_kind_to_db_value(*kind)))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let sql = format!(
+            r#"UPDATE tasks
+            SET status = 'running', started_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP
+            WHERE id = (
+              SELECT id FROM tasks
+              WHERE status = 'pending'
+                AND kind IN ({supported})
+              ORDER BY id
+              LIMIT 1
+            )
+            AND status = 'pending'
+            RETURNING id, kind, status, payload_json, retry_count, last_error"#
+        );
+        let row: Option<(i64, String, String, String, i64, Option<String>)> =
+            sqlx::query_as(&sql)
+                .fetch_optional(self.pool())
+                .await
+                .map_err(|err| AppError::Storage(err.to_string()))?;
+
+        row.map(
+            |(id, kind, status, payload_json, retry_count, last_error)| {
+                stored_task_from_row(id, kind, status, payload_json, retry_count, last_error)
+            },
+        )
+        .transpose()
     }
 
     pub async fn claim_task(&self, id: i64) -> AppResult<Option<StoredTask>> {

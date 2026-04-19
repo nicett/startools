@@ -99,6 +99,32 @@ async fn claim_next_task_returns_oldest_pending_task_first() {
 }
 
 #[tokio::test]
+async fn claim_next_task_of_kinds_skips_pending_tasks_the_worker_cannot_handle() {
+    let db = Db::in_memory().await.unwrap();
+    db.enqueue_task(NewTask {
+        kind: TaskKind::SyncStars,
+        payload: json!({"source": "manual"}),
+    })
+    .await
+    .unwrap();
+    db.enqueue_task(NewTask {
+        kind: TaskKind::AnalyzeRepo,
+        payload: json!({"repository_id": 42}),
+    })
+    .await
+    .unwrap();
+
+    let task = db
+        .claim_next_task_of_kinds(&[TaskKind::AnalyzeRepo, TaskKind::BuildRepoVectorIndex])
+        .await
+        .unwrap()
+        .unwrap();
+
+    assert_eq!(task.kind, TaskKind::AnalyzeRepo);
+    assert_eq!(task.payload["repository_id"], 42);
+}
+
+#[tokio::test]
 async fn task_payload_round_trips_through_storage() {
     let db = Db::in_memory().await.unwrap();
     let payload = json!({
