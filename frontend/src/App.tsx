@@ -1,12 +1,12 @@
 import { type ReactNode, useCallback, useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { ArrowLeft, FolderKanban, Github, RefreshCw, Settings2, Sparkles } from "lucide-react";
+import { FolderKanban, Github, RefreshCw, Settings2, Sparkles } from "lucide-react";
 
 import { AiFinderPanel } from "./components/AiFinderPanel";
-import { HomeWorkspaceSummary } from "./components/HomeWorkspaceSummary";
 import { RepositoryBrowser } from "./components/RepositoryBrowser";
 import { RepositoryDetailPage } from "./components/RepositoryDetailPage";
 import { SettingsPage } from "./components/SettingsPage";
+import { WorkspaceToolbarStatus } from "./components/WorkspaceToolbarStatus";
 import { normalizeLocale, persistLocale, type AppLocale } from "./i18n/locale";
 import {
   analyzeFirstStar,
@@ -501,14 +501,29 @@ export function App() {
         <section className="flex min-h-0 min-w-0 flex-col">
           <header
             aria-label="Workspace toolbar"
-            className="flex min-h-16 flex-col gap-3 border-b bg-background px-4 py-3 lg:flex-row lg:items-center lg:justify-between lg:px-6"
+            className="grid min-h-16 gap-3 border-b bg-background px-4 py-3 md:grid-cols-[minmax(0,1fr)_auto] lg:px-6 xl:grid-cols-[minmax(160px,240px)_minmax(0,1fr)_auto] xl:items-center"
           >
             <div className="min-w-0">
               <p className="truncate text-lg font-semibold">{workspaceTitle}</p>
               <p className="truncate text-sm text-muted-foreground">{workspaceSubtitle}</p>
             </div>
 
-            <div className="flex flex-wrap items-center gap-2">
+            <div className="min-w-0 md:col-span-2 xl:col-span-1">
+              <WorkspaceToolbarStatus
+                currentLocale={currentLocale}
+                currentStage={formattedCurrentStage}
+                estimatedCostUsd={dashboard.estimated_cost_usd}
+                failedTasksCount={dashboard.failed_tasks_count}
+                githubConfigured={settings.github_configured}
+                githubLogin={dashboard.github_login}
+                lastSyncedAt={dashboard.last_synced_at}
+                repositoriesCount={dashboard.repositories_count}
+                statusMessage={formattedStatusMessage}
+                totalTokens={dashboard.total_tokens}
+              />
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2 md:col-start-2 md:row-start-1 md:justify-end xl:col-start-auto xl:row-start-auto">
               <button
                 className="inline-flex min-h-10 items-center justify-center gap-2 rounded-md border px-3 text-sm font-medium transition-colors hover:bg-muted/40 disabled:cursor-not-allowed disabled:opacity-60"
                 disabled={isGitHubActionDisabled}
@@ -523,28 +538,17 @@ export function App() {
                 <span>{gitHubActionLabel}</span>
               </button>
 
-              <div className="inline-flex rounded-md border bg-muted/30 p-1">
-                <button
-                  aria-pressed={currentLocale === "zh-CN"}
-                  className={`min-h-8 rounded-md px-3 text-sm ${
-                    currentLocale === "zh-CN" ? "bg-background shadow-sm" : "text-muted-foreground"
-                  }`}
-                  onClick={() => handleLocaleChange("zh-CN")}
-                  type="button"
-                >
-                  {t("home.topBar.localeZhCn")}
-                </button>
-                <button
-                  aria-pressed={currentLocale === "en"}
-                  className={`min-h-8 rounded-md px-3 text-sm ${
-                    currentLocale === "en" ? "bg-background shadow-sm" : "text-muted-foreground"
-                  }`}
-                  onClick={() => handleLocaleChange("en")}
-                  type="button"
-                >
-                  {t("home.topBar.localeEn")}
-                </button>
-              </div>
+              <select
+                aria-label={t("settings.language")}
+                className="min-h-10 rounded-md border bg-background px-3 text-sm outline-none transition-colors hover:bg-muted/40 focus-visible:ring-2 focus-visible:ring-ring"
+                onChange={(event) => {
+                  void handleLocaleChange(event.target.value as AppLocale);
+                }}
+                value={currentLocale}
+              >
+                <option value="zh-CN">{t("home.topBar.localeZhCn")}</option>
+                <option value="en">{t("home.topBar.localeEn")}</option>
+              </select>
             </div>
           </header>
 
@@ -555,14 +559,6 @@ export function App() {
             <div className="mx-auto grid max-w-7xl gap-6">
               {isSettingsOpen ? (
                 <section className="grid min-w-0 gap-4" id="settings-panel">
-                  <button
-                    className="inline-flex min-h-10 w-fit items-center gap-2 rounded-md border px-3 text-sm font-medium hover:bg-muted"
-                    onClick={() => setActiveView("home")}
-                    type="button"
-                  >
-                    <ArrowLeft className="h-4 w-4" />
-                    <span>{t("settings.backToHome")}</span>
-                  </button>
                   <SettingsPage
                     settings={settings}
                     currentLocale={currentLocale}
@@ -581,47 +577,32 @@ export function App() {
                   />
                 </section>
               ) : (
-                <section className="grid gap-4">
-                  <HomeWorkspaceSummary
-                    currentLocale={currentLocale}
-                    currentStage={formattedCurrentStage}
-                    estimatedCostUsd={dashboard.estimated_cost_usd}
-                    failedTasksCount={dashboard.failed_tasks_count}
-                    githubConfigured={settings.github_configured}
-                    githubLogin={dashboard.github_login}
-                    lastSyncedAt={dashboard.last_synced_at}
-                    repositoriesCount={dashboard.repositories_count}
-                    statusMessage={formattedStatusMessage}
-                    totalTokens={dashboard.total_tokens}
-                  />
-
-                  <section className="min-h-[520px]">
-                    {isDetailOpen ? (
-                      <RepositoryDetailPage
-                        errorMessage={detailErrorMessage}
-                        isAnalyzing={isAnalyzingRepository}
-                        isLoading={isDetailLoading}
-                        repository={detailRepository}
-                        onAnalyze={handleAnalyzeRepository}
-                        onBack={handleBackToResults}
-                      />
-                    ) : homeMode === "browse" ? (
-                      <RepositoryBrowser
-                        errorMessage={browseErrorMessage}
-                        isLoading={isBrowseLoading}
-                        repositories={browseRepositories}
-                        total={browseTotal}
-                        onInputChange={handleBrowseInputChange}
-                        onOpenRepository={handleOpenRepository}
-                      />
-                    ) : (
-                      <AiFinderPanel
-                        isRuntimeAvailable={tauriRuntime}
-                        onRunFinder={runAiFinder}
-                        onSelectCandidate={handleOpenRepository}
-                      />
-                    )}
-                  </section>
+                <section className="min-h-[520px]">
+                  {isDetailOpen ? (
+                    <RepositoryDetailPage
+                      errorMessage={detailErrorMessage}
+                      isAnalyzing={isAnalyzingRepository}
+                      isLoading={isDetailLoading}
+                      repository={detailRepository}
+                      onAnalyze={handleAnalyzeRepository}
+                      onBack={handleBackToResults}
+                    />
+                  ) : homeMode === "browse" ? (
+                    <RepositoryBrowser
+                      errorMessage={browseErrorMessage}
+                      isLoading={isBrowseLoading}
+                      repositories={browseRepositories}
+                      total={browseTotal}
+                      onInputChange={handleBrowseInputChange}
+                      onOpenRepository={handleOpenRepository}
+                    />
+                  ) : (
+                    <AiFinderPanel
+                      isRuntimeAvailable={tauriRuntime}
+                      onRunFinder={runAiFinder}
+                      onSelectCandidate={handleOpenRepository}
+                    />
+                  )}
                 </section>
               )}
             </div>

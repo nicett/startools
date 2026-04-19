@@ -5,7 +5,7 @@ import { useTranslation } from "react-i18next";
 import type { AppLocale } from "../i18n/locale";
 import { formatUsd } from "../lib/format";
 
-interface HomeWorkspaceSummaryProps {
+interface WorkspaceToolbarStatusProps {
   currentLocale: AppLocale;
   currentStage: string;
   failedTasksCount: number;
@@ -18,7 +18,7 @@ interface HomeWorkspaceSummaryProps {
   estimatedCostUsd: number;
 }
 
-export function HomeWorkspaceSummary({
+export function WorkspaceToolbarStatus({
   currentLocale,
   currentStage,
   failedTasksCount,
@@ -29,7 +29,7 @@ export function HomeWorkspaceSummary({
   statusMessage,
   totalTokens,
   estimatedCostUsd,
-}: HomeWorkspaceSummaryProps) {
+}: WorkspaceToolbarStatusProps) {
   const { t } = useTranslation();
   const githubValue = githubConfigured
     ? githubLogin ?? t("home.workspace.githubConnected")
@@ -37,45 +37,47 @@ export function HomeWorkspaceSummary({
 
   return (
     <section
-      aria-label={t("home.workspace.label")}
-      className="min-w-0 rounded-md border bg-card p-4"
+      aria-label="Workspace status"
+      className="min-w-0 rounded-md border bg-muted/20 px-3 py-2"
     >
-      <div className="flex flex-col gap-3 xl:flex-row xl:items-center xl:justify-between">
+      <div className="grid min-w-0 gap-2 2xl:grid-cols-[minmax(0,1fr)_auto] 2xl:items-center">
         <div className="min-w-0">
-          <div className="flex flex-wrap items-center gap-x-4 gap-y-2 text-sm">
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
             <InlineMetric
-              icon={<Github className="h-4 w-4" />}
+              icon={<Github className="h-3.5 w-3.5" />}
               label={t("home.workspace.github", { value: githubValue })}
             />
             <InlineMetric
-              icon={<Clock3 className="h-4 w-4" />}
+              icon={<Clock3 className="h-3.5 w-3.5" />}
               label={formatSyncSummary(t, currentLocale, lastSyncedAt)}
             />
           </div>
-          <p className="mt-2 break-words text-sm font-medium">{currentStage}</p>
-          {statusMessage ? (
-            <p className="mt-1 break-words text-sm text-muted-foreground">{statusMessage}</p>
-          ) : null}
+          <p className="mt-1 min-w-0 truncate text-xs">
+            <span className="font-medium text-foreground">{currentStage}</span>
+            {statusMessage ? (
+              <span className="text-muted-foreground"> - {statusMessage}</span>
+            ) : null}
+          </p>
         </div>
 
-        <dl className="grid shrink-0 grid-cols-2 gap-2 sm:grid-cols-4">
-          <SummaryMetric
-            icon={<Star className="h-4 w-4" />}
+        <dl className="grid shrink-0 grid-cols-2 gap-1.5 sm:grid-cols-4">
+          <ToolbarMetric
+            icon={<Star className="h-3.5 w-3.5" />}
             label={t("home.workspace.stars")}
             value={formatCompactNumber(repositoriesCount, currentLocale)}
           />
-          <SummaryMetric
-            icon={<Zap className="h-4 w-4" />}
+          <ToolbarMetric
+            icon={<Zap className="h-3.5 w-3.5" />}
             label={t("home.workspace.tokens")}
             value={formatCompactNumber(totalTokens, currentLocale)}
           />
-          <SummaryMetric
-            icon={<BadgeDollarSign className="h-4 w-4" />}
+          <ToolbarMetric
+            icon={<BadgeDollarSign className="h-3.5 w-3.5" />}
             label={t("home.workspace.cost")}
             value={formatUsd(estimatedCostUsd)}
           />
-          <SummaryMetric
-            icon={<AlertTriangle className="h-4 w-4" />}
+          <ToolbarMetric
+            icon={<AlertTriangle className="h-3.5 w-3.5" />}
             label={t("home.workspace.failures")}
             value={formatCompactNumber(failedTasksCount, currentLocale)}
           />
@@ -87,14 +89,14 @@ export function HomeWorkspaceSummary({
 
 function InlineMetric({ icon, label }: { icon: ReactNode; label: string }) {
   return (
-    <span className="inline-flex min-w-0 items-center gap-2 text-muted-foreground">
+    <span className="inline-flex min-w-0 items-center gap-1.5">
       <span className="shrink-0">{icon}</span>
       <span className="truncate">{label}</span>
     </span>
   );
 }
 
-function SummaryMetric({
+function ToolbarMetric({
   icon,
   label,
   value,
@@ -104,12 +106,12 @@ function SummaryMetric({
   value: string;
 }) {
   return (
-    <div className="min-w-24 rounded-md border px-3 py-2">
-      <dt className="flex items-center gap-2 text-xs text-muted-foreground">
+    <div className="min-w-[5.75rem] rounded border bg-background/70 px-2 py-1">
+      <dt className="flex items-center gap-1.5 text-[0.6875rem] leading-4 text-muted-foreground">
         {icon}
         <span>{label}</span>
       </dt>
-      <dd className="mt-1 text-sm font-semibold">{value}</dd>
+      <dd className="text-sm font-semibold leading-5">{value}</dd>
     </div>
   );
 }

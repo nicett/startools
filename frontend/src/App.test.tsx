@@ -228,10 +228,13 @@ describe("App home shell", () => {
 
     const contentRegion = screen.getByRole("region", { name: "Workspace content" });
     expect(contentRegion).toHaveClass("overflow-y-auto");
-    expect(screen.getByRole("banner", { name: "Workspace toolbar" })).toBeInTheDocument();
+    const toolbar = screen.getByRole("banner", { name: "Workspace toolbar" });
+    expect(toolbar).toBeInTheDocument();
+    expect(within(toolbar).getByRole("region", { name: "Workspace status" })).toBeInTheDocument();
+    expect(within(toolbar).getByRole("combobox", { name: "Language" })).toBeInTheDocument();
   });
 
-  it("opens settings as a standalone view and returns to the previous home mode", async () => {
+  it("opens settings as a standalone view and keeps navigation responsible for returning home", async () => {
     const user = userEvent.setup();
 
     render(<App />);
@@ -247,12 +250,13 @@ describe("App home shell", () => {
 
     expect(screen.getByRole("heading", { name: "Settings" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Save AI Settings" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Back to home" })).not.toBeInTheDocument();
     expect(screen.queryByRole("searchbox", { name: "Search repositories" })).not.toBeInTheDocument();
     expect(
       screen.queryByRole("textbox", { name: "Describe what you want to build or research" }),
     ).not.toBeInTheDocument();
 
-    await user.click(screen.getByRole("button", { name: "Back to home" }));
+    await user.click(screen.getByRole("button", { name: "Browse" }));
 
     expect(screen.queryByRole("heading", { name: "Settings" })).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Browse" })).toHaveAttribute(
@@ -424,7 +428,7 @@ describe("App home shell", () => {
     expect(apiMocks.startGitHubLogin).not.toHaveBeenCalled();
   });
 
-  it("shows a compact workspace summary instead of separate status and progress cards", async () => {
+  it("shows workspace status in the top toolbar instead of a separate content card", async () => {
     apiMocks.hasTauriRuntime.mockReturnValue(true);
     apiMocks.getSettings.mockResolvedValue(connectedSettings);
     apiMocks.getDashboard.mockResolvedValue({
@@ -437,23 +441,25 @@ describe("App home shell", () => {
 
     render(<App />);
 
-    expect(await screen.findByRole("region", { name: "Workspace" })).toBeInTheDocument();
-    expect(screen.getByText("GitHub: octo")).toBeInTheDocument();
-    expect(screen.getByText("Stars")).toBeInTheDocument();
-    expect(screen.getByText("699")).toBeInTheDocument();
-    expect(screen.getByText("Tokens")).toBeInTheDocument();
-    expect(screen.getByText("12.3K")).toBeInTheDocument();
-    expect(screen.getByText("Cost")).toBeInTheDocument();
-    expect(screen.getByText("$0.1234")).toBeInTheDocument();
-    expect(screen.getByText("Failures")).toBeInTheDocument();
-    expect(screen.getByText("2")).toBeInTheDocument();
+    const toolbar = screen.getByRole("banner", { name: "Workspace toolbar" });
+    const status = await within(toolbar).findByRole("region", { name: "Workspace status" });
+    expect(within(status).getByText("GitHub: octo")).toBeInTheDocument();
+    expect(within(status).getByText("Stars")).toBeInTheDocument();
+    expect(within(status).getByText("699")).toBeInTheDocument();
+    expect(within(status).getByText("Tokens")).toBeInTheDocument();
+    expect(within(status).getByText("12.3K")).toBeInTheDocument();
+    expect(within(status).getByText("Cost")).toBeInTheDocument();
+    expect(within(status).getByText("$0.1234")).toBeInTheDocument();
+    expect(within(status).getByText("Failures")).toBeInTheDocument();
+    expect(within(status).getByText("2")).toBeInTheDocument();
 
+    expect(screen.queryByRole("region", { name: "Workspace" })).not.toBeInTheDocument();
     expect(screen.queryByText("Status")).not.toBeInTheDocument();
     expect(screen.queryByText("Starred repos")).not.toBeInTheDocument();
     expect(screen.queryByText("Signed in as octo")).not.toBeInTheDocument();
   });
 
-  it("uses clear simplified chinese labels in the workspace summary", async () => {
+  it("uses clear simplified chinese labels in the toolbar workspace status", async () => {
     await i18n.changeLanguage("zh-CN");
     apiMocks.hasTauriRuntime.mockReturnValue(true);
     apiMocks.getSettings.mockResolvedValue(connectedSettings);
@@ -467,11 +473,12 @@ describe("App home shell", () => {
 
     render(<App />);
 
-    expect(await screen.findByRole("region", { name: "\u5de5\u4f5c\u533a" })).toBeInTheDocument();
-    expect(screen.getByText("\u5df2\u6807\u661f")).toBeInTheDocument();
-    expect(screen.getByText("Tokens")).toBeInTheDocument();
-    expect(screen.getByText("\u9884\u4f30\u8d39\u7528")).toBeInTheDocument();
-    expect(screen.getByText("\u5931\u8d25\u4efb\u52a1")).toBeInTheDocument();
+    const toolbar = screen.getByRole("banner", { name: "Workspace toolbar" });
+    const status = await within(toolbar).findByRole("region", { name: "Workspace status" });
+    expect(within(status).getByText("\u5df2\u6807\u661f")).toBeInTheDocument();
+    expect(within(status).getByText("Tokens")).toBeInTheDocument();
+    expect(within(status).getByText("\u9884\u4f30\u8d39\u7528")).toBeInTheDocument();
+    expect(within(status).getByText("\u5931\u8d25\u4efb\u52a1")).toBeInTheDocument();
   });
 
   it("reloads browse repositories after sync while browse mode is active", async () => {
@@ -503,7 +510,7 @@ describe("App home shell", () => {
 
     render(<App />);
 
-    await user.click(screen.getByRole("button", { name: "\u7b80\u4f53\u4e2d\u6587" }));
+    await user.selectOptions(screen.getByRole("combobox", { name: "Language" }), "zh-CN");
     await user.click(screen.getByRole("button", { name: "\u8bbe\u7f6e" }));
 
     expect(
@@ -513,9 +520,9 @@ describe("App home shell", () => {
       screen.queryByRole("textbox", { name: "\u63cf\u8ff0\u4f60\u60f3\u6784\u5efa\u6216\u7814\u7a76\u7684\u5185\u5bb9" }),
     ).not.toBeInTheDocument();
 
-    await user.click(screen.getAllByRole("button", { name: "English" })[0]);
+    await user.selectOptions(screen.getByRole("combobox", { name: "\u8bed\u8a00" }), "en");
 
     expect(screen.getByRole("heading", { name: "Settings" })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Back to home" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Back to home" })).not.toBeInTheDocument();
   });
 });
