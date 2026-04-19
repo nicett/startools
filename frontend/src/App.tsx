@@ -590,9 +590,11 @@ export function App() {
                     />
                   ) : (
                     <AiFinderPanel
+                      embeddingConfigured={settings.embedding_configured}
                       isRuntimeAvailable={tauriRuntime}
                       onRunFinder={runAiFinder}
                       onSelectCandidate={handleOpenRepository}
+                      repositoryCount={dashboard.repositories_count}
                     />
                   )}
                 </section>

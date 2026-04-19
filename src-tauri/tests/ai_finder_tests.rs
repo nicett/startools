@@ -168,88 +168,61 @@ impl VectorStore for FakeVectorStore {
 }
 
 #[tokio::test]
-async fn ai_finder_asks_one_clarification_round_before_ranking_candidates() {
+async fn ai_finder_returns_ranked_candidates_without_clarification_round() {
     let db = seeded_db().await;
 
     let payload = run_ai_finder_payload(
         &db,
         AiFinderInput {
-            query: "ui library".to_string(),
+            query: "react ui library".to_string(),
             clarification_answer: None,
         },
     )
     .await
     .unwrap();
 
-    assert!(payload.needs_clarification);
-    assert_eq!(
-        payload.clarification_question.as_deref(),
-        Some("Do you remember whether it was React-oriented or framework-agnostic?")
-    );
-    assert!(payload.candidates.is_empty());
+    assert_eq!(payload.search_mode, "basic");
+    assert!(!payload.candidates.is_empty());
+    assert_eq!(payload.candidates[0].full_name, "octo/react-components");
+    assert!(!payload.candidates[0].primary_reason.is_empty());
+    assert!(!payload.candidates[0].reason_groups.is_empty());
 }
 
 #[tokio::test]
-async fn ai_finder_treats_blank_clarification_answer_as_missing() {
+async fn ai_finder_groups_match_reasons_for_ranked_candidates() {
     let db = seeded_db().await;
 
     let payload = run_ai_finder_payload(
         &db,
         AiFinderInput {
-            query: "ui library".to_string(),
-            clarification_answer: Some("   ".to_string()),
+            query: "react ui library".to_string(),
+            clarification_answer: None,
         },
     )
     .await
     .unwrap();
 
-    assert!(payload.needs_clarification);
-    assert_eq!(
-        payload.clarification_question.as_deref(),
-        Some("Do you remember whether it was React-oriented or framework-agnostic?")
-    );
-    assert!(payload.candidates.is_empty());
-}
-
-#[tokio::test]
-async fn ai_finder_returns_explicit_match_reasons_for_ranked_candidates() {
-    let db = seeded_db().await;
-
-    let payload = run_ai_finder_payload(
-        &db,
-        AiFinderInput {
-            query: "ui library".to_string(),
-            clarification_answer: Some("React-oriented".to_string()),
-        },
-    )
-    .await
-    .unwrap();
-
-    assert!(!payload.needs_clarification);
-    assert!(payload.clarification_question.is_none());
     assert!(!payload.candidates.is_empty());
 
     let first = &payload.candidates[0];
     assert_eq!(first.full_name, "octo/react-components");
     assert!(first.score > 0);
-    assert!(!first.match_reasons.is_empty());
+    assert!(!first.primary_reason.is_empty());
+    assert!(!first.reason_groups.is_empty());
+    assert!(first.reason_groups.iter().any(|group| !group.reasons.is_empty()));
     assert!(first
-        .match_reasons
+        .reason_groups
         .iter()
-        .any(|reason| reason.contains("React-oriented")));
-    assert!(first
-        .match_reasons
-        .iter()
-        .any(|reason| reason.contains("ui library") || reason.contains("UI")));
+        .any(|group| group.kind == "metadata" || group.kind == "topic"));
 
     if let Some(second) = payload.candidates.get(1) {
         assert!(first.score >= second.score);
-        assert!(!second.match_reasons.is_empty());
+        assert!(!second.primary_reason.is_empty());
     }
 }
 
 #[tokio::test]
-async fn ai_finder_does_not_ask_again_after_clarification_answer_is_supplied() {
+async fn ai_finder_ignores_clarification_answer_and_keeps_returning_results() {
     let db = seeded_db().await;
 
     let payload = run_ai_finder_payload(
@@ -262,8 +235,7 @@ async fn ai_finder_does_not_ask_again_after_clarification_answer_is_supplied() {
     .await
     .unwrap();
 
-    assert!(!payload.needs_clarification);
-    assert!(payload.clarification_question.is_none());
+    assert_eq!(payload.search_mode, "basic");
     assert!(!payload.candidates.is_empty());
 }
 
@@ -281,8 +253,7 @@ async fn ai_finder_ignores_noisy_low_signal_tokens() {
     .await
     .unwrap();
 
-    assert!(!payload.needs_clarification);
-    assert!(payload.clarification_question.is_none());
+    assert_eq!(payload.search_mode, "basic");
     assert!(payload.candidates.is_empty());
 }
 
@@ -320,14 +291,14 @@ async fn ai_finder_can_return_semantic_matches_from_vector_hits() {
     .await
     .unwrap();
 
-    assert!(!payload.needs_clarification);
-    assert!(payload.clarification_question.is_none());
+    assert_eq!(payload.search_mode, "semantic");
     assert_eq!(payload.candidates.len(), 1);
     assert_eq!(payload.candidates[0].full_name, "octo/frameworkless-ui");
+    assert!(payload.candidates[0].primary_reason.contains("Semantic"));
     assert!(payload.candidates[0]
-        .match_reasons
+        .reason_groups
         .iter()
-        .any(|reason| reason.contains("semantic")));
+        .any(|group| group.kind == "semantic"));
 
     let upserts = vector_store.upserts.lock().unwrap();
     assert_eq!(upserts.len(), 3);

@@ -1,28 +1,59 @@
-import { Brain, Search } from "lucide-react";
-import { FormEvent, useState } from "react";
+import { ArrowUpRight, Search } from "lucide-react";
+import { FormEvent, useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 
-import type { AiFinderCandidate, AiFinderInput, AiFinderPayload } from "../types";
+import type {
+  AiFinderCandidate,
+  AiFinderInput,
+  AiFinderPayload,
+  AiFinderReasonGroup,
+} from "../types";
 
 interface AiFinderPanelProps {
+  embeddingConfigured: boolean;
   isRuntimeAvailable: boolean;
+  repositoryCount: number;
   onRunFinder: (input: AiFinderInput) => Promise<AiFinderPayload>;
   onSelectCandidate: (repositoryId: number) => void;
 }
 
 export function AiFinderPanel({
+  embeddingConfigured,
   isRuntimeAvailable,
+  repositoryCount,
   onRunFinder,
   onSelectCandidate,
 }: AiFinderPanelProps) {
   const { t } = useTranslation();
   const [query, setQuery] = useState("");
-  const [clarificationQuestion, setClarificationQuestion] = useState<string | null>(null);
-  const [clarificationAnswer, setClarificationAnswer] = useState("");
   const [candidates, setCandidates] = useState<AiFinderCandidate[]>([]);
+  const [selectedCandidateId, setSelectedCandidateId] = useState<number | null>(null);
+  const [searchMode, setSearchMode] = useState<string | null>(null);
   const [hasSearched, setHasSearched] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (candidates.length === 0) {
+      setSelectedCandidateId(null);
+      return;
+    }
+
+    setSelectedCandidateId((current) =>
+      current !== null && candidates.some((candidate) => candidate.id === current)
+        ? current
+        : candidates[0].id,
+    );
+  }, [candidates]);
+
+  const selectedCandidate = useMemo(
+    () => candidates.find((candidate) => candidate.id === selectedCandidateId) ?? null,
+    [candidates, selectedCandidateId],
+  );
+
+  const effectiveSearchMode = searchMode ?? (embeddingConfigured ? "semantic" : "basic");
+  const shouldShowNoStars =
+    isRuntimeAvailable && repositoryCount === 0 && !isLoading && errorMessage === null;
 
   async function handleQuerySubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -33,26 +64,6 @@ export function AiFinderPanel({
       return;
     }
 
-    await runFinder({ query: trimmedQuery });
-  }
-
-  async function handleClarificationSubmit(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    const trimmedQuery = query.trim();
-    const trimmedAnswer = clarificationAnswer.trim();
-
-    if (!trimmedAnswer) {
-      setErrorMessage(t("finder.validation.clarificationRequired"));
-      return;
-    }
-
-    await runFinder({
-      query: trimmedQuery,
-      clarification_answer: trimmedAnswer,
-    });
-  }
-
-  async function runFinder(input: AiFinderInput) {
     if (!isRuntimeAvailable) {
       setErrorMessage(t("finder.runtimeUnavailable"));
       return;
@@ -63,18 +74,10 @@ export function AiFinderPanel({
     setErrorMessage(null);
 
     try {
-      const payload = await onRunFinder(input);
-      if (payload.needs_clarification && payload.clarification_question) {
-        setClarificationQuestion(payload.clarification_question);
-        setClarificationAnswer("");
-        setCandidates([]);
-        return;
-      }
-
-      setClarificationQuestion(null);
+      const payload = await onRunFinder({ query: trimmedQuery });
+      setSearchMode(payload.search_mode);
       setCandidates(payload.candidates);
     } catch (error) {
-      setClarificationQuestion(null);
       setCandidates([]);
       setErrorMessage(getErrorMessage(error));
     } finally {
@@ -112,32 +115,18 @@ export function AiFinderPanel({
             ) : null}
           </div>
         </form>
+
+        {isRuntimeAvailable && repositoryCount > 0 ? (
+          <SearchModeBanner mode={effectiveSearchMode} />
+        ) : null}
       </div>
 
-      {clarificationQuestion ? (
-        <section className="rounded-md border bg-card p-4">
-          <h2 className="text-lg font-semibold">{t("finder.clarification.title")}</h2>
-          <p className="mt-2 text-sm text-muted-foreground">{clarificationQuestion}</p>
-          <form className="mt-4 grid gap-3" onSubmit={handleClarificationSubmit}>
-            <label className="grid gap-2 text-sm">
-              <span className="font-medium">{t("finder.clarification.answerLabel")}</span>
-              <input
-                aria-label={t("finder.clarification.answerLabel")}
-                className="min-h-10 rounded-md border bg-background px-3 text-sm outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                disabled={isLoading}
-                onChange={(event) => setClarificationAnswer(event.target.value)}
-                value={clarificationAnswer}
-              />
-            </label>
-            <button
-              className="inline-flex min-h-10 w-fit items-center gap-2 rounded-md bg-primary px-4 text-sm font-medium text-primary-foreground disabled:cursor-not-allowed disabled:opacity-60"
-              disabled={isLoading}
-              type="submit"
-            >
-              <Brain className="h-4 w-4" />
-              <span>{t("finder.clarification.submit")}</span>
-            </button>
-          </form>
+      {shouldShowNoStars ? (
+        <section className="rounded-md border p-6">
+          <h2 className="text-lg font-semibold">{t("finder.empty.noStarsTitle")}</h2>
+          <p className="mt-2 text-sm text-muted-foreground">
+            {t("finder.empty.noStarsDescription")}
+          </p>
         </section>
       ) : null}
 
@@ -152,37 +141,111 @@ export function AiFinderPanel({
         >
           {errorMessage}
         </p>
-      ) : hasSearched && candidates.length === 0 && !clarificationQuestion ? (
+      ) : hasSearched && candidates.length === 0 && !shouldShowNoStars ? (
         <section aria-live="polite" className="rounded-md border p-6">
           <h2 className="text-lg font-semibold">{t("finder.results.emptyTitle")}</h2>
           <p className="mt-2 text-sm text-muted-foreground">
             {t("finder.results.emptyDescription")}
           </p>
-        </section>
-      ) : candidates.length > 0 ? (
-        <section className="grid gap-3">
-          <div className="rounded-md border bg-card p-4">
-            <p className="text-sm text-muted-foreground">{t("finder.results.totalLabel")}</p>
-            <p className="text-2xl font-semibold">
-              {t("finder.results.total", { count: candidates.length })}
-            </p>
-          </div>
-          <ul className="grid gap-3 lg:grid-cols-2" aria-label={t("finder.results.listLabel")}>
-            {candidates.map((candidate) => (
-              <CandidateCard
-                candidate={candidate}
-                key={candidate.id}
-                onSelectCandidate={onSelectCandidate}
-              />
-            ))}
+          <ul className="mt-3 grid gap-1 text-sm text-muted-foreground">
+            <li>{t("finder.results.rewriteHintUseCase")}</li>
+            <li>{t("finder.results.rewriteHintStack")}</li>
+            <li>{t("finder.results.rewriteHintKeyword")}</li>
           </ul>
+        </section>
+      ) : selectedCandidate ? (
+        <section className="grid gap-4 xl:grid-cols-[minmax(0,0.92fr)_minmax(0,1.08fr)]">
+          <aside className="rounded-md border bg-card p-4">
+            <div className="flex items-end justify-between gap-3">
+              <div>
+                <p className="text-sm text-muted-foreground">{t("finder.results.totalLabel")}</p>
+                <p className="text-2xl font-semibold">
+                  {t("finder.results.total", { count: candidates.length })}
+                </p>
+              </div>
+              <span className="rounded-md border px-2 py-1 text-xs font-medium text-muted-foreground">
+                {t(`finder.searchMode.${effectiveSearchMode}`, {
+                  defaultValue: effectiveSearchMode,
+                })}
+              </span>
+            </div>
+
+            <ul
+              aria-label={t("finder.results.listLabel")}
+              className="mt-4 grid gap-3"
+            >
+              {candidates.map((candidate) => (
+                <li key={candidate.id}>
+                  <button
+                    aria-pressed={candidate.id === selectedCandidate.id}
+                    className={`grid w-full gap-2 rounded-md border p-3 text-left transition-colors ${
+                      candidate.id === selectedCandidate.id
+                        ? "border-primary bg-muted/40"
+                        : "hover:bg-muted/40"
+                    }`}
+                    onClick={() => setSelectedCandidateId(candidate.id)}
+                    type="button"
+                  >
+                    <div className="flex items-start justify-between gap-3">
+                      <div className="min-w-0">
+                        <p className="break-all font-medium">{candidate.full_name}</p>
+                        <p className="mt-1 line-clamp-2 text-sm text-muted-foreground">
+                          {candidate.description ?? t("browse.repository.noDescription")}
+                        </p>
+                      </div>
+                      <span className="shrink-0 rounded-md border px-2 py-1 text-xs font-medium">
+                        {t("finder.candidate.score", { score: formatScore(candidate.score) })}
+                      </span>
+                    </div>
+                    <p className="text-sm font-medium text-foreground/90">
+                      {candidate.primary_reason}
+                    </p>
+                    <div className="flex flex-wrap gap-2 text-xs text-muted-foreground">
+                      {candidate.primary_language ? (
+                        <span className="rounded-md border px-2 py-1">
+                          {candidate.primary_language}
+                        </span>
+                      ) : null}
+                      {candidate.topics.slice(0, 3).map((topic) => (
+                        <span className="rounded-md border px-2 py-1" key={topic}>
+                          {topic}
+                        </span>
+                      ))}
+                    </div>
+                  </button>
+                </li>
+              ))}
+            </ul>
+          </aside>
+
+          <EvidencePanel
+            candidate={selectedCandidate}
+            onSelectCandidate={onSelectCandidate}
+          />
         </section>
       ) : null}
     </section>
   );
 }
 
-function CandidateCard({
+function SearchModeBanner({ mode }: { mode: string }) {
+  const { t } = useTranslation();
+
+  return (
+    <div className="mt-4 rounded-md border bg-muted/30 px-3 py-2">
+      <p className="text-sm font-medium">
+        {t(`finder.searchMode.${mode}`, { defaultValue: mode })}
+      </p>
+      <p className="mt-1 text-sm text-muted-foreground">
+        {t(`finder.searchMode.${mode}Description`, {
+          defaultValue: t("finder.searchMode.basicDescription"),
+        })}
+      </p>
+    </div>
+  );
+}
+
+function EvidencePanel({
   candidate,
   onSelectCandidate,
 }: {
@@ -192,71 +255,120 @@ function CandidateCard({
   const { t } = useTranslation();
 
   return (
-    <li>
-      <article className="h-full rounded-md border bg-card p-4 shadow-sm">
-        <div className="flex items-start justify-between gap-3">
-          <div className="min-w-0">
-            <h2 className="break-all text-lg font-semibold">{candidate.full_name}</h2>
-            <p className="mt-1 break-words text-sm text-muted-foreground">
-              {candidate.description ?? t("browse.repository.noDescription")}
-            </p>
-          </div>
-          <span className="shrink-0 rounded-md border px-2 py-1 text-xs font-medium">
-            {t("finder.candidate.score", { score: formatScore(candidate.score) })}
-          </span>
-        </div>
-
-        {candidate.ai_summary_snippet ? (
-          <p className="mt-3 break-words rounded-md bg-muted/40 px-3 py-2 text-sm">
-            {candidate.ai_summary_snippet}
+    <article className="rounded-md border bg-card p-4 shadow-sm">
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div className="min-w-0">
+          <p className="text-sm text-muted-foreground">{t("finder.evidence.selectedLabel")}</p>
+          <h2 className="break-all text-xl font-semibold">{candidate.full_name}</h2>
+          <p className="mt-2 break-words text-sm text-muted-foreground">
+            {candidate.description ?? t("browse.repository.noDescription")}
           </p>
-        ) : null}
-
-        <div className="mt-4 flex flex-wrap gap-2">
-          {candidate.primary_language ? (
-            <span className="rounded-md border px-2 py-1 text-xs">
-              {candidate.primary_language}
-            </span>
-          ) : null}
-          {candidate.topics.slice(0, 5).map((topic) => (
-            <span className="rounded-md border px-2 py-1 text-xs" key={topic}>
-              {topic}
-            </span>
-          ))}
         </div>
-
-        <section className="mt-4">
-          <h3 className="text-sm font-medium">{t("finder.candidate.matchReasons")}</h3>
-          {candidate.match_reasons.length > 0 ? (
-            <ul className="mt-2 grid gap-1 text-sm text-muted-foreground">
-              {candidate.match_reasons.map((reason) => (
-                <li className="break-words" key={reason}>
-                  {reason}
-                </li>
-              ))}
-            </ul>
-          ) : (
-            <p className="mt-2 text-sm text-muted-foreground">
-              {t("finder.candidate.noMatchReasons")}
-            </p>
-          )}
-        </section>
-
         <button
-          className="mt-4 inline-flex min-h-10 items-center rounded-md border px-3 text-sm font-medium hover:bg-muted"
+          className="inline-flex min-h-10 shrink-0 items-center gap-2 rounded-md border px-3 text-sm font-medium hover:bg-muted"
           onClick={() => onSelectCandidate(candidate.id)}
           type="button"
         >
-          {t("finder.candidate.open", { name: candidate.full_name })}
+          <ArrowUpRight className="h-4 w-4" />
+          <span>{t("finder.candidate.open")}</span>
         </button>
-      </article>
-    </li>
+      </div>
+
+      <div className="mt-4 grid gap-3 sm:grid-cols-2">
+        <EvidenceField
+          label={t("finder.evidence.fields.language")}
+          value={candidate.primary_language ?? t("browse.repository.unknown")}
+        />
+        <EvidenceField
+          label={t("finder.evidence.fields.status")}
+          value={candidate.analysis_status}
+        />
+        <EvidenceField
+          label={t("finder.evidence.fields.starredAt")}
+          value={formatDate(candidate.starred_at, t("browse.repository.unknown"))}
+        />
+        <EvidenceField
+          label={t("finder.evidence.fields.lastActive")}
+          value={formatDate(candidate.pushed_at, t("browse.repository.unknown"))}
+        />
+      </div>
+
+      <section className="mt-4">
+        <h3 className="text-sm font-medium">{t("finder.evidence.fields.topics")}</h3>
+        <div className="mt-2 flex flex-wrap gap-2">
+          {candidate.topics.length > 0 ? (
+            candidate.topics.map((topic) => (
+              <span className="rounded-md border px-2 py-1 text-xs" key={topic}>
+                {topic}
+              </span>
+            ))
+          ) : (
+            <span className="text-sm text-muted-foreground">{t("browse.repository.none")}</span>
+          )}
+        </div>
+      </section>
+
+      {candidate.ai_summary_snippet ? (
+        <section className="mt-4">
+          <h3 className="text-sm font-medium">{t("finder.evidence.fields.summary")}</h3>
+          <p className="mt-2 rounded-md bg-muted/40 px-3 py-2 text-sm">
+            {candidate.ai_summary_snippet}
+          </p>
+        </section>
+      ) : null}
+
+      <section className="mt-4">
+        <h3 className="text-sm font-medium">{t("finder.evidence.title")}</h3>
+        <div className="mt-3 grid gap-3">
+          {candidate.reason_groups.map((group) => (
+            <EvidenceReasonGroup group={group} key={group.kind} />
+          ))}
+        </div>
+      </section>
+    </article>
+  );
+}
+
+function EvidenceReasonGroup({ group }: { group: AiFinderReasonGroup }) {
+  const { t } = useTranslation();
+  const label = t(`finder.evidence.groups.${group.kind}`, {
+    defaultValue: group.kind,
+  });
+
+  return (
+    <section className="rounded-md border p-3">
+      <h4 className="text-sm font-medium">{label}</h4>
+      <ul className="mt-2 grid gap-1 text-sm text-muted-foreground">
+        {group.reasons.map((reason) => (
+          <li className="break-words" key={reason}>
+            {reason}
+          </li>
+        ))}
+      </ul>
+    </section>
+  );
+}
+
+function EvidenceField({ label, value }: { label: string; value: string }) {
+  return (
+    <div className="rounded-md border p-3">
+      <p className="text-xs uppercase tracking-wide text-muted-foreground">{label}</p>
+      <p className="mt-1 break-words text-sm font-medium">{value}</p>
+    </div>
   );
 }
 
 function formatScore(value: number): string {
   const normalized = value <= 1 ? value * 100 : value;
   return `${Math.round(normalized)}%`;
+}
+
+function formatDate(value: string | null, fallback: string): string {
+  if (!value) {
+    return fallback;
+  }
+
+  return value.slice(0, 10);
 }
 
 function getErrorMessage(error: unknown): string {

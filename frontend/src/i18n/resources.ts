@@ -102,34 +102,59 @@ export const resources = {
       },
       finder: {
         runtimeUnavailable: "AI finder is available in the Tauri desktop app.",
-        query: {
-          label: "Describe what you want to build or research",
-          placeholder: "Example: I need a maintained Rust desktop framework with good docs.",
-          submit: "Find repositories",
-          loading: "Finding...",
+        searchMode: {
+          basic: "Basic retrieval mode",
+          basicDescription: "Searching local repository metadata only.",
+          semantic: "Semantic retrieval mode",
+          semanticDescription: "Using local metadata and semantic retrieval together.",
         },
-        clarification: {
-          title: "Clarification needed",
-          answerLabel: "Clarification answer",
-          submit: "Continue search",
+        query: {
+          label: "Describe the project you forgot",
+          placeholder: "Example: a maintained Rust desktop framework with good docs.",
+          submit: "Find project",
+          loading: "Searching...",
         },
         validation: {
           queryRequired: "Enter a query before searching.",
-          clarificationRequired: "Enter an answer before continuing.",
+        },
+        empty: {
+          noStarsTitle: "Sync GitHub stars first",
+          noStarsDescription:
+            "AI Finder searches the repositories already synced to this machine.",
         },
         results: {
-          totalLabel: "AI candidates",
-          total: "{{count}} candidates",
+          totalLabel: "Candidates",
+          total: "{{count}} matches",
           listLabel: "AI finder candidates",
-          loading: "Finding matching repositories...",
-          emptyTitle: "No candidate repositories found",
-          emptyDescription: "Try a broader goal or sync more starred repositories.",
+          loading: "Finding matching projects...",
+          emptyTitle: "No matching projects found",
+          emptyDescription: "Try rewriting the description with a use case or technology clue.",
+          rewriteHintUseCase: "Describe what the project helped you do.",
+          rewriteHintStack: "Mention the language, framework, or runtime you remember.",
+          rewriteHintKeyword: "Mention a README keyword, topic, or feature you remember.",
         },
         candidate: {
           score: "Score {{score}}",
-          matchReasons: "Match reasons",
-          noMatchReasons: "No match reasons returned.",
-          open: "Open {{name}}",
+          open: "Open repository details",
+        },
+        evidence: {
+          title: "Why this matches",
+          selectedLabel: "Selected candidate",
+          groups: {
+            semantic: "Semantic match",
+            metadata: "Name or description match",
+            topic: "Topic match",
+            summary: "Summary match",
+            activity: "Activity signal",
+          },
+          fields: {
+            language: "Language",
+            status: "Analysis status",
+            starredAt: "Starred",
+            lastActive: "Last active",
+            topics: "Topics",
+            summary: "Saved summary",
+          },
         },
       },
       detail: {
@@ -672,3 +697,60 @@ zhBrowseActiveFilters["pushedAfter"] = "\u6d3b\u8dc3\u81ea\uff1a{{value}}";
 zhBrowseActiveFilters["removeStarredFrom"] = "\u79fb\u9664\u6807\u661f\u81ea\u7b5b\u9009";
 zhBrowseActiveFilters["removeStarredTo"] = "\u79fb\u9664\u6807\u661f\u81f3\u7b5b\u9009";
 zhBrowseActiveFilters["removePushedAfter"] = "\u79fb\u9664\u6d3b\u8dc3\u81ea\u7b5b\u9009";
+
+const zhFinder = resources["zh-CN"].translation.finder as Record<string, unknown>;
+zhFinder["runtimeUnavailable"] = "AI \u627e\u9879\u76ee\u529f\u80fd\u4ec5\u5728 Tauri \u684c\u9762\u5e94\u7528\u4e2d\u53ef\u7528\u3002";
+zhFinder["searchMode"] = {
+  basic: "\u57fa\u7840\u68c0\u7d22\u6a21\u5f0f",
+  basicDescription: "\u5f53\u524d\u4ec5\u4f7f\u7528\u672c\u5730\u4ed3\u5e93\u5143\u6570\u636e\u68c0\u7d22\u3002",
+  semantic: "\u8bed\u4e49\u68c0\u7d22\u6a21\u5f0f",
+  semanticDescription: "\u5f53\u524d\u540c\u65f6\u4f7f\u7528\u672c\u5730\u5143\u6570\u636e\u4e0e\u8bed\u4e49\u68c0\u7d22\u3002",
+};
+zhFinder["query"] = {
+  label: "\u63cf\u8ff0\u4f60\u5fd8\u8bb0\u7684\u9879\u76ee",
+  placeholder: "\u4f8b\u5982\uff1a\u4e00\u4e2a\u7ef4\u62a4\u826f\u597d\u3001\u6587\u6863\u5b8c\u5584\u7684 Rust \u684c\u9762\u6846\u67b6\u3002",
+  submit: "\u67e5\u627e\u9879\u76ee",
+  loading: "\u6b63\u5728\u67e5\u627e...",
+};
+zhFinder["validation"] = {
+  queryRequired: "\u8bf7\u5148\u8f93\u5165\u67e5\u8be2\u63cf\u8ff0\u3002",
+};
+zhFinder["empty"] = {
+  noStarsTitle: "\u8bf7\u5148\u540c\u6b65 GitHub Star",
+  noStarsDescription:
+    "AI \u627e\u9879\u76ee\u53ea\u4f1a\u641c\u7d22\u5df2\u540c\u6b65\u5230\u672c\u673a\u7684\u4ed3\u5e93\u3002",
+};
+zhFinder["results"] = {
+  totalLabel: "\u5019\u9009\u9879\u76ee",
+  total: "{{count}} \u4e2a\u5339\u914d",
+  listLabel: "AI \u627e\u9879\u76ee\u5019\u9009\u5217\u8868",
+  loading: "\u6b63\u5728\u67e5\u627e\u5339\u914d\u7684\u9879\u76ee...",
+  emptyTitle: "\u6ca1\u627e\u5230\u5339\u914d\u9879\u76ee",
+  emptyDescription: "\u8bd5\u8bd5\u6362\u4e2a\u7528\u9014\u3001\u6280\u672f\u6808\u6216 README \u5173\u952e\u8bcd\u63cf\u8ff0\u3002",
+  rewriteHintUseCase: "\u63cf\u8ff0\u8fd9\u4e2a\u9879\u76ee\u5e2e\u4f60\u505a\u4ec0\u4e48\u3002",
+  rewriteHintStack: "\u8865\u5145\u4f60\u8bb0\u5f97\u7684\u8bed\u8a00\u3001\u6846\u67b6\u6216\u8fd0\u884c\u65f6\u3002",
+  rewriteHintKeyword: "\u8865\u5145 README \u5173\u952e\u8bcd\u3001topic \u6216\u529f\u80fd\u70b9\u3002",
+};
+zhFinder["candidate"] = {
+  score: "\u5f97\u5206 {{score}}",
+  open: "\u6253\u5f00\u4ed3\u5e93\u8be6\u60c5",
+};
+zhFinder["evidence"] = {
+  title: "\u547d\u4e2d\u4f9d\u636e",
+  selectedLabel: "\u5df2\u9009\u4e2d\u5019\u9009",
+  groups: {
+    semantic: "\u8bed\u4e49\u547d\u4e2d",
+    metadata: "\u540d\u79f0\u6216\u63cf\u8ff0\u547d\u4e2d",
+    topic: "Topic \u547d\u4e2d",
+    summary: "\u6458\u8981\u547d\u4e2d",
+    activity: "\u6d3b\u8dc3\u4fe1\u53f7",
+  },
+  fields: {
+    language: "\u8bed\u8a00",
+    status: "\u5206\u6790\u72b6\u6001",
+    starredAt: "\u6807\u661f\u65f6\u95f4",
+    lastActive: "\u6700\u8fd1\u6d3b\u8dc3",
+    topics: "Topics",
+    summary: "\u5df2\u4fdd\u5b58\u6458\u8981",
+  },
+};

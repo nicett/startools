@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use serde::{Deserialize, Serialize};
 
@@ -20,8 +20,7 @@ pub struct AiFinderInput {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AiFinderPayload {
-    pub needs_clarification: bool,
-    pub clarification_question: Option<String>,
+    pub search_mode: String,
     pub candidates: Vec<AiFinderCandidatePayload>,
 }
 
@@ -39,20 +38,59 @@ pub struct AiFinderCandidatePayload {
     pub quality_score: Option<i64>,
     pub risk_level: Option<String>,
     pub ai_summary_snippet: Option<String>,
-    pub match_reasons: Vec<String>,
+    pub primary_reason: String,
+    pub reason_groups: Vec<AiFinderReasonGroupPayload>,
     pub score: i64,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Orientation {
-    ReactOriented,
-    FrameworkAgnostic,
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AiFinderReasonGroupPayload {
+    pub kind: String,
+    pub reasons: Vec<String>,
 }
 
 #[derive(Debug, Clone)]
 struct CandidateScore {
     score: i64,
-    reasons: Vec<String>,
+    reasons: Vec<ReasonFact>,
+}
+
+#[derive(Debug, Clone)]
+struct ReasonFact {
+    kind: ReasonKind,
+    message: String,
+    weight: i64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum ReasonKind {
+    Activity,
+    Metadata,
+    Semantic,
+    Summary,
+    Topic,
+}
+
+impl ReasonKind {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Activity => "activity",
+            Self::Metadata => "metadata",
+            Self::Semantic => "semantic",
+            Self::Summary => "summary",
+            Self::Topic => "topic",
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Activity => "Activity signal",
+            Self::Metadata => "Description match",
+            Self::Semantic => "Semantic match",
+            Self::Summary => "Summary match",
+            Self::Topic => "Topic match",
+        }
+    }
 }
 
 pub async fn run_ai_finder_payload(db: &Db, input: AiFinderInput) -> AppResult<AiFinderPayload> {
@@ -65,30 +103,21 @@ pub async fn run_ai_finder_payload_with_vector_store(
     vector_store: Option<&dyn VectorStore>,
 ) -> AppResult<AiFinderPayload> {
     let query = input.query.trim();
+    let search_mode = if vector_store.is_some() {
+        "semantic"
+    } else {
+        "basic"
+    };
     if query.is_empty() {
         return Ok(AiFinderPayload {
-            needs_clarification: false,
-            clarification_question: None,
-            candidates: vec![],
-        });
-    }
-
-    let clarification_answer = meaningful_text(input.clarification_answer.as_deref());
-
-    if clarification_answer.is_none() && should_ask_for_clarification(query) {
-        return Ok(AiFinderPayload {
-            needs_clarification: true,
-            clarification_question: Some(
-                "Do you remember whether it was React-oriented or framework-agnostic?".to_string(),
-            ),
+            search_mode: search_mode.to_string(),
             candidates: vec![],
         });
     }
 
     let Some(account) = db.current_account().await? else {
         return Ok(AiFinderPayload {
-            needs_clarification: false,
-            clarification_question: None,
+            search_mode: search_mode.to_string(),
             candidates: vec![],
         });
     };
@@ -100,11 +129,10 @@ pub async fn run_ai_finder_payload_with_vector_store(
     } else {
         HashMap::new()
     };
-    let candidates = rank_candidates(&rows, query, clarification_answer, &semantic_matches);
+    let candidates = rank_candidates(&rows, query, &semantic_matches);
 
     Ok(AiFinderPayload {
-        needs_clarification: false,
-        clarification_question: None,
+        search_mode: search_mode.to_string(),
         candidates,
     })
 }
@@ -112,23 +140,14 @@ pub async fn run_ai_finder_payload_with_vector_store(
 fn rank_candidates(
     rows: &[RepositoryBrowseRow],
     query: &str,
-    clarification_answer: Option<&str>,
     semantic_matches: &HashMap<i64, SemanticMatch>,
 ) -> Vec<AiFinderCandidatePayload> {
     let query_profile = profile_text(query);
-    let answer_profile = clarification_answer.map(profile_text);
-    let orientation = clarification_answer.and_then(parse_orientation);
 
     let mut candidates = rows
         .iter()
         .filter_map(|row| {
-            let score = score_candidate(
-                row,
-                &query_profile,
-                answer_profile.as_ref(),
-                orientation,
-                semantic_matches.get(&row.id),
-            );
+            let score = score_candidate(row, &query_profile, semantic_matches.get(&row.id));
             (score.score > 0).then(|| AiFinderCandidatePayload {
                 id: row.id,
                 full_name: row.full_name.clone(),
@@ -142,7 +161,8 @@ fn rank_candidates(
                 quality_score: row.quality_score,
                 risk_level: row.risk_level.clone(),
                 ai_summary_snippet: row.ai_summary_snippet.clone(),
-                match_reasons: score.reasons,
+                primary_reason: primary_reason(&score.reasons),
+                reason_groups: build_reason_groups(&score.reasons),
                 score: score.score,
             })
         })
@@ -164,8 +184,6 @@ fn rank_candidates(
 fn score_candidate(
     row: &RepositoryBrowseRow,
     query: &NormalizedText,
-    clarification_answer: Option<&NormalizedText>,
-    orientation: Option<Orientation>,
     semantic_match: Option<&SemanticMatch>,
 ) -> CandidateScore {
     let mut score = 0_i64;
@@ -174,7 +192,11 @@ fn score_candidate(
 
     if let Some(semantic_match) = semantic_match {
         score += semantic_match.score;
-        reasons.push(semantic_match.reason.clone());
+        reasons.push(ReasonFact {
+            kind: ReasonKind::Semantic,
+            message: semantic_match.reason.clone(),
+            weight: semantic_match.score,
+        });
     }
 
     for term in query.terms.iter() {
@@ -182,6 +204,7 @@ fn score_candidate(
             &fields.full_name,
             term,
             6,
+            ReasonKind::Metadata,
             format!("full name mentions '{term}'"),
             &mut reasons,
         );
@@ -189,6 +212,7 @@ fn score_candidate(
             &fields.description,
             term,
             4,
+            ReasonKind::Metadata,
             format!("description mentions '{term}'"),
             &mut reasons,
         );
@@ -196,6 +220,7 @@ fn score_candidate(
             &fields.summary_snippet,
             term,
             5,
+            ReasonKind::Summary,
             format!("saved AI summary mentions '{term}'"),
             &mut reasons,
         );
@@ -203,6 +228,7 @@ fn score_candidate(
             &fields.primary_language,
             term,
             10,
+            ReasonKind::Metadata,
             format!("primary language matches '{term}'"),
             &mut reasons,
         );
@@ -210,6 +236,7 @@ fn score_candidate(
             &fields.topics,
             term,
             7,
+            ReasonKind::Topic,
             format!("topics include '{term}'"),
             &mut reasons,
         );
@@ -217,78 +244,31 @@ fn score_candidate(
 
     if query.contains_any(&["ui", "library"]) && fields.looks_like_ui_library() {
         score += 8;
-        reasons.push("matches the UI library shape in the repository metadata".to_string());
+        reasons.push(ReasonFact {
+            kind: ReasonKind::Metadata,
+            message: "matches the UI library shape in the repository metadata".to_string(),
+            weight: 8,
+        });
     }
 
-    if let Some(answer) = clarification_answer {
-        if answer.contains_any(&["react"]) && fields.matches_react_orientation() {
-            score += 16;
-            reasons.push("clarification answer points to React-oriented projects".to_string());
-        }
-
-        if answer.contains_any(&["framework", "agnostic", "headless"])
-            && fields.matches_framework_agnostic_orientation()
-        {
-            score += 16;
-            reasons.push("clarification answer points to framework-agnostic projects".to_string());
-        }
-
-        for term in answer.terms.iter() {
-            score += score_text_field_match(
-                &fields.full_name,
-                term,
-                8,
-                format!("full name matches clarification term '{term}'"),
-                &mut reasons,
-            );
-            score += score_text_field_match(
-                &fields.description,
-                term,
-                6,
-                format!("description matches clarification term '{term}'"),
-                &mut reasons,
-            );
-            score += score_text_field_match(
-                &fields.summary_snippet,
-                term,
-                6,
-                format!("saved AI summary matches clarification term '{term}'"),
-                &mut reasons,
-            );
-            score += score_text_field_match(
-                &fields.primary_language,
-                term,
-                8,
-                format!("primary language matches clarification term '{term}'"),
-                &mut reasons,
-            );
-            score += score_topic_match(
-                &fields.topics,
-                term,
-                8,
-                format!("topics include clarification term '{term}'"),
-                &mut reasons,
-            );
-        }
-    }
-
-    if let Some(orientation) = orientation {
-        match orientation {
-            Orientation::ReactOriented if fields.matches_react_orientation() => {
-                score += 12;
-                reasons.push("clarification answer indicates React-oriented work".to_string());
-            }
-            Orientation::FrameworkAgnostic if fields.matches_framework_agnostic_orientation() => {
-                score += 12;
-                reasons.push("clarification answer indicates framework-agnostic work".to_string());
-            }
-            _ => {}
-        }
+    if query.contains_any(&["active", "maintained", "updated", "recent"])
+        && row.pushed_at.as_deref().is_some_and(|value| !value.is_empty())
+    {
+        score += 4;
+        reasons.push(ReasonFact {
+            kind: ReasonKind::Activity,
+            message: "recent activity metadata is available".to_string(),
+            weight: 4,
+        });
     }
 
     if row.quality_score.is_some() && score > 0 {
         score += 1;
-        reasons.push("saved AI analysis is available".to_string());
+        reasons.push(ReasonFact {
+            kind: ReasonKind::Summary,
+            message: "saved AI analysis is available".to_string(),
+            weight: 1,
+        });
     }
 
     dedupe_reasons(&mut reasons);
@@ -300,11 +280,16 @@ fn score_text_field_match(
     field_value: &str,
     term: &str,
     weight: i64,
+    kind: ReasonKind,
     reason: String,
-    reasons: &mut Vec<String>,
+    reasons: &mut Vec<ReasonFact>,
 ) -> i64 {
     if field_value.contains(term) {
-        reasons.push(reason);
+        reasons.push(ReasonFact {
+            kind,
+            message: reason,
+            weight,
+        });
         weight
     } else {
         0
@@ -315,49 +300,25 @@ fn score_topic_match(
     topics: &[String],
     term: &str,
     weight: i64,
+    kind: ReasonKind,
     reason: String,
-    reasons: &mut Vec<String>,
+    reasons: &mut Vec<ReasonFact>,
 ) -> i64 {
     if topics.iter().any(|topic| topic == term) {
-        reasons.push(reason);
+        reasons.push(ReasonFact {
+            kind,
+            message: reason,
+            weight,
+        });
         weight
     } else {
         0
     }
 }
 
-fn should_ask_for_clarification(query: &str) -> bool {
-    let normalized = profile_text(query);
-    let looks_broad_ui_query = normalized.contains("ui library")
-        || normalized.contains("component library")
-        || normalized.contains("frontend library")
-        || normalized.contains("ui toolkit")
-        || normalized.contains("design system")
-        || (normalized.contains("library") && normalized.contains("ui"))
-        || (normalized.contains("library") && normalized.contains("component"));
-
-    looks_broad_ui_query
-}
-
-fn parse_orientation(answer: &str) -> Option<Orientation> {
-    let normalized = profile_text(answer);
-    if normalized.contains("react") {
-        Some(Orientation::ReactOriented)
-    } else if normalized.contains("framework agnostic")
-        || normalized.contains("framework-agnostic")
-        || normalized.contains("agnostic")
-        || normalized.contains("headless")
-        || normalized.contains("frameworkless")
-    {
-        Some(Orientation::FrameworkAgnostic)
-    } else {
-        None
-    }
-}
-
-fn dedupe_reasons(reasons: &mut Vec<String>) {
-    let mut seen = std::collections::BTreeSet::new();
-    reasons.retain(|reason| seen.insert(reason.clone()));
+fn dedupe_reasons(reasons: &mut Vec<ReasonFact>) {
+    let mut seen = BTreeSet::new();
+    reasons.retain(|reason| seen.insert((reason.kind.as_str().to_string(), reason.message.clone())));
 }
 
 #[derive(Debug, Clone)]
@@ -367,10 +328,6 @@ struct NormalizedText {
 }
 
 impl NormalizedText {
-    fn contains(&self, term: &str) -> bool {
-        self.normalized.contains(term)
-    }
-
     fn contains_any(&self, terms: &[&str]) -> bool {
         terms.iter().any(|term| self.normalized.contains(term))
     }
@@ -438,10 +395,6 @@ fn is_meaningful_token(term: &str) -> bool {
     term.len() >= 2
 }
 
-fn meaningful_text(value: Option<&str>) -> Option<&str> {
-    value.map(str::trim).filter(|value| !value.is_empty())
-}
-
 #[derive(Debug, Clone)]
 struct CandidateFields {
     full_name: String,
@@ -490,30 +443,39 @@ impl CandidateFields {
                 .iter()
                 .any(|topic| topic.contains("ui") || topic.contains("component"))
     }
-
-    fn matches_react_orientation(&self) -> bool {
-        self.full_name.contains("react")
-            || self.description.contains("react")
-            || self.summary_snippet.contains("react")
-            || self.topics.iter().any(|topic| topic.contains("react"))
-    }
-
-    fn matches_framework_agnostic_orientation(&self) -> bool {
-        self.description.contains("framework agnostic")
-            || self.description.contains("framework-agnostic")
-            || self.description.contains("headless")
-            || self.description.contains("frameworkless")
-            || self.summary_snippet.contains("framework agnostic")
-            || self.summary_snippet.contains("framework-agnostic")
-            || self.summary_snippet.contains("headless")
-            || self.summary_snippet.contains("frameworkless")
-    }
 }
 
 #[derive(Debug, Clone)]
 struct SemanticMatch {
     score: i64,
     reason: String,
+}
+
+fn primary_reason(reasons: &[ReasonFact]) -> String {
+    reasons
+        .iter()
+        .max_by(|left, right| {
+            left.weight
+                .cmp(&right.weight)
+                .then_with(|| left.kind.cmp(&right.kind))
+        })
+        .map(|reason| format!("{}: {}", reason.kind.label(), reason.message))
+        .unwrap_or_else(|| "Metadata match: repository metadata looks related to your query".to_string())
+}
+
+fn build_reason_groups(reasons: &[ReasonFact]) -> Vec<AiFinderReasonGroupPayload> {
+    let mut grouped: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for reason in reasons {
+        grouped
+            .entry(reason.kind.as_str().to_string())
+            .or_default()
+            .push(reason.message.clone());
+    }
+
+    grouped
+        .into_iter()
+        .map(|(kind, reasons)| AiFinderReasonGroupPayload { kind, reasons })
+        .collect()
 }
 
 async fn load_semantic_matches(

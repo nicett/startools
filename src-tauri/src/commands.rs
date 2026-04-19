@@ -16,7 +16,9 @@ use crate::github::{
     create_login_session, sync_starred_repositories, GitHubClient, GitHubOAuthClient,
     SyncStarsResult,
 };
-pub use crate::search::ai_finder::{AiFinderCandidatePayload, AiFinderInput, AiFinderPayload};
+pub use crate::search::ai_finder::{
+    AiFinderCandidatePayload, AiFinderInput, AiFinderPayload, AiFinderReasonGroupPayload,
+};
 use crate::search::{
     ai_finder::{
         run_ai_finder_payload as run_rule_based_ai_finder_payload,

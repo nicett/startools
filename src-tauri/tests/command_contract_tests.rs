@@ -1,9 +1,9 @@
 use startools_lib::commands::{
     analyze_repository_payload, get_repository_detail_payload, list_repositories_payload,
     load_dashboard_payload, load_settings_payload, AiFinderCandidatePayload, AiFinderInput,
-    AiFinderPayload, AnalyzeRepositoryPayload, ChatTestPayload, DashboardPayload,
-    RepositoryDetailPayload, RepositoryListInput, RepositoryListItemPayload, RepositoryListPayload,
-    SettingsPayload,
+    AiFinderPayload, AiFinderReasonGroupPayload, AnalyzeRepositoryPayload, ChatTestPayload,
+    DashboardPayload, RepositoryDetailPayload, RepositoryListInput, RepositoryListItemPayload,
+    RepositoryListPayload, SettingsPayload,
 };
 use startools_lib::domain::TaskKind;
 use startools_lib::search::ai_finder::run_ai_finder_payload;
@@ -299,10 +299,7 @@ fn ai_finder_input_deserializes_frontend_payload_shape() {
 #[test]
 fn ai_finder_payload_serializes_expected_keys() {
     let payload = AiFinderPayload {
-        needs_clarification: true,
-        clarification_question: Some(
-            "Do you remember whether it was React-oriented or framework-agnostic?".to_string(),
-        ),
+        search_mode: "basic".to_string(),
         candidates: vec![AiFinderCandidatePayload {
             id: 7,
             full_name: "tauri-apps/tauri".to_string(),
@@ -316,7 +313,11 @@ fn ai_finder_payload_serializes_expected_keys() {
             quality_score: Some(8),
             risk_level: Some("low".to_string()),
             ai_summary_snippet: Some("Rust desktop framework".to_string()),
-            match_reasons: vec!["matches ui library".to_string()],
+            primary_reason: "Description match: desktop framework".to_string(),
+            reason_groups: vec![AiFinderReasonGroupPayload {
+                kind: "metadata".to_string(),
+                reasons: vec!["description mentions 'desktop'".to_string()],
+            }],
             score: 17,
         }],
     };
@@ -330,11 +331,7 @@ fn ai_finder_payload_serializes_expected_keys() {
 
     assert_eq!(
         keys,
-        std::collections::BTreeSet::from([
-            "candidates",
-            "clarification_question",
-            "needs_clarification",
-        ])
+        std::collections::BTreeSet::from(["candidates", "search_mode",])
     );
     assert_eq!(
         candidate_keys,
@@ -345,22 +342,24 @@ fn ai_finder_payload_serializes_expected_keys() {
             "description",
             "full_name",
             "id",
-            "match_reasons",
+            "primary_reason",
             "primary_language",
             "pushed_at",
             "quality_score",
+            "reason_groups",
             "risk_level",
             "score",
             "starred_at",
             "topics",
         ])
     );
-    assert_eq!(json["needs_clarification"], true);
-    assert_eq!(
-        json["clarification_question"],
-        "Do you remember whether it was React-oriented or framework-agnostic?"
-    );
+    assert_eq!(json["search_mode"], "basic");
     assert_eq!(json["candidates"][0]["full_name"], "tauri-apps/tauri");
+    assert_eq!(
+        json["candidates"][0]["primary_reason"],
+        "Description match: desktop framework"
+    );
+    assert_eq!(json["candidates"][0]["reason_groups"][0]["kind"], "metadata");
     assert_eq!(json["candidates"][0]["score"], 17);
 }
 
@@ -726,7 +725,7 @@ async fn repository_browse_detail_and_finder_scope_to_current_account() {
         &db,
         AiFinderInput {
             query: "react component".to_string(),
-            clarification_answer: Some("react".to_string()),
+            clarification_answer: None,
         },
     )
     .await

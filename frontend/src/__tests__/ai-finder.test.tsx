@@ -6,15 +6,8 @@ import { AiFinderPanel } from "../components/AiFinderPanel";
 import i18n from "../i18n";
 import type { AiFinderInput, AiFinderPayload } from "../types";
 
-const clarificationPayload: AiFinderPayload = {
-  needs_clarification: true,
-  clarification_question: "Should this prioritize desktop apps or web tooling?",
-  candidates: [],
-};
-
-const candidatesPayload: AiFinderPayload = {
-  needs_clarification: false,
-  clarification_question: null,
+const semanticCandidatesPayload: AiFinderPayload = {
+  search_mode: "semantic",
   candidates: [
     {
       id: 42,
@@ -29,8 +22,18 @@ const candidatesPayload: AiFinderPayload = {
       quality_score: 91,
       risk_level: "low",
       ai_summary_snippet: "Strong fit for desktop application research.",
-      match_reasons: ["Targets desktop apps", "Uses web technology"],
-      score: 0.92,
+      primary_reason: "Semantic match: Rust desktop framework",
+      reason_groups: [
+        {
+          kind: "semantic",
+          reasons: ["semantic match from saved repository profile (93%)"],
+        },
+        {
+          kind: "metadata",
+          reasons: ["description mentions 'desktop'"],
+        },
+      ],
+      score: 92,
     },
   ],
 };
@@ -43,70 +46,81 @@ afterEach(() => {
   cleanup();
 });
 
-test("runs a query, asks for one clarification, then renders candidates", async () => {
+test("renders compact reasons and a selected candidate evidence panel", async () => {
   const user = userEvent.setup();
   const runFinder = vi
     .fn<(input: AiFinderInput) => Promise<AiFinderPayload>>()
-    .mockResolvedValueOnce(clarificationPayload)
-    .mockResolvedValueOnce(candidatesPayload);
+    .mockResolvedValue(semanticCandidatesPayload);
 
   render(
     <AiFinderPanel
+      embeddingConfigured
       isRuntimeAvailable
       onRunFinder={runFinder}
       onSelectCandidate={vi.fn()}
+      repositoryCount={12}
     />,
   );
 
   await user.type(
-    screen.getByRole("textbox", { name: "Describe what you want to build or research" }),
-    "I need a framework for a small desktop app",
+    screen.getByRole("textbox", { name: "Describe the project you forgot" }),
+    "rust desktop framework",
   );
-  await user.click(screen.getByRole("button", { name: "Find repositories" }));
+  await user.click(screen.getByRole("button", { name: "Find project" }));
 
   expect(runFinder).toHaveBeenCalledWith({
-    query: "I need a framework for a small desktop app",
+    query: "rust desktop framework",
   });
-  expect(
-    await screen.findByText("Should this prioritize desktop apps or web tooling?"),
-  ).toBeInTheDocument();
-
-  await user.type(screen.getByRole("textbox", { name: "Clarification answer" }), "Desktop apps");
-  await user.click(screen.getByRole("button", { name: "Continue search" }));
-
-  expect(runFinder).toHaveBeenLastCalledWith({
-    query: "I need a framework for a small desktop app",
-    clarification_answer: "Desktop apps",
-  });
-  expect(await screen.findByRole("heading", { name: "tauri-apps/tauri" })).toBeInTheDocument();
-  expect(screen.getByText("Targets desktop apps")).toBeInTheDocument();
-  expect(screen.getByText("Uses web technology")).toBeInTheDocument();
+  expect(await screen.findByText("Semantic match: Rust desktop framework")).toBeInTheDocument();
+  expect(screen.getAllByText("Semantic retrieval mode").length).toBeGreaterThan(0);
+  expect(screen.getByRole("heading", { name: "tauri-apps/tauri" })).toBeInTheDocument();
+  expect(screen.getByText("description mentions 'desktop'")).toBeInTheDocument();
+  expect(screen.getByText("Strong fit for desktop application research.")).toBeInTheDocument();
   expect(screen.getByText("Score 92%")).toBeInTheDocument();
 });
 
-test("selecting an AI candidate passes its repository id to the caller", async () => {
+test("opening repository details from the evidence panel passes its repository id to the caller", async () => {
   const user = userEvent.setup();
   const runFinder = vi
     .fn<(input: AiFinderInput) => Promise<AiFinderPayload>>()
-    .mockResolvedValue(candidatesPayload);
+    .mockResolvedValue(semanticCandidatesPayload);
   const selectCandidate = vi.fn<(repositoryId: number) => void>();
 
   render(
     <AiFinderPanel
+      embeddingConfigured
       isRuntimeAvailable
       onRunFinder={runFinder}
       onSelectCandidate={selectCandidate}
+      repositoryCount={12}
     />,
   );
 
   await user.type(
-    screen.getByRole("textbox", { name: "Describe what you want to build or research" }),
+    screen.getByRole("textbox", { name: "Describe the project you forgot" }),
     "desktop framework",
   );
-  await user.click(screen.getByRole("button", { name: "Find repositories" }));
-  await user.click(await screen.findByRole("button", { name: "Open tauri-apps/tauri" }));
+  await user.click(screen.getByRole("button", { name: "Find project" }));
+  await user.click(await screen.findByRole("button", { name: "Open repository details" }));
 
   expect(selectCandidate).toHaveBeenCalledWith(42);
+});
+
+test("shows the no-stars empty state without treating it as a failed search", async () => {
+  render(
+    <AiFinderPanel
+      embeddingConfigured={false}
+      isRuntimeAvailable
+      onRunFinder={vi.fn()}
+      onSelectCandidate={vi.fn()}
+      repositoryCount={0}
+    />,
+  );
+
+  expect(screen.getByText("Sync GitHub stars first")).toBeInTheDocument();
+  expect(
+    screen.getByText("AI Finder searches the repositories already synced to this machine."),
+  ).toBeInTheDocument();
 });
 
 test("renders zh-CN finder copy for desktop-only preview", async () => {
@@ -114,19 +128,21 @@ test("renders zh-CN finder copy for desktop-only preview", async () => {
 
   render(
     <AiFinderPanel
+      embeddingConfigured={false}
       isRuntimeAvailable={false}
       onRunFinder={vi.fn()}
       onSelectCandidate={vi.fn()}
+      repositoryCount={0}
     />,
   );
 
   expect(
     screen.getByRole("textbox", {
-      name: "\u63cf\u8ff0\u4f60\u60f3\u6784\u5efa\u6216\u7814\u7a76\u7684\u5185\u5bb9",
+      name: "\u63cf\u8ff0\u4f60\u5fd8\u8bb0\u7684\u9879\u76ee",
     }),
   ).toBeInTheDocument();
   expect(
-    screen.getByRole("button", { name: "\u67e5\u627e\u4ed3\u5e93" }),
+    screen.getByRole("button", { name: "\u67e5\u627e\u9879\u76ee" }),
   ).toBeDisabled();
   expect(
     screen.getByText("AI \u627e\u9879\u76ee\u529f\u80fd\u4ec5\u5728 Tauri \u684c\u9762\u5e94\u7528\u4e2d\u53ef\u7528\u3002"),

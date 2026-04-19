@@ -97,8 +97,14 @@ const syncedBrowseRepository: RepositoryListItem = {
 
 const aiCandidate: AiFinderCandidate = {
   ...browseRepository,
-  match_reasons: ["Matches desktop app research"],
-  score: 0.92,
+  primary_reason: "Semantic match: Rust desktop framework",
+  reason_groups: [
+    {
+      kind: "semantic",
+      reasons: ["semantic match from saved repository profile (92%)"],
+    },
+  ],
+  score: 92,
 };
 
 const repositoryDetail: RepositoryDetailPayload = {
@@ -151,8 +157,7 @@ describe("App home shell", () => {
     apiMocks.listRepositories.mockResolvedValue({ total: 0, repositories: [] });
     apiMocks.getRepositoryDetail.mockResolvedValue(repositoryDetail);
     apiMocks.runAiFinder.mockResolvedValue({
-      needs_clarification: false,
-      clarification_question: null,
+      search_mode: "basic",
       candidates: [],
     });
     apiMocks.analyzeRepository.mockResolvedValue({
@@ -210,7 +215,7 @@ describe("App home shell", () => {
       screen.getByRole("button", { name: "AI Find Project" }),
     ).toHaveAttribute("aria-pressed", "true");
     expect(
-      screen.getByRole("textbox", { name: "Describe what you want to build or research" }),
+      screen.getByRole("textbox", { name: "Describe the project you forgot" }),
     ).toBeInTheDocument();
     expect(screen.getByText("AI finder is available in the Tauri desktop app.")).toBeInTheDocument();
   });
@@ -266,7 +271,7 @@ describe("App home shell", () => {
     expect(within(settingsPanel as HTMLElement).queryByRole("button", { name: "English" })).not.toBeInTheDocument();
     expect(screen.queryByRole("searchbox", { name: "Search repositories" })).not.toBeInTheDocument();
     expect(
-      screen.queryByRole("textbox", { name: "Describe what you want to build or research" }),
+      screen.queryByRole("textbox", { name: "Describe the project you forgot" }),
     ).not.toBeInTheDocument();
 
     await user.click(screen.getByRole("button", { name: "Browse" }));
@@ -351,8 +356,7 @@ describe("App home shell", () => {
     const user = userEvent.setup();
     apiMocks.hasTauriRuntime.mockReturnValue(true);
     apiMocks.runAiFinder.mockResolvedValue({
-      needs_clarification: false,
-      clarification_question: null,
+      search_mode: "semantic",
       candidates: [aiCandidate],
     });
     apiMocks.getRepositoryDetail.mockResolvedValue(repositoryDetail);
@@ -360,11 +364,11 @@ describe("App home shell", () => {
     render(<App />);
 
     await user.type(
-      screen.getByRole("textbox", { name: "Describe what you want to build or research" }),
+      screen.getByRole("textbox", { name: "Describe the project you forgot" }),
       "desktop framework",
     );
-    await user.click(screen.getByRole("button", { name: "Find repositories" }));
-    await user.click(await screen.findByRole("button", { name: "Open tauri-apps/tauri" }));
+    await user.click(screen.getByRole("button", { name: "Find project" }));
+    await user.click(await screen.findByRole("button", { name: "Open repository details" }));
 
     await waitFor(() => expect(apiMocks.getRepositoryDetail).toHaveBeenCalledWith(42));
     expect(await screen.findByRole("heading", { name: "tauri-apps/tauri" })).toBeInTheDocument();
@@ -372,6 +376,22 @@ describe("App home shell", () => {
       "aria-pressed",
       "true",
     );
+  });
+
+  it("shows AI Finder basic retrieval messaging when embeddings are not configured", async () => {
+    apiMocks.hasTauriRuntime.mockReturnValue(true);
+    apiMocks.getSettings.mockResolvedValue({
+      ...connectedSettings,
+      embedding_configured: false,
+    });
+    apiMocks.getDashboard.mockResolvedValue({
+      ...connectedDashboard,
+      repositories_count: 24,
+    });
+
+    render(<App />);
+
+    expect(await screen.findByText("Basic retrieval mode")).toBeInTheDocument();
   });
 
   it("analyzes a repository from detail and refreshes browse results while browse is active", async () => {

@@ -149,17 +149,21 @@ export interface RepositoryDetailPayload {
 
 export interface AiFinderInput {
   query: string;
-  clarification_answer?: string | null;
+}
+
+export interface AiFinderReasonGroup {
+  kind: string;
+  reasons: string[];
 }
 
 export interface AiFinderCandidate extends RepositoryListItem {
-  match_reasons: string[];
+  primary_reason: string;
+  reason_groups: AiFinderReasonGroup[];
   score: number;
 }
 
 export interface AiFinderPayload {
-  needs_clarification: boolean;
-  clarification_question: string | null;
+  search_mode: string;
   candidates: AiFinderCandidate[];
 }
 
