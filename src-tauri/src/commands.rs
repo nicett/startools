@@ -27,6 +27,7 @@ use crate::search::{
     LanceDbVectorStore, VectorStoreConfig,
 };
 use crate::storage::repositories::RepositoryBrowseRow;
+use crate::storage::tasks::{TaskCenterFilter, TaskCenterOverviewCounts, TaskCenterRow};
 pub use crate::storage::repositories::RepositoryListInput;
 use crate::storage::{AppSettings, Db, NewTask, SettingsInput};
 
@@ -46,6 +47,10 @@ pub struct DashboardPayload {
     pub collections_count: i64,
     pub repositories_count: i64,
     pub failed_tasks_count: i64,
+    pub running_repositories_count: i64,
+    pub pending_repositories_count: i64,
+    pub failed_repositories_count: i64,
+    pub recent_completed_tasks_count: i64,
     pub total_tokens: i64,
     pub estimated_cost_usd: f64,
     pub github_login: Option<String>,
@@ -101,6 +106,38 @@ pub struct AnalyzeRepositoryPayload {
     pub risk_level: Option<String>,
     pub dashboard: DashboardPayload,
     pub message: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TaskCenterInput {
+    pub filter: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TaskCenterPayload {
+    pub overview: TaskCenterOverviewPayload,
+    pub items: Vec<TaskCenterItemPayload>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TaskCenterOverviewPayload {
+    pub running_count: i64,
+    pub pending_count: i64,
+    pub failed_count: i64,
+    pub completed_recent_count: i64,
+    pub active_stage_label: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TaskCenterItemPayload {
+    pub task_id: i64,
+    pub task_kind: String,
+    pub task_label: String,
+    pub repository_id: Option<i64>,
+    pub repository_full_name: Option<String>,
+    pub status: String,
+    pub updated_at: String,
+    pub last_error: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -203,6 +240,9 @@ pub async fn load_dashboard_payload(db: &Db) -> AppResult<DashboardPayload> {
             .await
             .map_err(|err| AppError::Storage(format!("count failed tasks: {err}")))?;
     let current_account = db.current_account().await?;
+    let progress_counts = db
+        .dashboard_progress_counts(current_account.as_ref().map(|account| account.id))
+        .await?;
     let (github_login, repositories_count, last_synced_at) = match current_account {
         Some(account) => {
             let repositories_count = sqlx::query_scalar::<_, i64>(
@@ -231,6 +271,10 @@ pub async fn load_dashboard_payload(db: &Db) -> AppResult<DashboardPayload> {
         collections_count,
         repositories_count,
         failed_tasks_count,
+        running_repositories_count: progress_counts.running_repositories_count,
+        pending_repositories_count: progress_counts.pending_repositories_count,
+        failed_repositories_count: progress_counts.failed_repositories_count,
+        recent_completed_tasks_count: progress_counts.recent_completed_tasks_count,
         total_tokens: usage.total_tokens,
         estimated_cost_usd: usage.estimated_cost_usd,
         github_login,
@@ -903,11 +947,89 @@ fn non_empty(value: Option<&str>) -> Option<&str> {
     value.map(str::trim).filter(|value| !value.is_empty())
 }
 
+fn parse_task_center_filter(filter: &str) -> AppResult<TaskCenterFilter> {
+    match filter.trim().to_ascii_lowercase().as_str() {
+        "all" => Ok(TaskCenterFilter::All),
+        "running" => Ok(TaskCenterFilter::Running),
+        "failed" => Ok(TaskCenterFilter::Failed),
+        other => Err(AppError::Storage(format!(
+            "invalid task center filter: {other}"
+        ))),
+    }
+}
+
+fn active_stage_label(overview: &TaskCenterOverviewCounts) -> String {
+    if overview.running_count > 0 {
+        "Running".to_string()
+    } else if overview.pending_count > 0 {
+        "Pending".to_string()
+    } else if overview.failed_count > 0 {
+        "Failed".to_string()
+    } else if overview.completed_recent_count > 0 {
+        "Recent Completed".to_string()
+    } else {
+        "Idle".to_string()
+    }
+}
+
+pub async fn get_task_center_payload(
+    db: &Db,
+    input: TaskCenterInput,
+) -> AppResult<TaskCenterPayload> {
+    let filter = parse_task_center_filter(&input.filter)?;
+    let overview = db.task_center_overview_counts().await?;
+    let items = db.task_center_rows(filter).await?;
+
+    Ok(TaskCenterPayload {
+        overview: TaskCenterOverviewPayload {
+            running_count: overview.running_count,
+            pending_count: overview.pending_count,
+            failed_count: overview.failed_count,
+            completed_recent_count: overview.completed_recent_count,
+            active_stage_label: active_stage_label(&overview),
+        },
+        items: items
+            .into_iter()
+            .map(
+                |TaskCenterRow {
+                     task_id,
+                     task_kind,
+                     task_label,
+                     repository_id,
+                     repository_full_name,
+                     status,
+                     updated_at,
+                     last_error,
+                 }| TaskCenterItemPayload {
+                    task_id,
+                    task_kind,
+                    task_label,
+                    repository_id,
+                    repository_full_name,
+                    status,
+                    updated_at,
+                    last_error,
+                },
+            )
+            .collect(),
+    })
+}
+
 #[tauri::command]
 pub async fn get_dashboard(state: State<'_, AppState>) -> Result<DashboardPayload, CommandError> {
     load_dashboard_payload(&state.db)
         .await
         .map_err(|error| sanitize_command_error(error, "Failed to load dashboard data"))
+}
+
+#[tauri::command]
+pub async fn get_task_center(
+    state: State<'_, AppState>,
+    input: TaskCenterInput,
+) -> Result<TaskCenterPayload, CommandError> {
+    get_task_center_payload(&state.db, input)
+        .await
+        .map_err(|error| sanitize_command_error(error, "Failed to load task center"))
 }
 
 #[tauri::command]

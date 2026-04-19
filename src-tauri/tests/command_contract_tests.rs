@@ -3,7 +3,8 @@ use startools_lib::commands::{
     load_dashboard_payload, load_settings_payload, AiFinderCandidatePayload, AiFinderInput,
     AiFinderPayload, AiFinderReasonGroupPayload, AnalyzeRepositoryPayload, ChatTestPayload,
     DashboardPayload, RepositoryDetailPayload, RepositoryListInput, RepositoryListItemPayload,
-    RepositoryListPayload, SettingsPayload,
+    RepositoryListPayload, SettingsPayload, TaskCenterItemPayload, TaskCenterOverviewPayload,
+    TaskCenterPayload,
 };
 use startools_lib::domain::TaskKind;
 use startools_lib::search::ai_finder::run_ai_finder_payload;
@@ -76,6 +77,10 @@ fn dashboard_payload_serializes_with_all_frontend_keys() {
         collections_count: 2,
         repositories_count: 10,
         failed_tasks_count: 1,
+        running_repositories_count: 3,
+        pending_repositories_count: 4,
+        failed_repositories_count: 5,
+        recent_completed_tasks_count: 6,
         total_tokens: 1500,
         estimated_cost_usd: 0.006,
         github_login: Some("octo".to_string()),
@@ -90,10 +95,14 @@ fn dashboard_payload_serializes_with_all_frontend_keys() {
         keys,
         std::collections::BTreeSet::from([
             "collections_count",
+            "failed_repositories_count",
             "repositories_count",
             "failed_tasks_count",
             "github_login",
+            "pending_repositories_count",
+            "recent_completed_tasks_count",
             "last_synced_at",
+            "running_repositories_count",
             "total_tokens",
             "estimated_cost_usd",
         ])
@@ -101,10 +110,72 @@ fn dashboard_payload_serializes_with_all_frontend_keys() {
     assert_eq!(json["collections_count"], 2);
     assert_eq!(json["repositories_count"], 10);
     assert_eq!(json["failed_tasks_count"], 1);
+    assert_eq!(json["running_repositories_count"], 3);
+    assert_eq!(json["pending_repositories_count"], 4);
+    assert_eq!(json["failed_repositories_count"], 5);
+    assert_eq!(json["recent_completed_tasks_count"], 6);
     assert_eq!(json["total_tokens"], 1500);
     assert_eq!(json["estimated_cost_usd"], 0.006);
     assert_eq!(json["github_login"], "octo");
     assert_eq!(json["last_synced_at"], "2026-04-18T10:00:00Z");
+}
+
+#[test]
+fn task_center_payload_serializes_expected_keys() {
+    let payload = TaskCenterPayload {
+        overview: TaskCenterOverviewPayload {
+            running_count: 1,
+            pending_count: 2,
+            failed_count: 3,
+            completed_recent_count: 4,
+            active_stage_label: "Running".to_string(),
+        },
+        items: vec![TaskCenterItemPayload {
+            task_id: 99,
+            task_kind: "analyze_repo".to_string(),
+            task_label: "Analyze Repository".to_string(),
+            repository_id: Some(7),
+            repository_full_name: Some("octo/startools".to_string()),
+            status: "failed".to_string(),
+            updated_at: "2026-04-20T10:00:00Z".to_string(),
+            last_error: Some("boom".to_string()),
+        }],
+    };
+
+    let json = serde_json::to_value(payload).unwrap();
+    let object = json.as_object().unwrap();
+    let keys: std::collections::BTreeSet<_> = object.keys().map(String::as_str).collect();
+    let overview = json["overview"].as_object().unwrap();
+    let overview_keys: std::collections::BTreeSet<_> = overview.keys().map(String::as_str).collect();
+    let item = json["items"][0].as_object().unwrap();
+    let item_keys: std::collections::BTreeSet<_> = item.keys().map(String::as_str).collect();
+
+    assert_eq!(keys, std::collections::BTreeSet::from(["items", "overview"]));
+    assert_eq!(
+        overview_keys,
+        std::collections::BTreeSet::from([
+            "active_stage_label",
+            "completed_recent_count",
+            "failed_count",
+            "pending_count",
+            "running_count",
+        ])
+    );
+    assert_eq!(
+        item_keys,
+        std::collections::BTreeSet::from([
+            "last_error",
+            "repository_full_name",
+            "repository_id",
+            "status",
+            "task_id",
+            "task_kind",
+            "task_label",
+            "updated_at",
+        ])
+    );
+    assert_eq!(json["overview"]["active_stage_label"], "Running");
+    assert_eq!(json["items"][0]["task_label"], "Analyze Repository");
 }
 
 #[test]
@@ -214,6 +285,10 @@ fn analyze_repository_payload_serializes_no_work_state() {
             collections_count: 0,
             repositories_count: 0,
             failed_tasks_count: 0,
+            running_repositories_count: 0,
+            pending_repositories_count: 0,
+            failed_repositories_count: 0,
+            recent_completed_tasks_count: 0,
             total_tokens: 0,
             estimated_cost_usd: 0.0,
             github_login: None,

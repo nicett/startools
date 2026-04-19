@@ -22,6 +22,41 @@ pub struct StoredTask {
     pub last_error: Option<String>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TaskCenterFilter {
+    All,
+    Running,
+    Failed,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DashboardProgressCounts {
+    pub running_repositories_count: i64,
+    pub pending_repositories_count: i64,
+    pub failed_repositories_count: i64,
+    pub recent_completed_tasks_count: i64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TaskCenterOverviewCounts {
+    pub running_count: i64,
+    pub pending_count: i64,
+    pub failed_count: i64,
+    pub completed_recent_count: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TaskCenterRow {
+    pub task_id: i64,
+    pub task_kind: String,
+    pub task_label: String,
+    pub repository_id: Option<i64>,
+    pub repository_full_name: Option<String>,
+    pub status: String,
+    pub updated_at: String,
+    pub last_error: Option<String>,
+}
+
 pub(crate) fn task_kind_to_db_value(kind: TaskKind) -> &'static str {
     match kind {
         TaskKind::SyncStars => "sync_stars",
@@ -62,6 +97,15 @@ fn task_status_from_db_value(value: &str) -> AppResult<TaskStatus> {
     }
 }
 
+fn task_label_from_db_value(value: &str) -> String {
+    match value {
+        "sync_stars" => "Sync Stars".to_string(),
+        "analyze_repo" => "Analyze Repository".to_string(),
+        "build_repo_vector_index" => "Build Index".to_string(),
+        other => other.to_string(),
+    }
+}
+
 fn invalid_transition_error(action: &str, id: i64) -> AppError {
     AppError::Storage(format!(
         "cannot {action} task {id}: expected status = 'running' and row to exist"
@@ -69,6 +113,137 @@ fn invalid_transition_error(action: &str, id: i64) -> AppError {
 }
 
 impl Db {
+    pub async fn dashboard_progress_counts(
+        &self,
+        account_id: Option<i64>,
+    ) -> AppResult<DashboardProgressCounts> {
+        let Some(account_id) = account_id else {
+            return Ok(DashboardProgressCounts {
+                running_repositories_count: 0,
+                pending_repositories_count: 0,
+                failed_repositories_count: 0,
+                recent_completed_tasks_count: 0,
+            });
+        };
+
+        let (running_repositories_count, pending_repositories_count, failed_repositories_count) =
+            sqlx::query_as::<_, (i64, i64, i64)>(
+                r#"SELECT
+                    COALESCE(SUM(CASE WHEN t.status = 'running' THEN 1 ELSE 0 END), 0),
+                    COALESCE(SUM(CASE WHEN t.status = 'pending' THEN 1 ELSE 0 END), 0),
+                    COALESCE(SUM(CASE WHEN t.status = 'failed' THEN 1 ELSE 0 END), 0)
+                FROM tasks t
+                INNER JOIN repositories r
+                    ON r.id = CAST(json_extract(t.payload_json, '$.repository_id') AS INTEGER)
+                WHERE r.account_id = ?1
+                  AND t.kind IN ('analyze_repo', 'build_repo_vector_index')
+                  AND json_extract(t.payload_json, '$.repository_id') IS NOT NULL"#,
+            )
+            .bind(account_id)
+            .fetch_one(self.pool())
+            .await
+            .map_err(|err| {
+                AppError::Storage(format!(
+                    "load dashboard task progress counts for account {account_id}: {err}"
+                ))
+            })?;
+
+        let recent_completed_tasks_count = sqlx::query_scalar::<_, i64>(
+            r#"SELECT COUNT(*)
+            FROM tasks
+            WHERE status = 'succeeded'
+              AND completed_at >= datetime('now', '-24 hours')"#,
+        )
+        .fetch_one(self.pool())
+        .await
+        .map_err(|err| AppError::Storage(format!("load recent completed task count: {err}")))?;
+
+        Ok(DashboardProgressCounts {
+            running_repositories_count,
+            pending_repositories_count,
+            failed_repositories_count,
+            recent_completed_tasks_count,
+        })
+    }
+
+    pub async fn task_center_overview_counts(&self) -> AppResult<TaskCenterOverviewCounts> {
+        let (running_count, pending_count, failed_count) =
+            sqlx::query_as::<_, (i64, i64, i64)>(
+                r#"SELECT
+                    COALESCE(SUM(CASE WHEN status = 'running' THEN 1 ELSE 0 END), 0),
+                    COALESCE(SUM(CASE WHEN status = 'pending' THEN 1 ELSE 0 END), 0),
+                    COALESCE(SUM(CASE WHEN status = 'failed' THEN 1 ELSE 0 END), 0)
+                FROM tasks"#,
+            )
+            .fetch_one(self.pool())
+            .await
+            .map_err(|err| AppError::Storage(format!("load task center overview counts: {err}")))?;
+
+        let completed_recent_count = sqlx::query_scalar::<_, i64>(
+            r#"SELECT COUNT(*)
+            FROM tasks
+            WHERE status = 'succeeded'
+              AND completed_at >= datetime('now', '-24 hours')"#,
+        )
+        .fetch_one(self.pool())
+        .await
+        .map_err(|err| AppError::Storage(format!("load recent completed task count: {err}")))?;
+
+        Ok(TaskCenterOverviewCounts {
+            running_count,
+            pending_count,
+            failed_count,
+            completed_recent_count,
+        })
+    }
+
+    pub async fn task_center_rows(
+        &self,
+        filter: TaskCenterFilter,
+    ) -> AppResult<Vec<TaskCenterRow>> {
+        let status_clause = match filter {
+            TaskCenterFilter::All => "",
+            TaskCenterFilter::Running => "WHERE t.status = 'running'",
+            TaskCenterFilter::Failed => "WHERE t.status = 'failed'",
+        };
+        let sql = format!(
+            r#"SELECT
+                t.id,
+                t.kind,
+                t.status,
+                strftime('%Y-%m-%dT%H:%M:%SZ', t.updated_at),
+                t.last_error,
+                CAST(json_extract(t.payload_json, '$.repository_id') AS INTEGER) AS repository_id,
+                r.full_name
+            FROM tasks t
+            LEFT JOIN repositories r
+                ON r.id = CAST(json_extract(t.payload_json, '$.repository_id') AS INTEGER)
+            {status_clause}
+            ORDER BY t.updated_at DESC, t.id DESC"#,
+        );
+
+        let rows = sqlx::query_as::<_, (i64, String, String, String, Option<String>, Option<i64>, Option<String>)>(&sql)
+            .fetch_all(self.pool())
+            .await
+            .map_err(|err| AppError::Storage(format!("load task center rows: {err}")))?;
+
+        Ok(rows
+            .into_iter()
+            .map(|(task_id, task_kind, status, updated_at, last_error, repository_id, repository_full_name)| {
+                TaskCenterRow {
+                    task_id,
+                    task_label: task_label_from_db_value(&task_kind),
+                    task_kind,
+                    repository_id,
+                    repository_full_name,
+                    status,
+                    updated_at,
+                    last_error,
+                }
+            })
+            .collect())
+    }
+
     pub async fn enqueue_task(&self, input: NewTask) -> AppResult<i64> {
         let kind = task_kind_to_db_value(input.kind);
         let payload =

@@ -37,6 +37,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             commands::get_dashboard,
+            commands::get_task_center,
             commands::get_settings,
             commands::save_settings,
             commands::start_github_login,
