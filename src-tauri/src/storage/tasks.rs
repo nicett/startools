@@ -134,16 +134,24 @@ impl Db {
 
         let (running_repositories_count, pending_repositories_count, failed_repositories_count) =
             sqlx::query_as::<_, (i64, i64, i64)>(
-                r#"WITH repo_tasks AS (
+                r#"WITH validated_tasks AS (
                     SELECT DISTINCT
                         t.status AS status,
-                        CAST(json_extract(t.payload_json, '$.repository_id') AS INTEGER) AS repository_id
+                        CASE
+                            WHEN json_valid(t.payload_json) THEN CAST(json_extract(t.payload_json, '$.repository_id') AS INTEGER)
+                            ELSE NULL
+                        END AS repository_id
                     FROM tasks t
-                    INNER JOIN repositories r
-                        ON r.id = CAST(json_extract(t.payload_json, '$.repository_id') AS INTEGER)
+                    WHERE t.kind IN ('analyze_repo', 'build_repo_vector_index')
+                ),
+                repo_tasks AS (
+                    SELECT DISTINCT
+                        vt.status,
+                        vt.repository_id
+                    FROM validated_tasks vt
+                    INNER JOIN repositories r ON r.id = vt.repository_id
                     WHERE r.account_id = ?1
-                      AND t.kind IN ('analyze_repo', 'build_repo_vector_index')
-                      AND json_extract(t.payload_json, '$.repository_id') IS NOT NULL
+                      AND vt.repository_id IS NOT NULL
                 )
                 SELECT
                     COALESCE(COUNT(DISTINCT CASE WHEN status = 'running' THEN repository_id END), 0),
@@ -225,11 +233,17 @@ impl Db {
                 t.status,
                 strftime('%Y-%m-%dT%H:%M:%SZ', t.updated_at),
                 t.last_error,
-                CAST(json_extract(t.payload_json, '$.repository_id') AS INTEGER) AS repository_id,
+                CASE
+                    WHEN json_valid(t.payload_json) THEN CAST(json_extract(t.payload_json, '$.repository_id') AS INTEGER)
+                    ELSE NULL
+                END AS repository_id,
                 r.full_name
             FROM tasks t
             LEFT JOIN repositories r
-                ON r.id = CAST(json_extract(t.payload_json, '$.repository_id') AS INTEGER)
+                ON r.id = CASE
+                    WHEN json_valid(t.payload_json) THEN CAST(json_extract(t.payload_json, '$.repository_id') AS INTEGER)
+                    ELSE NULL
+                END
             {status_clause}
             ORDER BY t.updated_at DESC, t.id DESC"#,
         );

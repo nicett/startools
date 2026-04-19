@@ -337,6 +337,11 @@ async fn dashboard_recent_completed_tasks_counts_successes_within_24_hours() {
         .unwrap();
     db.claim_task(recent_task_id).await.unwrap();
     db.mark_task_succeeded(recent_task_id).await.unwrap();
+    sqlx::query("UPDATE tasks SET completed_at = datetime('now', '-2 hours'), updated_at = datetime('now', '-2 hours') WHERE id = ?1")
+        .bind(recent_task_id)
+        .execute(db.pool())
+        .await
+        .unwrap();
 
     let old_task_id = db
         .enqueue_task(NewTask {
@@ -347,8 +352,7 @@ async fn dashboard_recent_completed_tasks_counts_successes_within_24_hours() {
         .unwrap();
     db.claim_task(old_task_id).await.unwrap();
     db.mark_task_succeeded(old_task_id).await.unwrap();
-    sqlx::query("UPDATE tasks SET completed_at = ?1, updated_at = ?1 WHERE id = ?2")
-        .bind("2026-04-15 00:00:00")
+    sqlx::query("UPDATE tasks SET completed_at = datetime('now', '-2 days'), updated_at = datetime('now', '-2 days') WHERE id = ?1")
         .bind(old_task_id)
         .execute(db.pool())
         .await
@@ -357,4 +361,56 @@ async fn dashboard_recent_completed_tasks_counts_successes_within_24_hours() {
     let payload = load_dashboard_payload(&db).await.unwrap();
 
     assert_eq!(payload.recent_completed_tasks_count, 1);
+}
+
+#[tokio::test]
+async fn malformed_payload_json_is_skipped_by_dashboard_and_shown_safely_in_task_center() {
+    let db = Db::in_memory().await.unwrap();
+    let account_id = db.upsert_account("octo", "token").await.unwrap();
+    let repository_id = db
+        .upsert_repository(sample_repository_input(
+            account_id,
+            101,
+            "octo",
+            "startools",
+        ))
+        .await
+        .unwrap();
+
+    let valid_task_id = db
+        .enqueue_task(NewTask {
+            kind: TaskKind::AnalyzeRepo,
+            payload: json!({ "repository_id": repository_id }),
+        })
+        .await
+        .unwrap();
+    db.claim_task(valid_task_id).await.unwrap();
+
+    sqlx::query(
+        "INSERT INTO tasks (kind, status, payload_json, retry_count, created_at, updated_at) VALUES ('analyze_repo', 'running', '{bad json', 0, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)",
+    )
+    .execute(db.pool())
+    .await
+    .unwrap();
+
+    let dashboard = load_dashboard_payload(&db).await.unwrap();
+    assert_eq!(dashboard.running_repositories_count, 1);
+
+    let task_center = get_task_center_payload(
+        &db,
+        TaskCenterInput {
+            filter: "all".to_string(),
+        },
+    )
+    .await
+    .unwrap();
+
+    let malformed_item = task_center
+        .items
+        .iter()
+        .find(|item| item.task_id != valid_task_id && item.task_kind == "analyze_repo")
+        .unwrap();
+    assert_eq!(malformed_item.repository_id, None);
+    assert_eq!(malformed_item.repository_full_name, None);
+    assert_eq!(malformed_item.task_label, "Analyze Repository");
 }
