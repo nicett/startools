@@ -1,0 +1,151 @@
+﻿import { cleanup, render, screen } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
+
+import { TaskCenterPage } from "../components/TaskCenterPage";
+import i18n from "../i18n";
+import type { TaskCenterPayload } from "../types";
+
+const payload: TaskCenterPayload = {
+  overview: {
+    running_count: 3,
+    pending_count: 5,
+    failed_count: 2,
+    completed_recent_count: 7,
+    active_stage_label: "Running",
+  },
+  items: [
+    {
+      task_id: 11,
+      task_kind: "sync_stars",
+      task_label: "Sync stars",
+      repository_id: 101,
+      repository_full_name: "tauri-apps/tauri",
+      status: "running",
+      updated_at: "2026-04-20T01:30:00Z",
+      last_error: null,
+    },
+    {
+      task_id: 12,
+      task_kind: "analyze_repository",
+      task_label: "Analyze repository",
+      repository_id: null,
+      repository_full_name: null,
+      status: "failed",
+      updated_at: "2026-04-20T01:10:00Z",
+      last_error: "Task failed after retry limit.",
+    },
+  ],
+};
+
+beforeEach(async () => {
+  await i18n.changeLanguage("en");
+});
+
+afterEach(() => {
+  cleanup();
+});
+
+test("renders task center overview and task rows", () => {
+  render(
+    <TaskCenterPage
+      filter="all"
+      isLoading={false}
+      errorMessage={null}
+      payload={payload}
+      onFilterChange={vi.fn()}
+    />,
+  );
+
+  expect(screen.getByText("Active stage: Running")).toBeInTheDocument();
+  expect(screen.getByText("Running", { selector: "dt" })).toBeInTheDocument();
+  expect(screen.getByText("Pending", { selector: "dt" })).toBeInTheDocument();
+  expect(screen.getByText("Failed", { selector: "dt" })).toBeInTheDocument();
+  expect(screen.getByText("Recently Completed", { selector: "dt" })).toBeInTheDocument();
+  expect(screen.getByText("3", { selector: "dd" })).toBeInTheDocument();
+  expect(screen.getByText("5", { selector: "dd" })).toBeInTheDocument();
+  expect(screen.getByText("2", { selector: "dd" })).toBeInTheDocument();
+  expect(screen.getByText("7", { selector: "dd" })).toBeInTheDocument();
+  expect(screen.getByText("Sync stars")).toBeInTheDocument();
+  expect(screen.getByText("tauri-apps/tauri")).toBeInTheDocument();
+  expect(screen.getByText("Task failed after retry limit.")).toBeInTheDocument();
+  expect(screen.getByText("No repository")).toBeInTheDocument();
+});
+
+test("calls filter change when task center filter buttons are clicked", async () => {
+  const user = userEvent.setup();
+  const onFilterChange = vi.fn();
+
+  render(
+    <TaskCenterPage
+      filter="all"
+      isLoading={false}
+      errorMessage={null}
+      payload={payload}
+      onFilterChange={onFilterChange}
+    />,
+  );
+
+  await user.click(screen.getByRole("button", { name: "Running" }));
+  await user.click(screen.getByRole("button", { name: "Failed" }));
+
+  expect(onFilterChange).toHaveBeenCalledWith("running");
+  expect(onFilterChange).toHaveBeenCalledWith("failed");
+});
+
+test("renders loading, error, and no payload states", () => {
+  const { rerender } = render(
+    <TaskCenterPage
+      filter="all"
+      isLoading={true}
+      errorMessage={null}
+      payload={null}
+      onFilterChange={vi.fn()}
+    />,
+  );
+
+  expect(screen.getByText("Loading task center...")).toBeInTheDocument();
+
+  rerender(
+    <TaskCenterPage
+      filter="all"
+      isLoading={false}
+      errorMessage="Failed to load task center data."
+      payload={null}
+      onFilterChange={vi.fn()}
+    />,
+  );
+
+  expect(screen.getByText("Failed to load task center data.")).toBeInTheDocument();
+
+  rerender(
+    <TaskCenterPage
+      filter="all"
+      isLoading={false}
+      errorMessage={null}
+      payload={null}
+      onFilterChange={vi.fn()}
+    />,
+  );
+
+  expect(screen.getByText("No task data available yet.")).toBeInTheDocument();
+});
+
+test("renders zh-CN copy for overview and filters", async () => {
+  await i18n.changeLanguage("zh-CN");
+
+  render(
+    <TaskCenterPage
+      filter="all"
+      isLoading={false}
+      errorMessage={null}
+      payload={payload}
+      onFilterChange={vi.fn()}
+    />,
+  );
+
+  expect(screen.getByRole("button", { name: "全部" })).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "运行中" })).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "失败" })).toBeInTheDocument();
+  expect(screen.getByText("最近完成", { selector: "dt" })).toBeInTheDocument();
+});

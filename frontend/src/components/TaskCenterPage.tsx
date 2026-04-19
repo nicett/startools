@@ -1,0 +1,136 @@
+﻿import type { ReactNode } from "react";
+import { useTranslation } from "react-i18next";
+
+import type { TaskCenterFilter, TaskCenterPayload } from "../types";
+
+interface TaskCenterPageProps {
+  filter: TaskCenterFilter;
+  isLoading: boolean;
+  errorMessage?: string | null;
+  payload: TaskCenterPayload | null;
+  onFilterChange: (filter: TaskCenterFilter) => void;
+}
+
+const filterButtonClassName =
+  "inline-flex min-h-8 items-center rounded-md border px-3 text-sm font-medium transition-colors hover:bg-muted";
+
+export function TaskCenterPage({
+  filter,
+  isLoading,
+  errorMessage = null,
+  payload,
+  onFilterChange,
+}: TaskCenterPageProps) {
+  const { t } = useTranslation();
+  const filterOptions: Array<{ value: TaskCenterFilter; label: string }> = [
+    { value: "all", label: t("tasks.filters.all") },
+    { value: "running", label: t("tasks.filters.running") },
+    { value: "failed", label: t("tasks.filters.failed") },
+  ];
+
+  return (
+    <section className="grid gap-4">
+      <header className="grid gap-3">
+        <div className="flex flex-wrap items-end justify-between gap-3">
+          <h2 className="text-xl font-semibold">{t("tasks.title")}</h2>
+          {payload ? (
+            <p className="text-sm text-muted-foreground">
+              {t("tasks.activeStage", { value: payload.overview.active_stage_label })}
+            </p>
+          ) : null}
+        </div>
+
+        {payload ? (
+          <dl className="grid gap-3 md:grid-cols-4">
+            <Metric label={t("tasks.overview.running")} value={payload.overview.running_count} />
+            <Metric label={t("tasks.overview.pending")} value={payload.overview.pending_count} />
+            <Metric label={t("tasks.overview.failed")} value={payload.overview.failed_count} />
+            <Metric
+              label={t("tasks.overview.completed")}
+              value={payload.overview.completed_recent_count}
+            />
+          </dl>
+        ) : null}
+      </header>
+
+      <div className="flex flex-wrap items-center gap-2">
+        {filterOptions.map((option) => (
+          <button
+            key={option.value}
+            aria-pressed={filter === option.value}
+            className={`${filterButtonClassName} ${
+              filter === option.value ? "border-foreground bg-muted" : "bg-background"
+            }`}
+            onClick={() => onFilterChange(option.value)}
+            type="button"
+          >
+            {option.label}
+          </button>
+        ))}
+      </div>
+
+      {isLoading ? <p className="text-sm text-muted-foreground">{t("tasks.loading")}</p> : null}
+      {!isLoading && errorMessage ? <p className="text-sm text-destructive">{errorMessage}</p> : null}
+      {!isLoading && !errorMessage && payload ? (
+        <div className="overflow-hidden rounded-md border">
+          <table className="w-full border-separate border-spacing-0 text-sm">
+            <thead>
+              <tr className="border-b bg-muted/30 text-left text-xs uppercase tracking-wide text-muted-foreground">
+                <Th>{t("tasks.task")}</Th>
+                <Th>{t("tasks.status")}</Th>
+                <Th>{t("tasks.updatedAt")}</Th>
+                <Th>{t("tasks.lastError")}</Th>
+              </tr>
+            </thead>
+            <tbody>
+              {payload.items.map((item) => (
+                <tr key={item.task_id} className="border-b align-top last:border-b-0">
+                  <Td>
+                    <div className="grid gap-1">
+                      <div className="font-medium text-foreground">{item.task_label}</div>
+                      <div className="text-xs text-muted-foreground">
+                        {item.repository_full_name ?? t("tasks.repositoryFallback")}
+                      </div>
+                    </div>
+                  </Td>
+                  <Td>{statusLabel(item.status, t)}</Td>
+                  <Td>{item.updated_at}</Td>
+                  <Td>
+                    <span className={item.last_error ? "text-destructive" : "text-muted-foreground"}>
+                      {item.last_error ?? t("tasks.noError")}
+                    </span>
+                  </Td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      ) : null}
+
+      {!isLoading && !errorMessage && !payload ? (
+        <p className="text-sm text-muted-foreground">{t("tasks.empty")}</p>
+      ) : null}
+    </section>
+  );
+}
+
+function Metric({ label, value }: { label: string; value: number }) {
+  return (
+    <div className="grid gap-1 rounded-md border bg-card px-3 py-2">
+      <dt className="text-xs uppercase tracking-wide text-muted-foreground">{label}</dt>
+      <dd className="text-lg font-semibold">{value}</dd>
+    </div>
+  );
+}
+
+function Th({ children }: { children: string }) {
+  return <th className="border-b px-3 py-2 font-medium">{children}</th>;
+}
+
+function Td({ children }: { children: ReactNode }) {
+  return <td className="border-b px-3 py-3 align-top last:border-b-0">{children}</td>;
+}
+
+function statusLabel(status: TaskCenterPayload["items"][number]["status"], t: (key: string) => string) {
+  return t(`tasks.statuses.${status}`);
+}

@@ -754,3 +754,69 @@ zhFinder["evidence"] = {
     summary: "\u5df2\u4fdd\u5b58\u6458\u8981",
   },
 };
+const enTasks = resources.en.translation as Record<string, unknown>;
+enTasks["tasks"] = {
+  title: "Task Center",
+  overview: {
+    running: "Running",
+    pending: "Pending",
+    failed: "Failed",
+    completed: "Recently Completed",
+  },
+  activeStage: "Active stage: {{value}}",
+  filters: {
+    all: "All",
+    running: "Running",
+    failed: "Failed",
+  },
+  loading: "Loading task center...",
+  empty: "No task data available yet.",
+  repositoryFallback: "No repository",
+  status: "Status",
+  updatedAt: "Updated",
+  lastError: "Last error",
+  noError: "No error",
+  statuses: {
+    pending: "Pending",
+    running: "Running",
+    failed: "Failed",
+    succeeded: "Succeeded",
+    paused: "Paused",
+  },
+};
+
+const zhTasks = resources["zh-CN"].translation as Record<string, unknown>;
+zhTasks["tasks"] = {
+  title: "任务中心",
+  overview: {
+    running: "运行中",
+    pending: "待处理",
+    failed: "失败",
+    completed: "最近完成",
+  },
+  activeStage: "当前阶段：{{value}}",
+  filters: {
+    all: "全部",
+    running: "运行中",
+    failed: "失败",
+  },
+  loading: "正在加载任务中心...",
+  empty: "暂无任务数据。",
+  repositoryFallback: "无仓库",
+  status: "状态",
+  updatedAt: "更新时间",
+  lastError: "最后错误",
+  noError: "无",
+  statuses: {
+    pending: "待处理",
+    running: "运行中",
+    failed: "失败",
+    succeeded: "成功",
+    paused: "已暂停",
+  },
+};
+const enTasksObject = enTasks["tasks"] as Record<string, unknown>;
+enTasksObject["task"] = "Task";
+
+const zhTasksObject = zhTasks["tasks"] as Record<string, unknown>;
+zhTasksObject["task"] = "任务";

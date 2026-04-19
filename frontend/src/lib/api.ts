@@ -1,4 +1,4 @@
-import { invoke } from "@tauri-apps/api/core";
+﻿import { invoke } from "@tauri-apps/api/core";
 import type {
   AiFinderInput,
   AiFinderPayload,
@@ -12,6 +12,8 @@ import type {
   SaveSettingsInput,
   SettingsPayload,
   SyncStarsResult,
+  TaskCenterFilter,
+  TaskCenterPayload,
 } from "../types";
 
 export function hasTauriRuntime(): boolean {
@@ -20,6 +22,14 @@ export function hasTauriRuntime(): boolean {
 
 export function getDashboard(): Promise<DashboardPayload> {
   return invoke<DashboardPayload>("get_dashboard");
+}
+
+export function getTaskCenter(filter?: TaskCenterFilter): Promise<TaskCenterPayload> {
+  return invoke<TaskCenterPayload>("get_task_center", {
+    input: {
+      filter: filter ?? "all",
+    },
+  });
 }
 
 export function getSettings(): Promise<SettingsPayload> {

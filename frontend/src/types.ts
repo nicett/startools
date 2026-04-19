@@ -1,4 +1,4 @@
-export interface CollectionSummary {
+﻿export interface CollectionSummary {
   id: number;
   title: string;
   description: string;
@@ -24,10 +24,40 @@ export interface DashboardPayload {
   collections_count: number;
   repositories_count: number;
   failed_tasks_count: number;
+  running_repositories_count: number;
+  pending_repositories_count: number;
+  failed_repositories_count: number;
+  recent_completed_tasks_count: number;
   total_tokens: number;
   estimated_cost_usd: number;
   github_login: string | null;
   last_synced_at: string | null;
+}
+
+export type TaskCenterFilter = "all" | "running" | "failed";
+
+export interface TaskCenterOverview {
+  running_count: number;
+  pending_count: number;
+  failed_count: number;
+  completed_recent_count: number;
+  active_stage_label: string;
+}
+
+export interface TaskCenterItem {
+  task_id: number;
+  task_kind: string;
+  task_label: string;
+  repository_id: number | null;
+  repository_full_name: string | null;
+  status: "pending" | "running" | "failed" | "succeeded" | "paused";
+  updated_at: string;
+  last_error: string | null;
+}
+
+export interface TaskCenterPayload {
+  overview: TaskCenterOverview;
+  items: TaskCenterItem[];
 }
 
 export interface SettingsPayload {
