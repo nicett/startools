@@ -106,6 +106,8 @@ export function App() {
   const currentLocale = normalizeLocale(i18n.resolvedLanguage ?? i18n.language);
   const formattedStatusMessage = formatMessage(t, statusMessage);
   const formattedCurrentStage = t(currentStage.key, currentStage.values);
+  const toolbarCurrentStage =
+    currentStage.key === "app.githubConnected" ? null : formattedCurrentStage;
 
   useEffect(() => {
     if (!tauriRuntime) {
@@ -307,9 +309,7 @@ export function App() {
       setSettings(nextSettings);
       setCurrentStage({ key: "app.connectGithubPrompt" });
       setStatusMessage(
-        currentLocale === "zh-CN"
-          ? "\u5df2\u65ad\u5f00 GitHub \u8fde\u63a5"
-          : "GitHub disconnected",
+        currentLocale === "zh-CN" ? "\u5df2\u9000\u51fa\u767b\u5f55" : "Signed out",
       );
     } catch (error) {
       setStatusMessage(getErrorMessage(error));
@@ -520,7 +520,7 @@ export function App() {
             <div className="min-w-0 md:col-span-2 xl:col-span-1">
               <WorkspaceToolbarStatus
                 currentLocale={currentLocale}
-                currentStage={formattedCurrentStage}
+                currentStage={toolbarCurrentStage}
                 estimatedCostUsd={dashboard.estimated_cost_usd}
                 failedTasksCount={dashboard.failed_tasks_count}
                 githubConfigured={settings.github_configured}
@@ -530,7 +530,6 @@ export function App() {
                 lastSyncedAt={dashboard.last_synced_at}
                 onConnectGitHub={handleGitHubLogin}
                 onDisconnectGitHub={handleDisconnectGitHub}
-                onSwitchGitHubAccount={handleGitHubLogin}
                 onSyncStars={handleSyncStars}
                 repositoriesCount={dashboard.repositories_count}
                 statusMessage={formattedStatusMessage}
@@ -547,8 +546,8 @@ export function App() {
                 }}
                 value={currentLocale}
               >
-                <option value="zh-CN">{t("home.topBar.localeZhCn")}</option>
-                <option value="en">{t("home.topBar.localeEn")}</option>
+                <option value="zh-CN">中文</option>
+                <option value="en">EN</option>
               </select>
             </div>
           </header>

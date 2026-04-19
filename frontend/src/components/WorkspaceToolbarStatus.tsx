@@ -15,7 +15,7 @@ import { formatUsd } from "../lib/format";
 
 interface WorkspaceToolbarStatusProps {
   currentLocale: AppLocale;
-  currentStage: string;
+  currentStage: string | null;
   failedTasksCount: number;
   githubConfigured: boolean;
   githubLogin: string | null;
@@ -24,7 +24,6 @@ interface WorkspaceToolbarStatusProps {
   lastSyncedAt: string | null;
   onConnectGitHub: () => void;
   onDisconnectGitHub: () => void;
-  onSwitchGitHubAccount: () => void;
   onSyncStars: () => void;
   repositoriesCount: number;
   statusMessage: string | null;
@@ -49,7 +48,6 @@ export function WorkspaceToolbarStatus({
   lastSyncedAt,
   onConnectGitHub,
   onDisconnectGitHub,
-  onSwitchGitHubAccount,
   onSyncStars,
   repositoriesCount,
   statusMessage,
@@ -67,10 +65,8 @@ export function WorkspaceToolbarStatus({
     : isSigningIn
       ? t("settings.waitingForBrowser")
       : t("settings.connectGitHub");
-  const switchAccountLabel =
-    currentLocale === "zh-CN" ? "\u5207\u6362\u8d26\u53f7" : t("settings.switchGitHubAccount");
-  const disconnectLabel =
-    currentLocale === "zh-CN" ? "\u65ad\u5f00 GitHub" : t("settings.disconnectGitHub");
+  const signOutLabel = currentLocale === "zh-CN" ? "\u9000\u51fa\u767b\u5f55" : "Sign out";
+  const hasStatusLine = Boolean(currentStage || statusMessage);
 
   return (
     <section
@@ -93,12 +89,19 @@ export function WorkspaceToolbarStatus({
               label={formatSyncSummary(t, currentLocale, lastSyncedAt)}
             />
           </div>
-          <p className="mt-1 min-w-0 truncate text-xs">
-            <span className="font-medium text-foreground">{currentStage}</span>
-            {statusMessage ? (
-              <span className="text-muted-foreground"> - {statusMessage}</span>
-            ) : null}
-          </p>
+          {hasStatusLine ? (
+            <p className="mt-1 min-w-0 truncate text-xs">
+              {currentStage ? (
+                <span className="font-medium text-foreground">{currentStage}</span>
+              ) : null}
+              {statusMessage ? (
+                <span className="text-muted-foreground">
+                  {currentStage ? " - " : ""}
+                  {statusMessage}
+                </span>
+              ) : null}
+            </p>
+          ) : null}
 
           <dl className="mt-2 grid shrink-0 grid-cols-2 gap-1.5 sm:grid-cols-4">
             <ToolbarMetric
@@ -140,24 +143,14 @@ export function WorkspaceToolbarStatus({
           </button>
 
           {githubConfigured ? (
-            <>
-              <button
-                className={secondaryActionButtonClassName}
-                disabled={isSigningIn || isSyncing}
-                onClick={onSwitchGitHubAccount}
-                type="button"
-              >
-                {switchAccountLabel}
-              </button>
-              <button
-                className={secondaryActionButtonClassName}
-                disabled={isSigningIn || isSyncing}
-                onClick={onDisconnectGitHub}
-                type="button"
-              >
-                {disconnectLabel}
-              </button>
-            </>
+            <button
+              className={secondaryActionButtonClassName}
+              disabled={isSigningIn || isSyncing}
+              onClick={onDisconnectGitHub}
+              type="button"
+            >
+              {signOutLabel}
+            </button>
           ) : null}
         </div>
       </div>

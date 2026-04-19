@@ -233,7 +233,10 @@ describe("App home shell", () => {
     const status = within(toolbar).getByRole("region", { name: "Workspace status" });
     expect(status).toBeInTheDocument();
     expect(within(status).getByRole("button", { name: "Connect GitHub" })).toBeInTheDocument();
-    expect(within(toolbar).getByRole("combobox", { name: "Language" })).toBeInTheDocument();
+    const localeSelect = within(toolbar).getByRole("combobox", { name: "Language" });
+    expect(localeSelect).toBeInTheDocument();
+    expect(within(localeSelect).getByRole("option", { name: "中文" })).toBeInTheDocument();
+    expect(within(localeSelect).getByRole("option", { name: "EN" })).toBeInTheDocument();
   });
 
   it("opens settings as a standalone view and keeps navigation responsible for returning home", async () => {
@@ -437,22 +440,7 @@ describe("App home shell", () => {
     expect(apiMocks.startGitHubLogin).not.toHaveBeenCalled();
   });
 
-  it("starts GitHub login when switching accounts from workspace status", async () => {
-    const user = userEvent.setup();
-    apiMocks.hasTauriRuntime.mockReturnValue(true);
-    apiMocks.getSettings.mockResolvedValue(connectedSettings);
-    apiMocks.getDashboard.mockResolvedValue(connectedDashboard);
-
-    render(<App />);
-
-    const status = await screen.findByRole("region", { name: "Workspace status" });
-    await user.click(within(status).getByRole("button", { name: "Switch account" }));
-
-    await waitFor(() => expect(apiMocks.startGitHubLogin).toHaveBeenCalledTimes(1));
-    expect(apiMocks.syncGitHubStars).not.toHaveBeenCalled();
-  });
-
-  it("disconnects GitHub from workspace status and returns to the disconnected state", async () => {
+  it("signs out GitHub from workspace status and returns to the disconnected state", async () => {
     const user = userEvent.setup();
     apiMocks.hasTauriRuntime.mockReturnValue(true);
     apiMocks.getSettings.mockResolvedValue(connectedSettings);
@@ -465,7 +453,7 @@ describe("App home shell", () => {
     render(<App />);
 
     const status = await screen.findByRole("region", { name: "Workspace status" });
-    await user.click(within(status).getByRole("button", { name: "Disconnect GitHub" }));
+    await user.click(within(status).getByRole("button", { name: "Sign out" }));
 
     await waitFor(() =>
       expect(apiMocks.saveSettings).toHaveBeenCalledWith({ github_token: "" }),
@@ -473,6 +461,18 @@ describe("App home shell", () => {
     expect(await within(status).findByText("GitHub: Not connected")).toBeInTheDocument();
     expect(within(status).getByRole("button", { name: "Connect GitHub" })).toBeInTheDocument();
     expect(within(status).queryByRole("button", { name: "Sync Stars" })).not.toBeInTheDocument();
+  });
+
+  it("does not repeat a generic connected stage message in workspace status", async () => {
+    apiMocks.hasTauriRuntime.mockReturnValue(true);
+    apiMocks.getSettings.mockResolvedValue(connectedSettings);
+    apiMocks.getDashboard.mockResolvedValue(connectedDashboard);
+
+    render(<App />);
+
+    const status = await screen.findByRole("region", { name: "Workspace status" });
+    expect(within(status).queryByText("GitHub is connected")).not.toBeInTheDocument();
+    expect(within(status).queryByText("GitHub 已连接")).not.toBeInTheDocument();
   });
 
   it("shows workspace status in the top toolbar instead of a separate content card", async () => {
@@ -492,8 +492,8 @@ describe("App home shell", () => {
     const status = await within(toolbar).findByRole("region", { name: "Workspace status" });
     expect(within(status).getByText("GitHub: octo")).toBeInTheDocument();
     expect(within(status).getByRole("button", { name: "Sync Stars" })).toBeInTheDocument();
-    expect(within(status).getByRole("button", { name: "Switch account" })).toBeInTheDocument();
-    expect(within(status).getByRole("button", { name: "Disconnect GitHub" })).toBeInTheDocument();
+    expect(within(status).queryByRole("button", { name: "Switch account" })).not.toBeInTheDocument();
+    expect(within(status).getByRole("button", { name: "Sign out" })).toBeInTheDocument();
     expect(within(status).getByText("Stars")).toBeInTheDocument();
     expect(within(status).getByText("699")).toBeInTheDocument();
     expect(within(status).getByText("Tokens")).toBeInTheDocument();
@@ -575,5 +575,7 @@ describe("App home shell", () => {
 
     expect(screen.getByRole("heading", { name: "Settings" })).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Back to home" })).not.toBeInTheDocument();
+    expect(screen.getByRole("option", { name: "EN" })).toBeInTheDocument();
+    expect(screen.getByRole("option", { name: "\u4e2d\u6587" })).toBeInTheDocument();
   });
 });
