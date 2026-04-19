@@ -1,6 +1,7 @@
 pub mod ai_finder;
 pub mod lancedb_store;
 pub mod models;
+pub mod repository_indexer;
 
 pub use lancedb_store::{
     LanceDbVectorStore, VectorSearchHit, VectorStore, VectorStoreConfig, VectorUpsert,

@@ -156,6 +156,7 @@ pub async fn run(pool: &SqlitePool) -> AppResult<()> {
                 'sync_stars',
                 'fetch_repo_context',
                 'analyze_repo',
+                'build_repo_vector_index',
                 'embed_repo_analysis',
                 'embed_readme_summary',
                 'generate_collections',
@@ -239,6 +240,7 @@ pub async fn run(pool: &SqlitePool) -> AppResult<()> {
     ensure_column(pool, "repositories", "has_pages", "INTEGER").await?;
     ensure_column(pool, "app_settings", "github_client_id", "TEXT").await?;
     ensure_column(pool, "app_settings", "github_client_secret", "TEXT").await?;
+    ensure_task_kind_constraint(pool).await?;
     backfill_repository_metadata(pool).await?;
 
     Ok(())
@@ -337,4 +339,111 @@ async fn table_columns(
         .into_iter()
         .map(|(_, name, _, _, _, _)| name)
         .collect())
+}
+
+async fn ensure_task_kind_constraint(pool: &SqlitePool) -> AppResult<()> {
+    let create_sql = sqlx::query_as::<_, (Option<String>,)>(
+        "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'tasks'",
+    )
+    .fetch_optional(pool)
+    .await
+    .map_err(|err| AppError::Storage(format!("load tasks table schema: {err}")))?
+    .and_then(|(sql,)| sql);
+
+    let Some(create_sql) = create_sql else {
+        return Ok(());
+    };
+
+    if create_sql.contains("'build_repo_vector_index'") {
+        return Ok(());
+    }
+
+    let mut tx = pool.begin().await.map_err(|err| {
+        AppError::Storage(format!("begin tasks table constraint migration: {err}"))
+    })?;
+
+    sqlx::query(
+        r#"CREATE TABLE tasks__rebuilt (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            kind TEXT NOT NULL CHECK (kind IN (
+                'sync_stars',
+                'fetch_repo_context',
+                'analyze_repo',
+                'build_repo_vector_index',
+                'embed_repo_analysis',
+                'embed_readme_summary',
+                'generate_collections',
+                'summarize_collection',
+                'embed_collection_summary'
+            )),
+            status TEXT NOT NULL CHECK (status IN (
+                'pending',
+                'running',
+                'succeeded',
+                'failed',
+                'paused'
+            )),
+            payload_json TEXT NOT NULL,
+            retry_count INTEGER NOT NULL DEFAULT 0,
+            last_error TEXT,
+            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            started_at TEXT,
+            completed_at TEXT
+        )"#,
+    )
+    .execute(&mut *tx)
+    .await
+    .map_err(|err| AppError::Storage(format!("create rebuilt tasks table: {err}")))?;
+
+    sqlx::query(
+        r#"INSERT INTO tasks__rebuilt (
+            id,
+            kind,
+            status,
+            payload_json,
+            retry_count,
+            last_error,
+            created_at,
+            updated_at,
+            started_at,
+            completed_at
+        )
+        SELECT
+            id,
+            kind,
+            status,
+            payload_json,
+            retry_count,
+            last_error,
+            created_at,
+            updated_at,
+            started_at,
+            completed_at
+        FROM tasks"#,
+    )
+    .execute(&mut *tx)
+    .await
+    .map_err(|err| AppError::Storage(format!("copy tasks rows into rebuilt table: {err}")))?;
+
+    sqlx::query("DROP TABLE tasks")
+        .execute(&mut *tx)
+        .await
+        .map_err(|err| AppError::Storage(format!("drop old tasks table: {err}")))?;
+
+    sqlx::query("ALTER TABLE tasks__rebuilt RENAME TO tasks")
+        .execute(&mut *tx)
+        .await
+        .map_err(|err| AppError::Storage(format!("rename rebuilt tasks table: {err}")))?;
+
+    sqlx::query("CREATE INDEX IF NOT EXISTS idx_tasks_status_id ON tasks(status, id)")
+        .execute(&mut *tx)
+        .await
+        .map_err(|err| AppError::Storage(format!("recreate tasks status index: {err}")))?;
+
+    tx.commit().await.map_err(|err| {
+        AppError::Storage(format!("commit tasks table constraint migration: {err}"))
+    })?;
+
+    Ok(())
 }

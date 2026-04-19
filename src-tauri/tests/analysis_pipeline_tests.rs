@@ -1,10 +1,10 @@
 use async_trait::async_trait;
-use std::sync::{Arc, Mutex};
 use startools_lib::ai::{AiResponse, RepoAnalysisInput, RepoAnalysisOutput, RepoAnalyzer};
 use startools_lib::analysis::analyze_repository;
-use startools_lib::domain::UsageRecord;
+use startools_lib::domain::{TaskKind, UsageRecord};
 use startools_lib::error::AppError;
 use startools_lib::storage::{Db, RepositoryInput};
+use std::sync::{Arc, Mutex};
 
 fn sample_repository_input(account_id: i64, github_id: i64) -> RepositoryInput {
     RepositoryInput {
@@ -162,7 +162,10 @@ async fn repository_analysis_uses_enriched_repository_metadata_as_analyzer_input
     assert_eq!(captured.owner, "tauri-apps");
     assert_eq!(captured.name, "tauri");
     assert_eq!(captured.description.as_deref(), Some("Desktop apps"));
-    assert_eq!(captured.topics, vec!["ai".to_string(), "desktop".to_string()]);
+    assert_eq!(
+        captured.topics,
+        vec!["ai".to_string(), "desktop".to_string()]
+    );
     assert_eq!(captured.primary_language.as_deref(), Some("Rust"));
     assert_eq!(captured.license.as_deref(), Some("Apache-2.0"));
     assert_eq!(captured.stars, 123);
@@ -372,4 +375,27 @@ async fn repository_analysis_records_provider_and_model_from_analyzer() {
 
     assert_eq!(row.0, "anthropic");
     assert_eq!(row.1, "claude-test");
+}
+
+#[tokio::test]
+async fn repository_analysis_enqueues_build_repo_vector_index_after_success() {
+    let db = Db::in_memory().await.unwrap();
+    let repo_id = seed_repo(&db).await;
+
+    analyze_repository(
+        &db,
+        &MockAnalyzer {
+            output: sample_output("Desktop app framework", 92),
+            usage: Some(sample_usage()),
+            provider: "mock",
+            model: "mock",
+        },
+        repo_id,
+    )
+    .await
+    .unwrap();
+
+    let task = db.claim_next_task().await.unwrap().unwrap();
+    assert_eq!(task.kind, TaskKind::BuildRepoVectorIndex);
+    assert_eq!(task.payload["repository_id"], repo_id);
 }

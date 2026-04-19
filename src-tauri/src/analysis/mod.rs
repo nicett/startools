@@ -2,6 +2,7 @@ pub mod collections;
 
 use crate::ai::{RepoAnalysisInput, RepoAnalyzer};
 use crate::error::{AppError, AppResult};
+use crate::search::repository_indexer::enqueue_repository_vector_index_if_needed;
 use crate::storage::{Db, UsageInput};
 
 pub use collections::{upsert_collection_draft, CollectionDraft, CollectionItemDraft};
@@ -43,6 +44,7 @@ pub async fn analyze_repository<A: RepoAnalyzer>(
     });
     db.save_repo_analysis_result(repository_id, &response.output, usage_input)
         .await?;
+    enqueue_repository_vector_index_if_needed(db, repository_id).await?;
 
     Ok(())
 }
