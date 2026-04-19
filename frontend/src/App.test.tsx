@@ -461,7 +461,8 @@ describe("App home shell", () => {
     await waitFor(() =>
       expect(apiMocks.saveSettings).toHaveBeenCalledWith({ github_token: "" }),
     );
-    expect(await within(status).findByText("GitHub: Not connected")).toBeInTheDocument();
+    expect(await within(status).findByText(/^GitHub$/)).toBeInTheDocument();
+    expect(within(status).queryByText("GitHub: Not connected")).not.toBeInTheDocument();
     expect(within(status).getByRole("button", { name: "Connect GitHub" })).toBeInTheDocument();
     expect(within(status).queryByRole("button", { name: "Sync Stars" })).not.toBeInTheDocument();
   });
@@ -510,6 +511,14 @@ describe("App home shell", () => {
     expect(screen.queryByText("Status")).not.toBeInTheDocument();
     expect(screen.queryByText("Starred repos")).not.toBeInTheDocument();
     expect(screen.queryByText("Signed in as octo")).not.toBeInTheDocument();
+  });
+
+  it("shows GitHub identity and connection state without repeating the disconnected label", () => {
+    render(<App />);
+
+    const status = screen.getByRole("region", { name: "Workspace status" });
+    expect(within(status).getByText(/^GitHub$/)).toBeInTheDocument();
+    expect(within(status).queryByText("GitHub: Not connected")).not.toBeInTheDocument();
   });
 
   it("uses clear simplified chinese labels in the toolbar workspace status", async () => {

@@ -55,9 +55,9 @@ export function WorkspaceToolbarStatus({
   estimatedCostUsd,
 }: WorkspaceToolbarStatusProps) {
   const { t } = useTranslation();
-  const githubValue = githubConfigured
-    ? githubLogin ?? t("home.workspace.githubConnected")
-    : t("home.workspace.githubDisconnected");
+  const githubIdentityLabel = githubConfigured && githubLogin
+    ? t("home.workspace.github", { value: githubLogin })
+    : "GitHub";
   const primaryActionLabel = githubConfigured
     ? isSyncing
       ? t("settings.syncing")
@@ -78,7 +78,7 @@ export function WorkspaceToolbarStatus({
           <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
             <InlineMetric
               icon={<Github className="h-3.5 w-3.5" />}
-              label={t("home.workspace.github", { value: githubValue })}
+              label={githubIdentityLabel}
             />
             <ConnectionBadge
               connected={githubConfigured}
