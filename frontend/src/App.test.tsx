@@ -234,6 +234,11 @@ describe("App home shell", () => {
     expect(status).toBeInTheDocument();
     expect(within(status).getByRole("button", { name: "Connect GitHub" })).toBeInTheDocument();
     expect(within(toolbar).queryByRole("combobox", { name: "Language" })).not.toBeInTheDocument();
+    expect(
+      within(toolbar).queryByText("GitHub Repository Browser + AI Finder"),
+    ).not.toBeInTheDocument();
+    expect(within(status).queryByText("Home shell ready")).not.toBeInTheDocument();
+    expect(within(status).queryByText(/Open settings when/)).not.toBeInTheDocument();
   });
 
   it("opens settings as a standalone view and keeps navigation responsible for returning home", async () => {

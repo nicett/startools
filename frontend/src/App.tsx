@@ -106,8 +106,18 @@ export function App() {
   const currentLocale = normalizeLocale(i18n.resolvedLanguage ?? i18n.language);
   const formattedStatusMessage = formatMessage(t, statusMessage);
   const formattedCurrentStage = t(currentStage.key, currentStage.values);
+  const shouldHideToolbarStage =
+    currentStage.key === "app.homeShellReady" ||
+    currentStage.key === "app.githubConnected" ||
+    currentStage.key === "app.connectGithubPrompt";
+  const shouldHideToolbarStatusMessage =
+    typeof statusMessage === "object" &&
+    statusMessage !== null &&
+    "key" in statusMessage &&
+    statusMessage.key === "app.homeShellStatus";
   const toolbarCurrentStage =
-    currentStage.key === "app.githubConnected" ? null : formattedCurrentStage;
+    shouldHideToolbarStage ? null : formattedCurrentStage;
+  const toolbarStatusMessage = shouldHideToolbarStatusMessage ? null : formattedStatusMessage;
 
   useEffect(() => {
     if (!tauriRuntime) {
@@ -460,9 +470,6 @@ export function App() {
       : homeMode === "browse"
         ? t("home.mode.browse")
         : t("home.mode.ai");
-  const workspaceSubtitle = isSettingsOpen
-    ? t("settings.localCredentialsNotice")
-    : t("app.subtitle");
 
   function switchToHomeMode(mode: HomeMode) {
     setActiveView("home");
@@ -514,7 +521,6 @@ export function App() {
           >
             <div className="min-w-0">
               <p className="truncate text-lg font-semibold">{workspaceTitle}</p>
-              <p className="truncate text-sm text-muted-foreground">{workspaceSubtitle}</p>
             </div>
 
             <div className="min-w-0">
@@ -532,26 +538,10 @@ export function App() {
                 onDisconnectGitHub={handleDisconnectGitHub}
                 onSyncStars={handleSyncStars}
                 repositoriesCount={dashboard.repositories_count}
-                statusMessage={formattedStatusMessage}
+                statusMessage={toolbarStatusMessage}
                 totalTokens={dashboard.total_tokens}
               />
             </div>
-
-            {false ? (
-              <div className="flex flex-wrap items-center gap-2 md:col-start-2 md:row-start-1 md:justify-end xl:col-start-auto xl:row-start-auto">
-              <select
-                aria-label={t("settings.language")}
-                className="min-h-10 rounded-md border bg-background px-3 text-sm outline-none transition-colors hover:bg-muted/40 focus-visible:ring-2 focus-visible:ring-ring"
-                onChange={(event) => {
-                  void handleLocaleChange(event.target.value as AppLocale);
-                }}
-                value={currentLocale}
-              >
-                <option value="zh-CN">中文</option>
-                <option value="en">EN</option>
-              </select>
-              </div>
-            ) : null}
           </header>
 
           <section
