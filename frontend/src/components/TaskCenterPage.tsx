@@ -72,20 +72,20 @@ export function TaskCenterPage({
       {isLoading ? <p className="text-sm text-muted-foreground">{t("tasks.loading")}</p> : null}
       {!isLoading && errorMessage ? <p className="text-sm text-destructive">{errorMessage}</p> : null}
       {!isLoading && !errorMessage && payload ? (
-        <div className="overflow-hidden rounded-md border">
-          <table className="w-full border-separate border-spacing-0 text-sm">
+        <div className="overflow-x-auto rounded-md border">
+          <table className="min-w-[900px] w-full border-separate border-spacing-0 text-sm">
             <thead>
               <tr className="border-b bg-muted/30 text-left text-xs uppercase tracking-wide text-muted-foreground">
-                <Th>{t("tasks.task")}</Th>
-                <Th>{t("tasks.status")}</Th>
-                <Th>{t("tasks.updatedAt")}</Th>
-                <Th>{t("tasks.lastError")}</Th>
+                <Th className="min-w-[360px]">{t("tasks.task")}</Th>
+                <Th className="min-w-[140px]">{t("tasks.status")}</Th>
+                <Th className="min-w-[180px]">{t("tasks.updatedAt")}</Th>
+                <Th className="min-w-[320px]">{t("tasks.lastError")}</Th>
               </tr>
             </thead>
             <tbody>
               {payload.items.map((item) => (
                 <tr key={item.task_id} className="border-b align-top last:border-b-0">
-                  <Td>
+                  <Td className="min-w-[360px]">
                     <div className="grid gap-1">
                       <div className="font-medium text-foreground">{item.task_label}</div>
                       <div className="text-xs text-muted-foreground">
@@ -93,9 +93,9 @@ export function TaskCenterPage({
                       </div>
                     </div>
                   </Td>
-                  <Td>{statusLabel(item.status, t)}</Td>
-                  <Td>{item.updated_at}</Td>
-                  <Td>
+                  <Td className="min-w-[140px]">{statusLabel(item.status, t)}</Td>
+                  <Td className="min-w-[180px]">{item.updated_at}</Td>
+                  <Td className="min-w-[320px]">
                     <span className={item.last_error ? "text-destructive" : "text-muted-foreground"}>
                       {item.last_error ?? t("tasks.noError")}
                     </span>
@@ -123,12 +123,16 @@ function Metric({ label, value }: { label: string; value: number }) {
   );
 }
 
-function Th({ children }: { children: string }) {
-  return <th className="border-b px-3 py-2 font-medium">{children}</th>;
+function Th({ children, className }: { children: string; className?: string }) {
+  return <th className={`border-b px-3 py-2 font-medium ${className ?? ""}`.trim()}>{children}</th>;
 }
 
-function Td({ children }: { children: ReactNode }) {
-  return <td className="border-b px-3 py-3 align-top last:border-b-0">{children}</td>;
+function Td({ children, className }: { children: ReactNode; className?: string }) {
+  return (
+    <td className={`border-b px-3 py-3 align-top last:border-b-0 ${className ?? ""}`.trim()}>
+      {children}
+    </td>
+  );
 }
 
 function statusLabel(status: TaskCenterPayload["items"][number]["status"], t: (key: string) => string) {
