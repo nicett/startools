@@ -1,6 +1,6 @@
 import { type ReactNode, useCallback, useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { FolderKanban, Github, RefreshCw, Settings2, Sparkles } from "lucide-react";
+import { FolderKanban, Settings2, Sparkles } from "lucide-react";
 
 import { AiFinderPanel } from "./components/AiFinderPanel";
 import { RepositoryBrowser } from "./components/RepositoryBrowser";
@@ -296,6 +296,26 @@ export function App() {
     }
   }
 
+  async function handleDisconnectGitHub() {
+    if (!tauriRuntime) {
+      setStatusMessage({ key: "app.githubDesktopOnly" });
+      return;
+    }
+
+    try {
+      const nextSettings = await saveSettings({ github_token: "" });
+      setSettings(nextSettings);
+      setCurrentStage({ key: "app.connectGithubPrompt" });
+      setStatusMessage(
+        currentLocale === "zh-CN"
+          ? "\u5df2\u65ad\u5f00 GitHub \u8fde\u63a5"
+          : "GitHub disconnected",
+      );
+    } catch (error) {
+      setStatusMessage(getErrorMessage(error));
+    }
+  }
+
   async function handleSaveAiSettings(input: SaveSettingsInput) {
     if (!tauriRuntime) {
       setStatusMessage({ key: "app.syncDesktopOnly" });
@@ -432,17 +452,6 @@ export function App() {
     }
   }
 
-  const gitHubActionLabel = settings.github_configured
-    ? isSyncing
-      ? t("settings.syncing")
-      : t("settings.syncStars")
-    : isSigningIn
-      ? t("settings.waitingForBrowser")
-      : t("settings.connectGitHub");
-
-  const isGitHubActionDisabled = settings.github_configured ? isSyncing : isSigningIn;
-  const isGitHubActionPending = settings.github_configured ? isSyncing : isSigningIn;
-  const handleGitHubAction = settings.github_configured ? handleSyncStars : handleGitHubLogin;
   const isSettingsOpen = activeView === "settings";
   const workspaceTitle = isSettingsOpen
     ? t("settings.title")
@@ -516,7 +525,13 @@ export function App() {
                 failedTasksCount={dashboard.failed_tasks_count}
                 githubConfigured={settings.github_configured}
                 githubLogin={dashboard.github_login}
+                isSigningIn={isSigningIn}
+                isSyncing={isSyncing}
                 lastSyncedAt={dashboard.last_synced_at}
+                onConnectGitHub={handleGitHubLogin}
+                onDisconnectGitHub={handleDisconnectGitHub}
+                onSwitchGitHubAccount={handleGitHubLogin}
+                onSyncStars={handleSyncStars}
                 repositoriesCount={dashboard.repositories_count}
                 statusMessage={formattedStatusMessage}
                 totalTokens={dashboard.total_tokens}
@@ -524,20 +539,6 @@ export function App() {
             </div>
 
             <div className="flex flex-wrap items-center gap-2 md:col-start-2 md:row-start-1 md:justify-end xl:col-start-auto xl:row-start-auto">
-              <button
-                className="inline-flex min-h-10 items-center justify-center gap-2 rounded-md border px-3 text-sm font-medium transition-colors hover:bg-muted/40 disabled:cursor-not-allowed disabled:opacity-60"
-                disabled={isGitHubActionDisabled}
-                onClick={handleGitHubAction}
-                type="button"
-              >
-                {isGitHubActionPending ? (
-                  <RefreshCw className="h-4 w-4 animate-spin" />
-                ) : (
-                  <Github className="h-4 w-4" />
-                )}
-                <span>{gitHubActionLabel}</span>
-              </button>
-
               <select
                 aria-label={t("settings.language")}
                 className="min-h-10 rounded-md border bg-background px-3 text-sm outline-none transition-colors hover:bg-muted/40 focus-visible:ring-2 focus-visible:ring-ring"

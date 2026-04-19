@@ -18,6 +18,7 @@ export const resources = {
         githubSyncSummary:
           "Synced {{starredSeen}} starred repositories across {{pagesFetched}} pages.",
         githubSignInFailed: "GitHub sign-in failed",
+        githubDisconnected: "GitHub disconnected",
         syncingGithubStars: "Syncing GitHub stars",
         githubSyncComplete: "GitHub star sync complete",
         githubSyncQueued:
@@ -314,6 +315,8 @@ export const resources = {
         outputPrice: "Output price / 1M tokens",
         connectGitHub: "Connect GitHub",
         reconnectGitHub: "Reconnect GitHub",
+        switchGitHubAccount: "Switch account",
+        disconnectGitHub: "Disconnect GitHub",
         waitingForBrowser: "Waiting for browser...",
         syncStars: "Sync Stars",
         syncing: "Syncing...",

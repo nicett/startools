@@ -47,16 +47,10 @@ function providerLabel(
 
 export function SettingsPage({
   settings,
-  currentLocale,
-  isSigningIn,
-  isSyncing,
   isSavingAiSettings,
   isTestingChat,
   isAnalyzingFirstStar,
   statusMessage,
-  onLocaleChange,
-  onSignInWithGitHub,
-  onSyncStars,
   onSaveAiSettings,
   onTestChatConnection,
   onAnalyzeFirstStar,
@@ -143,51 +137,6 @@ export function SettingsPage({
       </dl>
 
       <div className="mt-6 space-y-4">
-        <div className="space-y-2">
-          <p className="text-sm text-muted-foreground">{t("settings.language")}</p>
-          <div className="grid grid-cols-2 gap-2">
-            <button
-              aria-pressed={currentLocale === "zh-CN"}
-              className={buttonClassName}
-              onClick={() => onLocaleChange("zh-CN")}
-              type="button"
-            >
-              {t("locale.zhCn")}
-            </button>
-            <button
-              aria-pressed={currentLocale === "en"}
-              className={buttonClassName}
-              onClick={() => onLocaleChange("en")}
-              type="button"
-            >
-              {t("locale.en")}
-            </button>
-          </div>
-        </div>
-
-        <div className="grid gap-2">
-          <button
-            className={buttonClassName}
-            onClick={onSignInWithGitHub}
-            disabled={isSigningIn}
-            type="button"
-          >
-            {isSigningIn
-              ? t("settings.waitingForBrowser")
-              : settings.github_configured
-                ? t("settings.reconnectGitHub")
-                : t("settings.connectGitHub")}
-          </button>
-          <button
-            className={buttonClassName}
-            onClick={onSyncStars}
-            disabled={isSyncing}
-            type="button"
-          >
-            {isSyncing ? t("settings.syncing") : t("settings.syncStars")}
-          </button>
-        </div>
-
         <div className="space-y-3 border-t pt-4">
           <h3 className="text-sm font-semibold">{t("settings.aiSection")}</h3>
 

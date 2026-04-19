@@ -62,7 +62,7 @@ test("renders local credentials notice", () => {
     />,
   );
 
-  expect(screen.getByText("凭据仅保存在当前设备本地，不会上传到应用后端。")).toBeInTheDocument();
+  expect(screen.getByText(/\u5f53\u524d\u8bbe\u5907\u672c\u5730/)).toBeInTheDocument();
 });
 
 test("renders configured model values", () => {
@@ -84,15 +84,12 @@ test("renders configured model values", () => {
     />,
   );
 
-  expect(screen.getByText("已连接")).toBeInTheDocument();
+  expect(screen.getByText("\u5df2\u8fde\u63a5")).toBeInTheDocument();
   expect(screen.getByText("gpt-4o-mini")).toBeInTheDocument();
   expect(screen.getByText("text-embedding-3-small")).toBeInTheDocument();
 });
 
-test("renders localized actions and locale switcher", async () => {
-  const user = userEvent.setup();
-  const handleLocaleChange = vi.fn();
-
+test("keeps locale and GitHub account controls out of settings content", () => {
   render(
     <SettingsPage
       settings={{
@@ -115,26 +112,19 @@ test("renders localized actions and locale switcher", async () => {
       isSavingAiSettings={false}
       isTestingChat={false}
       isAnalyzingFirstStar={false}
-      onLocaleChange={handleLocaleChange}
-      onSignInWithGitHub={() => undefined}
-      onSyncStars={() => undefined}
+      onLocaleChange={vi.fn()}
+      onSignInWithGitHub={vi.fn()}
+      onSyncStars={vi.fn()}
       onSaveAiSettings={() => undefined}
       onTestChatConnection={() => undefined}
       onAnalyzeFirstStar={() => undefined}
     />,
   );
 
-  expect(screen.queryByLabelText("GitHub Client ID")).not.toBeInTheDocument();
-  expect(screen.queryByLabelText("GitHub Client Secret")).not.toBeInTheDocument();
-  expect(screen.queryByRole("button", { name: "Save OAuth App" })).not.toBeInTheDocument();
-  expect(screen.getByRole("button", { name: "连接 GitHub" })).toBeInTheDocument();
-  expect(screen.getByRole("button", { name: "同步 Star" })).toBeInTheDocument();
-  expect(screen.getByRole("button", { name: "简中" })).toBeInTheDocument();
-  expect(screen.getByRole("button", { name: "English" })).toBeInTheDocument();
-
-  await user.click(screen.getByRole("button", { name: "English" }));
-
-  expect(handleLocaleChange).toHaveBeenCalledWith("en");
+  expect(screen.queryByRole("button", { name: /\u8fde\u63a5 GitHub/ })).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: /\u540c\u6b65 Star/ })).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "English" })).not.toBeInTheDocument();
+  expect(screen.queryByText(/\u8bed\u8a00/)).not.toBeInTheDocument();
 });
 
 test("renders ai settings controls in simplified chinese", () => {
@@ -156,12 +146,12 @@ test("renders ai settings controls in simplified chinese", () => {
     />,
   );
 
-  expect(screen.getByText("对话服务")).toBeInTheDocument();
-  expect(screen.getByLabelText("对话模型")).toHaveValue("gpt-4o-mini");
-  expect(screen.getByText("对话 API Key 已配置")).toBeInTheDocument();
-  expect(screen.getByRole("button", { name: "保存 AI 设置" })).toBeInTheDocument();
-  expect(screen.getByRole("button", { name: "测试对话连接" })).toBeInTheDocument();
-  expect(screen.getByRole("button", { name: "分析第一个 Star" })).toBeInTheDocument();
+  expect(screen.getByText(/\u5bf9\u8bdd\u670d\u52a1/)).toBeInTheDocument();
+  expect(screen.getByLabelText(/\u5bf9\u8bdd\u6a21\u578b/)).toHaveValue("gpt-4o-mini");
+  expect(screen.getByText(/\u5bf9\u8bdd API Key \u5df2\u914d\u7f6e/)).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: /\u4fdd\u5b58 AI \u8bbe\u7f6e/ })).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: /\u6d4b\u8bd5\u5bf9\u8bdd\u8fde\u63a5/ })).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: /\u5206\u6790\u7b2c\u4e00\u4e2a Star/ })).toBeInTheDocument();
 });
 
 test("does not send unchanged empty api key fields when saving ai settings", async () => {
@@ -186,7 +176,7 @@ test("does not send unchanged empty api key fields when saving ai settings", asy
     />,
   );
 
-  await user.click(screen.getByRole("button", { name: "保存 AI 设置" }));
+  await user.click(screen.getByRole("button", { name: /\u4fdd\u5b58 AI \u8bbe\u7f6e/ }));
 
   expect(onSaveAiSettings).toHaveBeenCalledWith(
     expect.objectContaining({

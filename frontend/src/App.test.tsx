@@ -230,7 +230,9 @@ describe("App home shell", () => {
     expect(contentRegion).toHaveClass("overflow-y-auto");
     const toolbar = screen.getByRole("banner", { name: "Workspace toolbar" });
     expect(toolbar).toBeInTheDocument();
-    expect(within(toolbar).getByRole("region", { name: "Workspace status" })).toBeInTheDocument();
+    const status = within(toolbar).getByRole("region", { name: "Workspace status" });
+    expect(status).toBeInTheDocument();
+    expect(within(status).getByRole("button", { name: "Connect GitHub" })).toBeInTheDocument();
     expect(within(toolbar).getByRole("combobox", { name: "Language" })).toBeInTheDocument();
   });
 
@@ -251,6 +253,11 @@ describe("App home shell", () => {
     expect(screen.getByRole("heading", { name: "Settings" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Save AI Settings" })).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Back to home" })).not.toBeInTheDocument();
+    const settingsPanel = screen.getByRole("heading", { name: "Settings" }).closest("section");
+    expect(settingsPanel).not.toBeNull();
+    expect(within(settingsPanel as HTMLElement).queryByRole("button", { name: "Connect GitHub" })).not.toBeInTheDocument();
+    expect(within(settingsPanel as HTMLElement).queryByRole("button", { name: "Sync Stars" })).not.toBeInTheDocument();
+    expect(within(settingsPanel as HTMLElement).queryByRole("button", { name: "English" })).not.toBeInTheDocument();
     expect(screen.queryByRole("searchbox", { name: "Search repositories" })).not.toBeInTheDocument();
     expect(
       screen.queryByRole("textbox", { name: "Describe what you want to build or research" }),
@@ -402,19 +409,20 @@ describe("App home shell", () => {
     );
   });
 
-  it("routes the top-bar GitHub action to login when disconnected in Tauri mode", async () => {
+  it("routes the workspace status GitHub action to login when disconnected in Tauri mode", async () => {
     const user = userEvent.setup();
     apiMocks.hasTauriRuntime.mockReturnValue(true);
 
     render(<App />);
 
-    await user.click(await screen.findByRole("button", { name: "Connect GitHub" }));
+    const status = await screen.findByRole("region", { name: "Workspace status" });
+    await user.click(within(status).getByRole("button", { name: "Connect GitHub" }));
 
     await waitFor(() => expect(apiMocks.startGitHubLogin).toHaveBeenCalledTimes(1));
     expect(apiMocks.syncGitHubStars).not.toHaveBeenCalled();
   });
 
-  it("routes the top-bar GitHub action to sync when connected in Tauri mode", async () => {
+  it("routes the workspace status GitHub action to sync when connected in Tauri mode", async () => {
     const user = userEvent.setup();
     apiMocks.hasTauriRuntime.mockReturnValue(true);
     apiMocks.getSettings.mockResolvedValue(connectedSettings);
@@ -422,10 +430,49 @@ describe("App home shell", () => {
 
     render(<App />);
 
-    await user.click(await screen.findByRole("button", { name: "Sync Stars" }));
+    const status = await screen.findByRole("region", { name: "Workspace status" });
+    await user.click(within(status).getByRole("button", { name: "Sync Stars" }));
 
     await waitFor(() => expect(apiMocks.syncGitHubStars).toHaveBeenCalledTimes(1));
     expect(apiMocks.startGitHubLogin).not.toHaveBeenCalled();
+  });
+
+  it("starts GitHub login when switching accounts from workspace status", async () => {
+    const user = userEvent.setup();
+    apiMocks.hasTauriRuntime.mockReturnValue(true);
+    apiMocks.getSettings.mockResolvedValue(connectedSettings);
+    apiMocks.getDashboard.mockResolvedValue(connectedDashboard);
+
+    render(<App />);
+
+    const status = await screen.findByRole("region", { name: "Workspace status" });
+    await user.click(within(status).getByRole("button", { name: "Switch account" }));
+
+    await waitFor(() => expect(apiMocks.startGitHubLogin).toHaveBeenCalledTimes(1));
+    expect(apiMocks.syncGitHubStars).not.toHaveBeenCalled();
+  });
+
+  it("disconnects GitHub from workspace status and returns to the disconnected state", async () => {
+    const user = userEvent.setup();
+    apiMocks.hasTauriRuntime.mockReturnValue(true);
+    apiMocks.getSettings.mockResolvedValue(connectedSettings);
+    apiMocks.getDashboard.mockResolvedValue(connectedDashboard);
+    apiMocks.saveSettings.mockResolvedValue({
+      ...connectedSettings,
+      github_configured: false,
+    });
+
+    render(<App />);
+
+    const status = await screen.findByRole("region", { name: "Workspace status" });
+    await user.click(within(status).getByRole("button", { name: "Disconnect GitHub" }));
+
+    await waitFor(() =>
+      expect(apiMocks.saveSettings).toHaveBeenCalledWith({ github_token: "" }),
+    );
+    expect(await within(status).findByText("GitHub: Not connected")).toBeInTheDocument();
+    expect(within(status).getByRole("button", { name: "Connect GitHub" })).toBeInTheDocument();
+    expect(within(status).queryByRole("button", { name: "Sync Stars" })).not.toBeInTheDocument();
   });
 
   it("shows workspace status in the top toolbar instead of a separate content card", async () => {
@@ -444,6 +491,9 @@ describe("App home shell", () => {
     const toolbar = screen.getByRole("banner", { name: "Workspace toolbar" });
     const status = await within(toolbar).findByRole("region", { name: "Workspace status" });
     expect(within(status).getByText("GitHub: octo")).toBeInTheDocument();
+    expect(within(status).getByRole("button", { name: "Sync Stars" })).toBeInTheDocument();
+    expect(within(status).getByRole("button", { name: "Switch account" })).toBeInTheDocument();
+    expect(within(status).getByRole("button", { name: "Disconnect GitHub" })).toBeInTheDocument();
     expect(within(status).getByText("Stars")).toBeInTheDocument();
     expect(within(status).getByText("699")).toBeInTheDocument();
     expect(within(status).getByText("Tokens")).toBeInTheDocument();
@@ -519,6 +569,7 @@ describe("App home shell", () => {
     expect(
       screen.queryByRole("textbox", { name: "\u63cf\u8ff0\u4f60\u60f3\u6784\u5efa\u6216\u7814\u7a76\u7684\u5185\u5bb9" }),
     ).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "English" })).not.toBeInTheDocument();
 
     await user.selectOptions(screen.getByRole("combobox", { name: "\u8bed\u8a00" }), "en");
 
