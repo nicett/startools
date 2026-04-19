@@ -13,6 +13,7 @@ use std::fs;
 
 use app_state::AppState;
 use tauri::Manager;
+use tasks::runner::spawn_repository_task_worker;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -26,10 +27,12 @@ pub fn run() {
             let db = tauri::async_runtime::block_on(storage::Db::connect(&db_path))
                 .map_err(|err| -> Box<dyn std::error::Error> { Box::new(err) })?;
 
-            app.manage(AppState::new(
+            let state = AppState::new(
                 db,
                 vector_db_path.to_string_lossy().into_owned(),
-            ));
+            );
+            spawn_repository_task_worker(state.clone());
+            app.manage(state);
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![

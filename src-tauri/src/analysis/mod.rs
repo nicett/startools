@@ -7,7 +7,7 @@ use crate::storage::{Db, UsageInput};
 
 pub use collections::{upsert_collection_draft, CollectionDraft, CollectionItemDraft};
 
-pub async fn analyze_repository<A: RepoAnalyzer>(
+pub async fn analyze_repository<A: RepoAnalyzer + ?Sized>(
     db: &Db,
     analyzer: &A,
     repository_id: i64,
