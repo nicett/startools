@@ -9,12 +9,25 @@ export interface CollectionSummary {
   updatedAt: string;
 }
 
+export type RepositoryAnalysisStatus = "ready" | "pending";
+
+export type RepositorySort =
+  | "default"
+  | "recently_starred"
+  | "recently_active"
+  | "star_count"
+  | "name"
+  | "ai_quality"
+  | "ai_risk";
+
 export interface DashboardPayload {
   collections_count: number;
   repositories_count: number;
   failed_tasks_count: number;
   total_tokens: number;
   estimated_cost_usd: number;
+  github_login: string | null;
+  last_synced_at: string | null;
 }
 
 export interface SettingsPayload {
@@ -63,6 +76,91 @@ export interface AnalyzeRepositoryPayload {
   risk_level: string | null;
   dashboard: DashboardPayload;
   message: string;
+}
+
+export interface RepositoryListItem {
+  id: number;
+  full_name: string;
+  description: string | null;
+  primary_language: string | null;
+  topics: string[];
+  starred_at: string | null;
+  pushed_at: string | null;
+  archived: boolean;
+  analysis_status: RepositoryAnalysisStatus;
+  quality_score: number | null;
+  risk_level: string | null;
+  ai_summary_snippet: string | null;
+}
+
+export interface RepositoryListInput {
+  query?: string | null;
+  analysis_status?: RepositoryAnalysisStatus | "all" | null;
+  languages: string[];
+  topics: string[];
+  starred_from?: string | null;
+  starred_to?: string | null;
+  pushed_after?: string | null;
+  archived?: boolean | null;
+  sort?: RepositorySort | null;
+}
+
+export interface RepositoryListPayload {
+  total: number;
+  repositories: RepositoryListItem[];
+}
+
+export interface RepositoryDetailPayload {
+  id: number;
+  github_id: number;
+  name: string;
+  full_name: string;
+  owner_login: string;
+  description: string | null;
+  topics: string[];
+  primary_language: string | null;
+  license: string | null;
+  visibility: string | null;
+  archived: boolean;
+  disabled: boolean;
+  is_fork: boolean;
+  default_branch: string | null;
+  homepage: string | null;
+  html_url: string;
+  stars: number;
+  watchers: number;
+  forks: number;
+  open_issues_count: number;
+  size: number | null;
+  starred_at: string | null;
+  created_at: string | null;
+  updated_at: string | null;
+  pushed_at: string | null;
+  has_issues: boolean;
+  has_discussions: boolean;
+  has_wiki: boolean;
+  has_pages: boolean;
+  analysis_status: RepositoryAnalysisStatus;
+  ai_summary: string | null;
+  quality_score: number | null;
+  activity_score: number | null;
+  risk_level: string | null;
+}
+
+export interface AiFinderInput {
+  query: string;
+  clarification_answer?: string | null;
+}
+
+export interface AiFinderCandidate extends RepositoryListItem {
+  match_reasons: string[];
+  score: number;
+}
+
+export interface AiFinderPayload {
+  needs_clarification: boolean;
+  clarification_question: string | null;
+  candidates: AiFinderCandidate[];
 }
 
 export interface SyncStarsResult {

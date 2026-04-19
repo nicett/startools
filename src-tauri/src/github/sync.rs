@@ -7,7 +7,8 @@ use crate::{
     error::{AppError, AppResult},
     storage::{
         repositories::{
-            mark_account_repositories_unstarred_with_connection, upsert_repository_with_connection,
+            mark_account_repositories_unstarred_with_connection,
+            mark_account_synced_with_connection, upsert_repository_with_connection,
         },
         Db, NewTask, RepositoryInput,
     },
@@ -24,7 +25,10 @@ pub struct SyncStarsResult {
     pub analysis_tasks_enqueued: u64,
 }
 
-pub async fn sync_starred_repositories(db: &Db, client: &GitHubClient) -> AppResult<SyncStarsResult> {
+pub async fn sync_starred_repositories(
+    db: &Db,
+    client: &GitHubClient,
+) -> AppResult<SyncStarsResult> {
     let user = client.fetch_current_user().await?;
     let account_id = db.upsert_account(&user.login, client.token()).await?;
     let previously_starred = db.active_starred_github_ids(account_id).await?;
@@ -52,7 +56,8 @@ pub async fn sync_starred_repositories(db: &Db, client: &GitHubClient) -> AppRes
             break;
         }
 
-        for repository in repositories {
+        for starred_repository in repositories {
+            let repository = starred_repository.repo;
             starred_seen += 1;
             seen_github_ids.insert(repository.id);
             let repository_id = upsert_repository_with_connection(
@@ -60,12 +65,33 @@ pub async fn sync_starred_repositories(db: &Db, client: &GitHubClient) -> AppRes
                 &RepositoryInput {
                     account_id,
                     github_id: repository.id,
-                    owner: repository.owner.login,
                     name: repository.name,
+                    full_name: repository.full_name,
+                    owner_login: repository.owner.login,
+                    owner_type: repository.owner.owner_type,
                     description: repository.description,
-                    primary_language: repository.language,
-                    stars: repository.stargazers_count,
-                    forks: repository.forks_count,
+                    topics: repository.topics,
+                    language: repository.language,
+                    license: repository.license.map(|license| license.spdx_id),
+                    visibility: repository.visibility,
+                    archived: repository.archived,
+                    disabled: repository.disabled,
+                    is_fork: repository.fork,
+                    default_branch: repository.default_branch,
+                    homepage: repository.homepage,
+                    stargazers_count: repository.stargazers_count,
+                    watchers_count: repository.watchers_count,
+                    forks_count: repository.forks_count,
+                    open_issues_count: repository.open_issues_count,
+                    size: repository.size,
+                    starred_at: Some(starred_repository.starred_at),
+                    created_at: Some(repository.created_at),
+                    updated_at: Some(repository.updated_at),
+                    pushed_at: repository.pushed_at,
+                    has_issues: repository.has_issues,
+                    has_discussions: repository.has_discussions,
+                    has_wiki: repository.has_wiki,
+                    has_pages: repository.has_pages,
                     html_url: repository.html_url,
                     is_starred: true,
                 },
@@ -78,13 +104,13 @@ pub async fn sync_starred_repositories(db: &Db, client: &GitHubClient) -> AppRes
         page += 1;
     }
 
+    mark_account_synced_with_connection(&mut *tx, account_id).await?;
+
     tx.commit()
         .await
         .map_err(|err| AppError::Storage(format!("commit GitHub sync transaction: {err}")))?;
 
-    let repositories_unstarred = previously_starred
-        .difference(&seen_github_ids)
-        .count() as u64;
+    let repositories_unstarred = previously_starred.difference(&seen_github_ids).count() as u64;
 
     let mut analysis_tasks_enqueued = 0_u64;
     let mut queued_repository_ids = HashSet::new();

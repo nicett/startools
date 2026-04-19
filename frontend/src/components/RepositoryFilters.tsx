@@ -1,0 +1,133 @@
+import { Archive, CheckCircle2, CircleDashed, X } from "lucide-react";
+import { useTranslation } from "react-i18next";
+
+import type { RepositoryAnalysisStatus } from "../types";
+
+type AnalysisStatusFilter = RepositoryAnalysisStatus | "all";
+
+interface RepositoryFiltersProps {
+  analysisStatus: AnalysisStatusFilter;
+  availableLanguages: string[];
+  availableTopics: string[];
+  selectedLanguages: string[];
+  selectedTopics: string[];
+  archivedOnly: boolean;
+  onAnalysisStatusChange: (status: AnalysisStatusFilter) => void;
+  onToggleLanguage: (language: string) => void;
+  onToggleTopic: (topic: string) => void;
+  onArchivedOnlyChange: (archivedOnly: boolean) => void;
+}
+
+const chipClassName =
+  "inline-flex min-h-8 items-center justify-center rounded-md border px-3 text-xs font-medium transition-colors hover:bg-muted/40";
+const activeChipClassName = "border-primary bg-primary text-primary-foreground hover:bg-primary/90";
+
+export function RepositoryFilters({
+  analysisStatus,
+  availableLanguages,
+  availableTopics,
+  selectedLanguages,
+  selectedTopics,
+  archivedOnly,
+  onAnalysisStatusChange,
+  onToggleLanguage,
+  onToggleTopic,
+  onArchivedOnlyChange,
+}: RepositoryFiltersProps) {
+  const { t } = useTranslation();
+
+  return (
+    <section className="grid gap-4 rounded-md border bg-card p-4">
+      <div className="grid gap-4 md:grid-cols-[minmax(180px,220px)_minmax(0,1fr)]">
+        <label className="grid gap-1 text-sm">
+          <span className="text-muted-foreground">{t("browse.filters.analysisStatus")}</span>
+          <select
+            aria-label={t("browse.filters.analysisStatus")}
+            className="min-h-10 rounded-md border bg-background px-3 text-sm"
+            onChange={(event) =>
+              onAnalysisStatusChange(event.target.value as AnalysisStatusFilter)
+            }
+            value={analysisStatus}
+          >
+            <option value="all">{t("browse.analysisStatus.all")}</option>
+            <option value="ready">{t("browse.analysisStatus.ready")}</option>
+            <option value="pending">{t("browse.analysisStatus.pending")}</option>
+          </select>
+        </label>
+
+        <label className="flex min-h-10 items-center gap-2 self-end text-sm">
+          <input
+            checked={archivedOnly}
+            className="h-4 w-4"
+            onChange={(event) => onArchivedOnlyChange(event.target.checked)}
+            type="checkbox"
+          />
+          <Archive className="h-4 w-4 text-muted-foreground" />
+          <span>{t("browse.filters.archivedOnly")}</span>
+        </label>
+      </div>
+
+      <FilterChipGroup
+        emptyLabel={t("browse.filters.noLanguages")}
+        label={t("browse.filters.languages")}
+        options={availableLanguages}
+        selectedOptions={selectedLanguages}
+        onToggle={onToggleLanguage}
+      />
+
+      <FilterChipGroup
+        emptyLabel={t("browse.filters.noTopics")}
+        label={t("browse.filters.topics")}
+        options={availableTopics}
+        selectedOptions={selectedTopics}
+        onToggle={onToggleTopic}
+      />
+    </section>
+  );
+}
+
+function FilterChipGroup({
+  emptyLabel,
+  label,
+  options,
+  selectedOptions,
+  onToggle,
+}: {
+  emptyLabel: string;
+  label: string;
+  options: string[];
+  selectedOptions: string[];
+  onToggle: (value: string) => void;
+}) {
+  return (
+    <div className="grid gap-2">
+      <p className="text-sm text-muted-foreground">{label}</p>
+      {options.length > 0 ? (
+        <div className="flex flex-wrap gap-2">
+          {options.map((option) => {
+            const selected = selectedOptions.includes(option);
+            return (
+              <button
+                aria-pressed={selected}
+                className={`${chipClassName} ${selected ? activeChipClassName : ""}`}
+                key={option}
+                onClick={() => onToggle(option)}
+                type="button"
+              >
+                {selected ? (
+                  <CheckCircle2 className="mr-1 h-3.5 w-3.5" />
+                ) : (
+                  <CircleDashed className="mr-1 h-3.5 w-3.5" />
+                )}
+                <span>{option}</span>
+                {selected ? <X className="ml-1 h-3.5 w-3.5" /> : null}
+              </button>
+            );
+          })}
+        </div>
+      ) : (
+        <p className="text-sm text-muted-foreground">{emptyLabel}</p>
+      )}
+    </div>
+  );
+}

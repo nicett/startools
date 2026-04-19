@@ -1,9 +1,14 @@
 import { invoke } from "@tauri-apps/api/core";
 import type {
+  AiFinderInput,
+  AiFinderPayload,
   AnalyzeRepositoryPayload,
   ChatTestPayload,
   DashboardPayload,
   GitHubLoginPayload,
+  RepositoryDetailPayload,
+  RepositoryListInput,
+  RepositoryListPayload,
   SaveSettingsInput,
   SettingsPayload,
   SyncStarsResult,
@@ -39,4 +44,20 @@ export function testChatModel(): Promise<ChatTestPayload> {
 
 export function analyzeFirstStar(): Promise<AnalyzeRepositoryPayload> {
   return invoke<AnalyzeRepositoryPayload>("analyze_first_star");
+}
+
+export function listRepositories(input: RepositoryListInput): Promise<RepositoryListPayload> {
+  return invoke<RepositoryListPayload>("list_repositories", { input });
+}
+
+export function getRepositoryDetail(repositoryId: number): Promise<RepositoryDetailPayload> {
+  return invoke<RepositoryDetailPayload>("get_repository_detail", { repositoryId });
+}
+
+export function runAiFinder(input: AiFinderInput): Promise<AiFinderPayload> {
+  return invoke<AiFinderPayload>("run_ai_finder", { input });
+}
+
+export function analyzeRepository(repositoryId: number): Promise<AnalyzeRepositoryPayload> {
+  return invoke<AnalyzeRepositoryPayload>("analyze_repository", { repositoryId });
 }

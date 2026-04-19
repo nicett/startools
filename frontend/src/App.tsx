@@ -1,39 +1,63 @@
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 
-import { CollectionGallery } from "./components/CollectionGallery";
+import { AiFinderPanel } from "./components/AiFinderPanel";
+import { HomeModeSwitch } from "./components/HomeModeSwitch";
+import { HomeTopBar } from "./components/HomeTopBar";
 import { ProgressPanel } from "./components/ProgressPanel";
-import { SearchBox } from "./components/SearchBox";
-import { SearchResults } from "./components/SearchResults";
+import { RepositoryBrowser } from "./components/RepositoryBrowser";
+import { RepositoryDetailPage } from "./components/RepositoryDetailPage";
 import { SettingsPage } from "./components/SettingsPage";
 import { normalizeLocale, persistLocale, type AppLocale } from "./i18n/locale";
 import {
   analyzeFirstStar,
+  analyzeRepository,
   getDashboard,
+  getRepositoryDetail,
   getSettings,
   hasTauriRuntime,
+  listRepositories,
+  runAiFinder,
   saveSettings,
   startGitHubLogin,
   syncGitHubStars,
   testChatModel,
 } from "./lib/api";
 import type {
-  CollectionSummary,
   DashboardPayload,
+  RepositoryDetailPayload,
+  RepositoryListInput,
+  RepositoryListItem,
   SaveSettingsInput,
-  SearchResultItem,
   SettingsPayload,
 } from "./types";
 
-const demoCollections: CollectionSummary[] = [];
-const demoResults: SearchResultItem[] = [];
+type MessageDescriptor = {
+  key: string;
+  values?: Record<string, number | string>;
+};
+
+type HomeMode = "ai" | "browse";
+
 const emptyDashboard: DashboardPayload = {
   collections_count: 0,
   repositories_count: 0,
   failed_tasks_count: 0,
   total_tokens: 0,
   estimated_cost_usd: 0,
+  github_login: null,
+  last_synced_at: null,
 };
+
+const defaultBrowseInput: RepositoryListInput = {
+  query: null,
+  analysis_status: "all",
+  languages: [],
+  topics: [],
+  archived: null,
+  sort: "default",
+};
+
 const demoSettings: SettingsPayload = {
   github_configured: false,
   chat_provider: null,
@@ -50,30 +74,37 @@ const demoSettings: SettingsPayload = {
     "Credentials are stored locally on this machine and are not uploaded to an application backend.",
 };
 
-type MessageDescriptor = {
-  key: string;
-  values?: Record<string, number | string>;
-};
-
 export function App() {
   const { t, i18n } = useTranslation();
-  const [query, setQuery] = useState("");
   const [settings, setSettings] = useState<SettingsPayload>(demoSettings);
   const [dashboard, setDashboard] = useState<DashboardPayload>(emptyDashboard);
+  const [homeMode, setHomeMode] = useState<HomeMode>("ai");
+  const [browseInput, setBrowseInput] = useState<RepositoryListInput>(defaultBrowseInput);
+  const [browseRepositories, setBrowseRepositories] = useState<RepositoryListItem[]>([]);
+  const [browseTotal, setBrowseTotal] = useState(0);
+  const [browseReloadVersion, setBrowseReloadVersion] = useState(0);
+  const [isBrowseLoading, setIsBrowseLoading] = useState(false);
+  const [browseErrorMessage, setBrowseErrorMessage] = useState<string | null>(null);
+  const [detailRepository, setDetailRepository] = useState<RepositoryDetailPayload | null>(null);
+  const [isDetailOpen, setIsDetailOpen] = useState(false);
+  const [isDetailLoading, setIsDetailLoading] = useState(false);
+  const [detailErrorMessage, setDetailErrorMessage] = useState<string | null>(null);
+  const [isSettingsOpen, setIsSettingsOpen] = useState(false);
   const [currentStage, setCurrentStage] = useState<MessageDescriptor>({
-    key: "app.browserPreviewStage",
+    key: "app.homeShellReady",
   });
-  const [statusMessage, setStatusMessage] = useState<MessageDescriptor | string | null>(
-    { key: "app.browserPreviewStatus" },
-  );
+  const [statusMessage, setStatusMessage] = useState<MessageDescriptor | string | null>({
+    key: "app.homeShellStatus",
+  });
   const [isSigningIn, setIsSigningIn] = useState(false);
   const [isSyncing, setIsSyncing] = useState(false);
   const [isSavingAiSettings, setIsSavingAiSettings] = useState(false);
   const [isTestingChat, setIsTestingChat] = useState(false);
   const [isAnalyzingFirstStar, setIsAnalyzingFirstStar] = useState(false);
-  const searchHintId = "semantic-search-hint";
+  const [isAnalyzingRepository, setIsAnalyzingRepository] = useState(false);
   const tauriRuntime = useMemo(() => hasTauriRuntime(), []);
   const currentLocale = normalizeLocale(i18n.resolvedLanguage ?? i18n.language);
+  const formattedStatusMessage = formatMessage(t, statusMessage);
 
   useEffect(() => {
     if (!tauriRuntime) {
@@ -113,6 +144,49 @@ export function App() {
     };
   }, [tauriRuntime]);
 
+  useEffect(() => {
+    if (!tauriRuntime) {
+      setBrowseRepositories([]);
+      setBrowseTotal(0);
+      setBrowseErrorMessage(null);
+      return;
+    }
+
+    if (homeMode !== "browse") {
+      return;
+    }
+
+    let cancelled = false;
+    setIsBrowseLoading(true);
+    setBrowseErrorMessage(null);
+
+    void (async () => {
+      try {
+        const payload = await listRepositories(browseInput);
+        if (cancelled) {
+          return;
+        }
+        setBrowseRepositories(payload.repositories);
+        setBrowseTotal(payload.total);
+      } catch (error) {
+        if (cancelled) {
+          return;
+        }
+        setBrowseRepositories([]);
+        setBrowseTotal(0);
+        setBrowseErrorMessage(getErrorMessage(error));
+      } finally {
+        if (!cancelled) {
+          setIsBrowseLoading(false);
+        }
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [browseInput, browseReloadVersion, homeMode, tauriRuntime]);
+
   async function refreshLocalState() {
     if (!tauriRuntime) {
       return;
@@ -130,6 +204,38 @@ export function App() {
     persistLocale(locale);
     await i18n.changeLanguage(locale);
   }
+
+  function reloadBrowseResultsIfActive() {
+    if (homeMode === "browse") {
+      setBrowseReloadVersion((version) => version + 1);
+    }
+  }
+
+  const loadRepositoryDetail = useCallback(
+    async (repositoryId: number) => {
+      setIsDetailOpen(true);
+      setIsDetailLoading(true);
+      setDetailErrorMessage(null);
+
+      if (!tauriRuntime) {
+        setDetailRepository(null);
+        setDetailErrorMessage(t("detail.runtimeUnavailable"));
+        setIsDetailLoading(false);
+        return;
+      }
+
+      try {
+        const repository = await getRepositoryDetail(repositoryId);
+        setDetailRepository(repository);
+      } catch (error) {
+        setDetailRepository(null);
+        setDetailErrorMessage(getErrorMessage(error));
+      } finally {
+        setIsDetailLoading(false);
+      }
+    },
+    [tauriRuntime, t],
+  );
 
   async function handleGitHubLogin() {
     if (!tauriRuntime) {
@@ -151,6 +257,7 @@ export function App() {
           pagesFetched: result.sync.pages_fetched,
         },
       });
+      reloadBrowseResultsIfActive();
     } catch (error) {
       setStatusMessage(getErrorMessage(error));
       setCurrentStage({ key: "app.githubSignInFailed" });
@@ -179,6 +286,7 @@ export function App() {
           analysisTasksEnqueued: result.analysis_tasks_enqueued,
         },
       });
+      reloadBrowseResultsIfActive();
     } catch (error) {
       setStatusMessage(getErrorMessage(error));
       setCurrentStage({ key: "app.githubSyncFailed" });
@@ -255,6 +363,7 @@ export function App() {
         setCurrentStage({ key: "app.noRepositoriesToAnalyze" });
         setStatusMessage(result.message);
       }
+      reloadBrowseResultsIfActive();
     } catch (error) {
       setCurrentStage({ key: "app.repositoryAnalysisFailed" });
       setStatusMessage(getErrorMessage(error));
@@ -263,64 +372,168 @@ export function App() {
     }
   }
 
+  const handleBrowseInputChange = useCallback((input: RepositoryListInput) => {
+    setBrowseInput(input);
+  }, []);
+
+  const handleOpenRepository = useCallback(
+    (repositoryId: number) => {
+      void loadRepositoryDetail(repositoryId);
+    },
+    [loadRepositoryDetail],
+  );
+
+  function handleBackToResults() {
+    setIsDetailOpen(false);
+    setDetailRepository(null);
+    setDetailErrorMessage(null);
+  }
+
+  async function handleAnalyzeRepository() {
+    if (!detailRepository) {
+      return;
+    }
+
+    if (!tauriRuntime) {
+      setStatusMessage({ key: "app.syncDesktopOnly" });
+      return;
+    }
+
+    const repositoryId = detailRepository.id;
+    setIsAnalyzingRepository(true);
+    setCurrentStage({
+      key: "app.analyzingRepository",
+      values: { name: detailRepository.full_name },
+    });
+    setStatusMessage(null);
+
+    try {
+      const result = await analyzeRepository(repositoryId);
+      setDashboard(result.dashboard);
+      if (result.analyzed && result.repository_full_name) {
+        setCurrentStage({
+          key: "app.repositoryAnalysisComplete",
+          values: { name: result.repository_full_name },
+        });
+        setStatusMessage(result.summary ?? result.message);
+      } else {
+        setCurrentStage({ key: "app.noRepositoriesToAnalyze" });
+        setStatusMessage(result.message);
+      }
+      const refreshedRepository = await getRepositoryDetail(repositoryId);
+      setDetailRepository(refreshedRepository);
+      reloadBrowseResultsIfActive();
+    } catch (error) {
+      setCurrentStage({ key: "app.repositoryAnalysisFailed" });
+      setStatusMessage(getErrorMessage(error));
+    } finally {
+      setIsAnalyzingRepository(false);
+    }
+  }
+
+  const gitHubActionLabel = settings.github_configured
+    ? isSyncing
+      ? t("settings.syncing")
+      : t("settings.syncStars")
+    : isSigningIn
+      ? t("settings.waitingForBrowser")
+      : t("settings.connectGitHub");
+
+  const isGitHubActionDisabled = settings.github_configured ? isSyncing : isSigningIn;
+  const isGitHubActionPending = settings.github_configured ? isSyncing : isSigningIn;
+  const handleGitHubAction = settings.github_configured ? handleSyncStars : handleGitHubLogin;
+
   return (
     <main className="min-h-screen bg-background text-foreground">
-      <section className="mx-auto grid min-h-screen max-w-7xl gap-6 px-6 py-8 xl:grid-cols-[minmax(0,1.75fr)_minmax(320px,0.9fr)]">
-        <div className="flex flex-col gap-6">
-          <header className="flex flex-col gap-4 rounded-md border p-6">
-            <div>
-              <p className="text-sm text-muted-foreground">{t("app.subtitle")}</p>
-              <h1 className="text-3xl font-semibold tracking-normal">StarTools</h1>
-            </div>
-            <SearchBox
-              hintId={searchHintId}
-              isSubmitDisabled
-              query={query}
-              onQueryChange={setQuery}
-              onSubmit={() => undefined}
-            />
-          </header>
+      <section className="mx-auto flex min-h-screen max-w-7xl flex-col gap-6 px-6 py-8">
+        <HomeTopBar
+          currentLocale={currentLocale}
+          githubConfigured={settings.github_configured}
+          githubLogin={dashboard.github_login}
+          gitHubActionLabel={gitHubActionLabel}
+          isGitHubActionDisabled={isGitHubActionDisabled}
+          isGitHubActionPending={isGitHubActionPending}
+          isSettingsOpen={isSettingsOpen}
+          lastSyncedAt={dashboard.last_synced_at}
+          onGitHubAction={handleGitHubAction}
+          onLocaleChange={handleLocaleChange}
+          onOpenSettings={() => setIsSettingsOpen(true)}
+        />
 
-          <ProgressPanel
-            currentStage={t(currentStage.key, currentStage.values)}
-            repositoriesCount={dashboard.repositories_count}
-            totalTokens={dashboard.total_tokens}
-            estimatedCostUsd={dashboard.estimated_cost_usd}
-            failedTasksCount={dashboard.failed_tasks_count}
-          />
+        <section
+          className={`grid gap-6 ${
+            isSettingsOpen ? "xl:grid-cols-[minmax(0,1fr)_minmax(320px,360px)]" : ""
+          }`}
+        >
+          <div className="flex min-w-0 flex-col gap-6">
+            <HomeModeSwitch mode={homeMode} onModeChange={setHomeMode} />
 
-          <section className="grid gap-4 lg:grid-cols-[minmax(0,1.35fr)_minmax(280px,0.85fr)]">
-            <CollectionGallery collections={demoCollections} isAnalyzing={false} />
             <section className="rounded-md border p-4">
-              <div className="mb-4">
-                <h2 className="text-xl font-semibold">{t("search.panelTitle")}</h2>
-                <p className="mt-1 text-sm text-muted-foreground">
-                  {t("search.panelDescription")}
-                </p>
-              </div>
-              <SearchResults results={demoResults} />
+              <p className="text-sm text-muted-foreground">{t("home.statusLabel")}</p>
+              <p className="mt-2 text-lg font-semibold">
+                {t(currentStage.key, currentStage.values)}
+              </p>
+              {formattedStatusMessage ? (
+                <p className="mt-2 text-sm text-muted-foreground">{formattedStatusMessage}</p>
+              ) : null}
             </section>
-          </section>
-        </div>
 
-        <aside className="flex flex-col gap-6">
-          <SettingsPage
-            settings={settings}
-            currentLocale={currentLocale}
-            isSigningIn={isSigningIn}
-            isSyncing={isSyncing}
-            isSavingAiSettings={isSavingAiSettings}
-            isTestingChat={isTestingChat}
-            isAnalyzingFirstStar={isAnalyzingFirstStar}
-            statusMessage={formatMessage(t, statusMessage)}
-            onLocaleChange={handleLocaleChange}
-            onSignInWithGitHub={handleGitHubLogin}
-            onSyncStars={handleSyncStars}
-            onSaveAiSettings={handleSaveAiSettings}
-            onTestChatConnection={handleTestChatConnection}
-            onAnalyzeFirstStar={handleAnalyzeFirstStar}
-          />
-        </aside>
+            <ProgressPanel
+              currentStage={t(currentStage.key, currentStage.values)}
+              repositoriesCount={dashboard.repositories_count}
+              totalTokens={dashboard.total_tokens}
+              estimatedCostUsd={dashboard.estimated_cost_usd}
+              failedTasksCount={dashboard.failed_tasks_count}
+            />
+
+            {isDetailOpen ? (
+              <RepositoryDetailPage
+                errorMessage={detailErrorMessage}
+                isAnalyzing={isAnalyzingRepository}
+                isLoading={isDetailLoading}
+                repository={detailRepository}
+                onAnalyze={handleAnalyzeRepository}
+                onBack={handleBackToResults}
+              />
+            ) : homeMode === "browse" ? (
+              <RepositoryBrowser
+                errorMessage={browseErrorMessage}
+                isLoading={isBrowseLoading}
+                repositories={browseRepositories}
+                total={browseTotal}
+                onInputChange={handleBrowseInputChange}
+                onOpenRepository={handleOpenRepository}
+              />
+            ) : (
+              <AiFinderPanel
+                isRuntimeAvailable={tauriRuntime}
+                onRunFinder={runAiFinder}
+                onSelectCandidate={handleOpenRepository}
+              />
+            )}
+          </div>
+
+          {isSettingsOpen ? (
+            <aside className="min-w-0" id="settings-panel">
+              <SettingsPage
+                settings={settings}
+                currentLocale={currentLocale}
+                isSigningIn={isSigningIn}
+                isSyncing={isSyncing}
+                isSavingAiSettings={isSavingAiSettings}
+                isTestingChat={isTestingChat}
+                isAnalyzingFirstStar={isAnalyzingFirstStar}
+                statusMessage={formattedStatusMessage}
+                onLocaleChange={handleLocaleChange}
+                onSignInWithGitHub={handleGitHubLogin}
+                onSyncStars={handleSyncStars}
+                onSaveAiSettings={handleSaveAiSettings}
+                onTestChatConnection={handleTestChatConnection}
+                onAnalyzeFirstStar={handleAnalyzeFirstStar}
+              />
+            </aside>
+          ) : null}
+        </section>
       </section>
     </main>
   );

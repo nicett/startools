@@ -1,35 +1,440 @@
-import { render, screen } from "@testing-library/react";
+import { cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import App from "./App";
 import i18n from "./i18n";
+import type {
+  AiFinderCandidate,
+  DashboardPayload,
+  RepositoryDetailPayload,
+  RepositoryListItem,
+  SettingsPayload,
+} from "./types";
 
-describe("App", () => {
-  beforeEach(async () => {
-    window.localStorage.setItem("startools.locale", "zh-CN");
-    await i18n.changeLanguage("zh-CN");
+const apiMocks = vi.hoisted(() => ({
+  analyzeFirstStar: vi.fn(),
+  analyzeRepository: vi.fn(),
+  getDashboard: vi.fn(),
+  getRepositoryDetail: vi.fn(),
+  getSettings: vi.fn(),
+  hasTauriRuntime: vi.fn(),
+  listRepositories: vi.fn(),
+  runAiFinder: vi.fn(),
+  saveSettings: vi.fn(),
+  startGitHubLogin: vi.fn(),
+  syncGitHubStars: vi.fn(),
+  testChatModel: vi.fn(),
+}));
+
+vi.mock("./lib/api", () => apiMocks);
+
+const disconnectedSettings: SettingsPayload = {
+  github_configured: false,
+  chat_provider: null,
+  chat_model: null,
+  chat_configured: false,
+  chat_base_url: null,
+  embedding_provider: null,
+  embedding_model: null,
+  embedding_configured: false,
+  embedding_base_url: null,
+  input_price_per_million: null,
+  output_price_per_million: null,
+  local_credentials_notice:
+    "Credentials are stored locally on this machine and are not uploaded to an application backend.",
+};
+
+const connectedSettings: SettingsPayload = {
+  ...disconnectedSettings,
+  github_configured: true,
+};
+
+const emptyDashboard: DashboardPayload = {
+  collections_count: 0,
+  repositories_count: 0,
+  failed_tasks_count: 0,
+  total_tokens: 0,
+  estimated_cost_usd: 0,
+  github_login: null,
+  last_synced_at: null,
+};
+
+const connectedDashboard: DashboardPayload = {
+  ...emptyDashboard,
+  repositories_count: 12,
+  github_login: "octo",
+  last_synced_at: "2026-04-18T10:00:00Z",
+};
+
+const browseRepository: RepositoryListItem = {
+  id: 42,
+  full_name: "tauri-apps/tauri",
+  description: "Desktop apps",
+  primary_language: "Rust",
+  topics: ["desktop"],
+  starred_at: "2026-04-01T09:00:00Z",
+  pushed_at: "2026-04-15T10:00:00Z",
+  archived: false,
+  analysis_status: "ready",
+  quality_score: 91,
+  risk_level: "low",
+  ai_summary_snippet: "Desktop framework",
+};
+
+const syncedBrowseRepository: RepositoryListItem = {
+  ...browseRepository,
+  id: 43,
+  full_name: "vitejs/vite",
+  description: "Frontend tooling",
+  primary_language: "TypeScript",
+  topics: ["frontend"],
+  analysis_status: "pending",
+  quality_score: null,
+  risk_level: null,
+  ai_summary_snippet: null,
+};
+
+const aiCandidate: AiFinderCandidate = {
+  ...browseRepository,
+  match_reasons: ["Matches desktop app research"],
+  score: 0.92,
+};
+
+const repositoryDetail: RepositoryDetailPayload = {
+  id: 42,
+  github_id: 123456,
+  name: "tauri",
+  full_name: "tauri-apps/tauri",
+  owner_login: "tauri-apps",
+  description: "Desktop apps",
+  topics: ["desktop"],
+  primary_language: "Rust",
+  license: "MIT",
+  visibility: "public",
+  archived: false,
+  disabled: false,
+  is_fork: false,
+  default_branch: "dev",
+  homepage: "https://tauri.app",
+  html_url: "https://github.com/tauri-apps/tauri",
+  stars: 85000,
+  watchers: 86000,
+  forks: 2600,
+  open_issues_count: 900,
+  size: 400000,
+  starred_at: "2026-04-01T09:00:00Z",
+  created_at: "2019-05-01T09:00:00Z",
+  updated_at: "2026-04-10T09:00:00Z",
+  pushed_at: "2026-04-15T10:00:00Z",
+  has_issues: true,
+  has_discussions: true,
+  has_wiki: false,
+  has_pages: true,
+  analysis_status: "ready",
+  ai_summary: "Strong fit for desktop application research.",
+  quality_score: 91,
+  activity_score: 88,
+  risk_level: "low",
+};
+
+describe("App home shell", () => {
+  afterEach(() => {
+    cleanup();
   });
 
-  it("renders the StarTools shell in simplified chinese and can switch to english", async () => {
+  beforeEach(async () => {
+    vi.resetAllMocks();
+    apiMocks.hasTauriRuntime.mockReturnValue(false);
+    apiMocks.getSettings.mockResolvedValue(disconnectedSettings);
+    apiMocks.getDashboard.mockResolvedValue(emptyDashboard);
+    apiMocks.listRepositories.mockResolvedValue({ total: 0, repositories: [] });
+    apiMocks.getRepositoryDetail.mockResolvedValue(repositoryDetail);
+    apiMocks.runAiFinder.mockResolvedValue({
+      needs_clarification: false,
+      clarification_question: null,
+      candidates: [],
+    });
+    apiMocks.analyzeRepository.mockResolvedValue({
+      analyzed: true,
+      repository_id: 42,
+      repository_full_name: "tauri-apps/tauri",
+      summary: "Strong fit for desktop application research.",
+      quality_score: 91,
+      risk_level: "low",
+      dashboard: emptyDashboard,
+      message: "Analyzed.",
+    });
+    apiMocks.saveSettings.mockResolvedValue(disconnectedSettings);
+    apiMocks.startGitHubLogin.mockResolvedValue({
+      github_login: "octo",
+      sync: {
+        pages_fetched: 1,
+        starred_seen: 12,
+        repositories_upserted: 12,
+        repositories_unstarred: 0,
+        analysis_tasks_enqueued: 12,
+      },
+    });
+    apiMocks.syncGitHubStars.mockResolvedValue({
+      pages_fetched: 1,
+      starred_seen: 12,
+      repositories_upserted: 12,
+      repositories_unstarred: 0,
+      analysis_tasks_enqueued: 3,
+    });
+    apiMocks.testChatModel.mockResolvedValue({
+      provider: "openai-compatible",
+      model: "gpt-4o-mini",
+      message: "ok",
+    });
+    apiMocks.analyzeFirstStar.mockResolvedValue({
+      analyzed: false,
+      repository_id: null,
+      repository_full_name: null,
+      summary: null,
+      quality_score: null,
+      risk_level: null,
+      dashboard: emptyDashboard,
+      message: "No repositories to analyze.",
+    });
+
+    window.localStorage.setItem("startools.locale", "en");
+    await i18n.changeLanguage("en");
+  });
+
+  it("defaults to AI mode on the home shell", () => {
+    render(<App />);
+
+    expect(
+      screen.getByRole("button", { name: "AI Find Project" }),
+    ).toHaveAttribute("aria-pressed", "true");
+    expect(
+      screen.getByRole("textbox", { name: "Describe what you want to build or research" }),
+    ).toBeInTheDocument();
+    expect(screen.getByText("AI finder is available in the Tauri desktop app.")).toBeInTheDocument();
+  });
+
+  it("keeps settings hidden until opened from the shell", async () => {
     const user = userEvent.setup();
 
     render(<App />);
 
-    expect(screen.getByRole("heading", { name: "StarTools" })).toBeInTheDocument();
-    expect(screen.getByText("GitHub Star AI 管理器")).toBeInTheDocument();
-    expect(screen.getByText("尚无 AI 合集")).toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: "Settings" })).not.toBeInTheDocument();
+
+    const settingsButton = screen.getByRole("button", { name: "Settings" });
+    expect(settingsButton).toHaveAttribute("aria-expanded", "false");
+    expect(settingsButton).toHaveAttribute("aria-controls", "settings-panel");
+
+    await user.click(settingsButton);
+
+    expect(screen.getByRole("heading", { name: "Settings" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Save AI Settings" })).toBeInTheDocument();
+    expect(settingsButton).toHaveAttribute("aria-expanded", "true");
+  });
+
+  it("switches to browse mode without calling Tauri in browser preview", async () => {
+    const user = userEvent.setup();
+
+    render(<App />);
+
+    const aiButton = screen.getByRole("button", { name: "AI Find Project" });
+    const browseButton = screen.getByRole("button", { name: "Browse" });
+
+    await user.click(browseButton);
+
+    expect(aiButton).toHaveAttribute("aria-pressed", "false");
+    expect(browseButton).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByRole("searchbox", { name: "Search repositories" })).toBeInTheDocument();
+    expect(screen.getByText("No repositories match these filters")).toBeInTheDocument();
+    expect(apiMocks.listRepositories).not.toHaveBeenCalled();
+  });
+
+  it("loads browse repositories through Tauri when browse mode is active", async () => {
+    const user = userEvent.setup();
+    apiMocks.hasTauriRuntime.mockReturnValue(true);
+    apiMocks.listRepositories.mockResolvedValue({
+      total: 1,
+      repositories: [browseRepository],
+    });
+
+    render(<App />);
+
+    await user.click(screen.getByRole("button", { name: "Browse" }));
+
+    await waitFor(() =>
+      expect(apiMocks.listRepositories).toHaveBeenCalledWith({
+        query: null,
+        analysis_status: "all",
+        languages: [],
+        topics: [],
+        archived: null,
+        sort: "default",
+      }),
+    );
+    expect(await screen.findByText("tauri-apps/tauri")).toBeInTheDocument();
+  });
+
+  it("opens repository detail from browse results and returns to browse results", async () => {
+    const user = userEvent.setup();
+    apiMocks.hasTauriRuntime.mockReturnValue(true);
+    apiMocks.listRepositories.mockResolvedValue({
+      total: 1,
+      repositories: [browseRepository],
+    });
+    apiMocks.getRepositoryDetail.mockResolvedValue(repositoryDetail);
+
+    render(<App />);
+
+    await user.click(screen.getByRole("button", { name: "Browse" }));
+    await user.click(await screen.findByRole("button", { name: "tauri-apps/tauri" }));
+
+    await waitFor(() => expect(apiMocks.getRepositoryDetail).toHaveBeenCalledWith(42));
+    expect(await screen.findByRole("heading", { name: "tauri-apps/tauri" })).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Back to results" }));
+
+    expect(screen.getByRole("button", { name: "Browse" })).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    expect(screen.getByRole("table", { name: "Repository results" })).toBeInTheDocument();
+  });
+
+  it("opens repository detail from AI finder candidates", async () => {
+    const user = userEvent.setup();
+    apiMocks.hasTauriRuntime.mockReturnValue(true);
+    apiMocks.runAiFinder.mockResolvedValue({
+      needs_clarification: false,
+      clarification_question: null,
+      candidates: [aiCandidate],
+    });
+    apiMocks.getRepositoryDetail.mockResolvedValue(repositoryDetail);
+
+    render(<App />);
+
+    await user.type(
+      screen.getByRole("textbox", { name: "Describe what you want to build or research" }),
+      "desktop framework",
+    );
+    await user.click(screen.getByRole("button", { name: "Find repositories" }));
+    await user.click(await screen.findByRole("button", { name: "Open tauri-apps/tauri" }));
+
+    await waitFor(() => expect(apiMocks.getRepositoryDetail).toHaveBeenCalledWith(42));
+    expect(await screen.findByRole("heading", { name: "tauri-apps/tauri" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "AI Find Project" })).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+  });
+
+  it("analyzes a repository from detail and refreshes browse results while browse is active", async () => {
+    const user = userEvent.setup();
+    apiMocks.hasTauriRuntime.mockReturnValue(true);
+    apiMocks.getSettings.mockResolvedValue(connectedSettings);
+    apiMocks.getDashboard.mockResolvedValue(connectedDashboard);
+    apiMocks.listRepositories
+      .mockResolvedValueOnce({ total: 1, repositories: [browseRepository] })
+      .mockResolvedValueOnce({ total: 1, repositories: [{ ...browseRepository, quality_score: 94 }] });
+    apiMocks.getRepositoryDetail
+      .mockResolvedValueOnce(repositoryDetail)
+      .mockResolvedValueOnce({
+        ...repositoryDetail,
+        ai_summary: "Updated repository analysis.",
+        quality_score: 94,
+      });
+    apiMocks.analyzeRepository.mockResolvedValue({
+      analyzed: true,
+      repository_id: 42,
+      repository_full_name: "tauri-apps/tauri",
+      summary: "Updated repository analysis.",
+      quality_score: 94,
+      risk_level: "low",
+      dashboard: { ...connectedDashboard, total_tokens: 120 },
+      message: "Analyzed.",
+    });
+
+    render(<App />);
+
+    await screen.findByRole("button", { name: "Sync Stars" });
+    await user.click(screen.getByRole("button", { name: "Browse" }));
+    await user.click(await screen.findByRole("button", { name: "tauri-apps/tauri" }));
+    await user.click(await screen.findByRole("button", { name: "Analyze repository" }));
+
+    await waitFor(() => expect(apiMocks.analyzeRepository).toHaveBeenCalledWith(42));
+    await waitFor(() => expect(apiMocks.getRepositoryDetail).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(apiMocks.listRepositories).toHaveBeenCalledTimes(2));
+    await waitFor(() =>
+      expect(screen.getAllByText("Updated repository analysis.").length).toBeGreaterThan(0),
+    );
+  });
+
+  it("routes the top-bar GitHub action to login when disconnected in Tauri mode", async () => {
+    const user = userEvent.setup();
+    apiMocks.hasTauriRuntime.mockReturnValue(true);
+
+    render(<App />);
+
+    await user.click(await screen.findByRole("button", { name: "Connect GitHub" }));
+
+    await waitFor(() => expect(apiMocks.startGitHubLogin).toHaveBeenCalledTimes(1));
+    expect(apiMocks.syncGitHubStars).not.toHaveBeenCalled();
+  });
+
+  it("routes the top-bar GitHub action to sync when connected in Tauri mode", async () => {
+    const user = userEvent.setup();
+    apiMocks.hasTauriRuntime.mockReturnValue(true);
+    apiMocks.getSettings.mockResolvedValue(connectedSettings);
+    apiMocks.getDashboard.mockResolvedValue(connectedDashboard);
+
+    render(<App />);
+
+    await user.click(await screen.findByRole("button", { name: "Sync Stars" }));
+
+    await waitFor(() => expect(apiMocks.syncGitHubStars).toHaveBeenCalledTimes(1));
+    expect(apiMocks.startGitHubLogin).not.toHaveBeenCalled();
+  });
+
+  it("reloads browse repositories after sync while browse mode is active", async () => {
+    const user = userEvent.setup();
+    apiMocks.hasTauriRuntime.mockReturnValue(true);
+    apiMocks.getSettings.mockResolvedValue(connectedSettings);
+    apiMocks.getDashboard.mockResolvedValue(connectedDashboard);
+    apiMocks.listRepositories
+      .mockResolvedValueOnce({ total: 1, repositories: [browseRepository] })
+      .mockResolvedValueOnce({ total: 1, repositories: [syncedBrowseRepository] });
+
+    render(<App />);
+
+    await screen.findByRole("button", { name: "Sync Stars" });
+    await user.click(screen.getByRole("button", { name: "Browse" }));
+
+    expect(await screen.findByText("tauri-apps/tauri")).toBeInTheDocument();
+    await waitFor(() => expect(apiMocks.listRepositories).toHaveBeenCalledTimes(1));
+
+    await user.click(screen.getByRole("button", { name: "Sync Stars" }));
+
+    await waitFor(() => expect(apiMocks.syncGitHubStars).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(apiMocks.listRepositories).toHaveBeenCalledTimes(2));
+    expect(await screen.findByText("vitejs/vite")).toBeInTheDocument();
+  });
+
+  it("still allows locale switching from the top bar and settings view", async () => {
+    const user = userEvent.setup();
+
+    render(<App />);
+
+    await user.click(screen.getByRole("button", { name: "\u7b80\u4f53\u4e2d\u6587" }));
+    await user.click(screen.getByRole("button", { name: "\u8bbe\u7f6e" }));
+
     expect(
-      screen.getByText("目前还没有生成内容。运行仓库分析后即可创建你的第一个分组。"),
+      screen.getByRole("heading", { name: "\u8bbe\u7f6e" }),
     ).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "保存 AI 设置" })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "测试对话连接" })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "English" })).toBeInTheDocument();
-
-    await user.click(screen.getByRole("button", { name: "English" }));
-
-    expect(screen.getByText("GitHub Star AI Manager")).toBeInTheDocument();
-    expect(screen.getByText("No AI collections yet")).toBeInTheDocument();
-    expect(screen.queryByText("尚无 AI 合集")).not.toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "AI \u627e\u9879\u76ee" }),
+    ).toHaveAttribute("aria-pressed", "true");
+    expect(
+      screen.getByRole("textbox", { name: "\u63cf\u8ff0\u4f60\u60f3\u6784\u5efa\u6216\u7814\u7a76\u7684\u5185\u5bb9" }),
+    ).toBeInTheDocument();
   });
 });

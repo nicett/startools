@@ -1,3 +1,4 @@
+pub mod ai_finder;
 pub mod lancedb_store;
 pub mod models;
 

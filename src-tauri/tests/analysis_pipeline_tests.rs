@@ -1,9 +1,46 @@
 use async_trait::async_trait;
+use std::sync::{Arc, Mutex};
 use startools_lib::ai::{AiResponse, RepoAnalysisInput, RepoAnalysisOutput, RepoAnalyzer};
 use startools_lib::analysis::analyze_repository;
 use startools_lib::domain::UsageRecord;
 use startools_lib::error::AppError;
 use startools_lib::storage::{Db, RepositoryInput};
+
+fn sample_repository_input(account_id: i64, github_id: i64) -> RepositoryInput {
+    RepositoryInput {
+        account_id,
+        github_id,
+        name: "tauri".to_string(),
+        full_name: "tauri-apps/tauri".to_string(),
+        owner_login: "tauri-apps".to_string(),
+        owner_type: Some("Organization".to_string()),
+        description: Some("Desktop apps".to_string()),
+        topics: vec!["desktop".to_string()],
+        language: Some("Rust".to_string()),
+        license: Some("MIT".to_string()),
+        visibility: Some("public".to_string()),
+        archived: Some(false),
+        disabled: Some(false),
+        is_fork: Some(false),
+        default_branch: Some("main".to_string()),
+        homepage: Some("https://tauri.app".to_string()),
+        stargazers_count: 100,
+        watchers_count: 100,
+        forks_count: 10,
+        open_issues_count: Some(7),
+        size: Some(1234),
+        starred_at: Some("2026-04-01T10:00:00Z".to_string()),
+        created_at: Some("2020-01-01T00:00:00Z".to_string()),
+        updated_at: Some("2026-01-01T00:00:00Z".to_string()),
+        pushed_at: Some("2026-01-02T00:00:00Z".to_string()),
+        has_issues: Some(true),
+        has_discussions: Some(false),
+        has_wiki: Some(true),
+        has_pages: Some(false),
+        html_url: "https://github.com/tauri-apps/tauri".to_string(),
+        is_starred: true,
+    }
+}
 
 fn sample_output(summary: &str, quality_score: i64) -> RepoAnalysisOutput {
     RepoAnalysisOutput {
@@ -64,22 +101,72 @@ impl RepoAnalyzer for MockAnalyzer {
     }
 }
 
+struct CapturingAnalyzer {
+    observed_input: Arc<Mutex<Option<RepoAnalysisInput>>>,
+}
+
+#[async_trait]
+impl RepoAnalyzer for CapturingAnalyzer {
+    fn provider(&self) -> &str {
+        "mock"
+    }
+
+    fn model(&self) -> &str {
+        "mock"
+    }
+
+    async fn analyze_repo(
+        &self,
+        input: RepoAnalysisInput,
+    ) -> startools_lib::error::AppResult<AiResponse<RepoAnalysisOutput>> {
+        *self.observed_input.lock().unwrap() = Some(input);
+        Ok(AiResponse {
+            output: sample_output("Captured metadata", 90),
+            usage: None,
+            raw_usage_json: None,
+        })
+    }
+}
+
 async fn seed_repo(db: &Db) -> i64 {
     let account_id = db.upsert_account("octo", "token").await.unwrap();
-    db.upsert_repository(RepositoryInput {
-        account_id,
-        github_id: 42,
-        owner: "tauri-apps".to_string(),
-        name: "tauri".to_string(),
-        description: Some("Desktop apps".to_string()),
-        primary_language: Some("Rust".to_string()),
-        stars: 100,
-        forks: 10,
-        html_url: "https://github.com/tauri-apps/tauri".to_string(),
-        is_starred: true,
-    })
+    db.upsert_repository(sample_repository_input(account_id, 42))
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn repository_analysis_uses_enriched_repository_metadata_as_analyzer_input() {
+    let db = Db::in_memory().await.unwrap();
+    let account_id = db.upsert_account("octo", "token").await.unwrap();
+    let mut repository = sample_repository_input(account_id, 42);
+    repository.topics = vec![" Desktop ".to_string(), "AI".to_string()];
+    repository.license = Some("Apache-2.0".to_string());
+    repository.language = Some("Rust".to_string());
+    repository.stargazers_count = 123;
+    repository.forks_count = 45;
+    let repo_id = db.upsert_repository(repository).await.unwrap();
+    let observed_input = Arc::new(Mutex::new(None));
+
+    analyze_repository(
+        &db,
+        &CapturingAnalyzer {
+            observed_input: Arc::clone(&observed_input),
+        },
+        repo_id,
+    )
     .await
-    .unwrap()
+    .unwrap();
+
+    let captured = observed_input.lock().unwrap().clone().unwrap();
+    assert_eq!(captured.owner, "tauri-apps");
+    assert_eq!(captured.name, "tauri");
+    assert_eq!(captured.description.as_deref(), Some("Desktop apps"));
+    assert_eq!(captured.topics, vec!["ai".to_string(), "desktop".to_string()]);
+    assert_eq!(captured.primary_language.as_deref(), Some("Rust"));
+    assert_eq!(captured.license.as_deref(), Some("Apache-2.0"));
+    assert_eq!(captured.stars, 123);
+    assert_eq!(captured.forks, 45);
 }
 
 #[tokio::test]

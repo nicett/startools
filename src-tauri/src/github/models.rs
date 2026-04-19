@@ -3,6 +3,8 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GitHubOwner {
     pub login: String,
+    #[serde(rename = "type")]
+    pub owner_type: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -22,12 +24,30 @@ pub struct GitHubRepository {
     pub forks_count: i64,
     pub watchers_count: i64,
     pub html_url: String,
+    pub visibility: Option<String>,
+    pub archived: Option<bool>,
+    pub disabled: Option<bool>,
+    pub fork: Option<bool>,
+    pub default_branch: Option<String>,
+    pub homepage: Option<String>,
+    pub open_issues_count: Option<i64>,
+    pub size: Option<i64>,
+    pub has_issues: Option<bool>,
+    pub has_discussions: Option<bool>,
+    pub has_wiki: Option<bool>,
+    pub has_pages: Option<bool>,
     #[serde(default)]
     pub topics: Vec<String>,
     pub license: Option<GitHubLicense>,
     pub created_at: String,
     pub updated_at: String,
     pub pushed_at: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GitHubStarredRepository {
+    pub starred_at: String,
+    pub repo: GitHubRepository,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

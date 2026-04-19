@@ -12,24 +12,54 @@ use startools_lib::{
 };
 use url::Url;
 
+fn sample_repository_input(
+    account_id: i64,
+    github_id: i64,
+    owner_login: &str,
+    name: &str,
+) -> RepositoryInput {
+    RepositoryInput {
+        account_id,
+        github_id,
+        name: name.to_string(),
+        full_name: format!("{owner_login}/{name}"),
+        owner_login: owner_login.to_string(),
+        owner_type: None,
+        description: None,
+        topics: vec![],
+        language: None,
+        license: None,
+        visibility: None,
+        archived: None,
+        disabled: None,
+        is_fork: None,
+        default_branch: None,
+        homepage: None,
+        stargazers_count: 1,
+        watchers_count: 1,
+        forks_count: 0,
+        open_issues_count: None,
+        size: None,
+        starred_at: None,
+        created_at: None,
+        updated_at: None,
+        pushed_at: None,
+        has_issues: None,
+        has_discussions: None,
+        has_wiki: None,
+        has_pages: None,
+        html_url: format!("https://github.com/{owner_login}/{name}"),
+        is_starred: true,
+    }
+}
+
 #[tokio::test]
 async fn sync_starred_repositories_paginates_upserts_and_marks_missing_starred_state() {
     let db = Db::in_memory().await.unwrap();
     let account_id = db.upsert_account("octo", "token-123").await.unwrap();
-    db.upsert_repository(RepositoryInput {
-        account_id,
-        github_id: 999,
-        owner: "old".to_string(),
-        name: "stale".to_string(),
-        description: None,
-        primary_language: None,
-        stars: 1,
-        forks: 0,
-        html_url: "https://github.com/old/stale".to_string(),
-        is_starred: true,
-    })
-    .await
-    .unwrap();
+    db.upsert_repository(sample_repository_input(account_id, 999, "old", "stale"))
+        .await
+        .unwrap();
 
     let server = MultiRequestServer::spawn(vec![
         ResponseSpec::json(200, json!({ "login": "octo" })),
@@ -37,21 +67,36 @@ async fn sync_starred_repositories_paginates_upserts_and_marks_missing_starred_s
             200,
             json!([
                 {
-                    "id": 101,
-                    "name": "tauri",
-                    "full_name": "tauri-apps/tauri",
-                    "owner": { "login": "tauri-apps" },
-                    "description": "Desktop apps",
-                    "language": "Rust",
-                    "stargazers_count": 100,
-                    "forks_count": 10,
-                    "watchers_count": 100,
-                    "html_url": "https://github.com/tauri-apps/tauri",
-                    "topics": ["desktop"],
-                    "license": { "spdx_id": "MIT" },
-                    "created_at": "2020-01-01T00:00:00Z",
-                    "updated_at": "2026-01-01T00:00:00Z",
-                    "pushed_at": "2026-01-02T00:00:00Z"
+                    "starred_at": "2026-04-01T10:00:00Z",
+                    "repo": {
+                        "id": 101,
+                        "name": "tauri",
+                        "full_name": "tauri-apps/tauri",
+                        "owner": { "login": "tauri-apps", "type": "Organization" },
+                        "description": "Desktop apps",
+                        "language": "Rust",
+                        "stargazers_count": 100,
+                        "forks_count": 10,
+                        "watchers_count": 100,
+                        "html_url": "https://github.com/tauri-apps/tauri",
+                        "visibility": "public",
+                        "archived": false,
+                        "disabled": false,
+                        "fork": false,
+                        "default_branch": "main",
+                        "homepage": "https://tauri.app",
+                        "open_issues_count": 7,
+                        "size": 1234,
+                        "has_issues": true,
+                        "has_discussions": false,
+                        "has_wiki": true,
+                        "has_pages": false,
+                        "topics": ["desktop"],
+                        "license": { "spdx_id": "MIT" },
+                        "created_at": "2020-01-01T00:00:00Z",
+                        "updated_at": "2026-01-01T00:00:00Z",
+                        "pushed_at": "2026-01-02T00:00:00Z"
+                    }
                 }
             ]),
         ),
@@ -93,10 +138,60 @@ async fn sync_starred_repositories_paginates_upserts_and_marks_missing_starred_s
     .unwrap();
     assert_eq!(analyze_tasks.0, 1);
 
+    let synced_repo = db
+        .get_repository(
+            sqlx::query_as::<_, (i64,)>("SELECT id FROM repositories WHERE github_id = 101")
+                .fetch_one(db.pool())
+                .await
+                .unwrap()
+                .0,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(synced_repo.full_name, "tauri-apps/tauri");
+    assert_eq!(synced_repo.owner_login, "tauri-apps");
+    assert_eq!(synced_repo.owner_type.as_deref(), Some("Organization"));
+    assert_eq!(synced_repo.language.as_deref(), Some("Rust"));
+    assert_eq!(synced_repo.license.as_deref(), Some("MIT"));
+    assert_eq!(synced_repo.visibility.as_deref(), Some("public"));
+    assert_eq!(synced_repo.archived, Some(false));
+    assert_eq!(synced_repo.disabled, Some(false));
+    assert_eq!(synced_repo.is_fork, Some(false));
+    assert_eq!(synced_repo.default_branch.as_deref(), Some("main"));
+    assert_eq!(synced_repo.homepage.as_deref(), Some("https://tauri.app"));
+    assert_eq!(synced_repo.stargazers_count, 100);
+    assert_eq!(synced_repo.watchers_count, 100);
+    assert_eq!(synced_repo.forks_count, 10);
+    assert_eq!(synced_repo.open_issues_count, Some(7));
+    assert_eq!(synced_repo.size, Some(1234));
+    assert_eq!(
+        synced_repo.starred_at.as_deref(),
+        Some("2026-04-01T10:00:00Z")
+    );
+    assert_eq!(
+        synced_repo.created_at.as_deref(),
+        Some("2020-01-01T00:00:00Z")
+    );
+    assert_eq!(
+        synced_repo.updated_at.as_deref(),
+        Some("2026-01-01T00:00:00Z")
+    );
+    assert_eq!(
+        synced_repo.pushed_at.as_deref(),
+        Some("2026-01-02T00:00:00Z")
+    );
+    assert_eq!(synced_repo.has_issues, Some(true));
+    assert_eq!(synced_repo.has_discussions, Some(false));
+    assert_eq!(synced_repo.has_wiki, Some(true));
+    assert_eq!(synced_repo.has_pages, Some(false));
+    assert_eq!(synced_repo.topics, vec!["desktop".to_string()]);
+
     let requests = server.requests();
     assert!(requests[0].starts_with("GET /user HTTP/1.1"));
     assert!(requests[1].starts_with("GET /user/starred?per_page=100&page=1 HTTP/1.1"));
     assert!(requests[2].starts_with("GET /user/starred?per_page=100&page=2 HTTP/1.1"));
+    assert!(requests[1].contains("accept: application/vnd.github.star+json"));
 }
 
 #[tokio::test]
@@ -104,18 +199,12 @@ async fn sync_starred_repositories_skips_duplicate_pending_analysis_tasks() {
     let db = Db::in_memory().await.unwrap();
     let account_id = db.upsert_account("octo", "token-123").await.unwrap();
     let repository_id = db
-        .upsert_repository(RepositoryInput {
+        .upsert_repository(sample_repository_input(
             account_id,
-            github_id: 101,
-            owner: "tauri-apps".to_string(),
-            name: "tauri".to_string(),
-            description: Some("Desktop apps".to_string()),
-            primary_language: Some("Rust".to_string()),
-            stars: 100,
-            forks: 10,
-            html_url: "https://github.com/tauri-apps/tauri".to_string(),
-            is_starred: true,
-        })
+            101,
+            "tauri-apps",
+            "tauri",
+        ))
         .await
         .unwrap();
     db.enqueue_task(startools_lib::storage::NewTask {
@@ -131,21 +220,36 @@ async fn sync_starred_repositories_skips_duplicate_pending_analysis_tasks() {
             200,
             json!([
                 {
-                    "id": 101,
-                    "name": "tauri",
-                    "full_name": "tauri-apps/tauri",
-                    "owner": { "login": "tauri-apps" },
-                    "description": "Desktop apps",
-                    "language": "Rust",
-                    "stargazers_count": 100,
-                    "forks_count": 10,
-                    "watchers_count": 100,
-                    "html_url": "https://github.com/tauri-apps/tauri",
-                    "topics": ["desktop"],
-                    "license": { "spdx_id": "MIT" },
-                    "created_at": "2020-01-01T00:00:00Z",
-                    "updated_at": "2026-01-01T00:00:00Z",
-                    "pushed_at": "2026-01-02T00:00:00Z"
+                    "starred_at": "2026-04-01T10:00:00Z",
+                    "repo": {
+                        "id": 101,
+                        "name": "tauri",
+                        "full_name": "tauri-apps/tauri",
+                        "owner": { "login": "tauri-apps", "type": "Organization" },
+                        "description": "Desktop apps",
+                        "language": "Rust",
+                        "stargazers_count": 100,
+                        "forks_count": 10,
+                        "watchers_count": 100,
+                        "html_url": "https://github.com/tauri-apps/tauri",
+                        "visibility": "public",
+                        "archived": false,
+                        "disabled": false,
+                        "fork": false,
+                        "default_branch": "main",
+                        "homepage": "https://tauri.app",
+                        "open_issues_count": 7,
+                        "size": 1234,
+                        "has_issues": true,
+                        "has_discussions": false,
+                        "has_wiki": true,
+                        "has_pages": false,
+                        "topics": ["desktop"],
+                        "license": { "spdx_id": "MIT" },
+                        "created_at": "2020-01-01T00:00:00Z",
+                        "updated_at": "2026-01-01T00:00:00Z",
+                        "pushed_at": "2026-01-02T00:00:00Z"
+                    }
                 }
             ]),
         ),
@@ -165,6 +269,68 @@ async fn sync_starred_repositories_skips_duplicate_pending_analysis_tasks() {
     .await
     .unwrap();
     assert_eq!(analyze_tasks.0, 1);
+}
+
+#[tokio::test]
+async fn sync_starred_repositories_handles_missing_optional_metadata() {
+    let db = Db::in_memory().await.unwrap();
+    let server = MultiRequestServer::spawn(vec![
+        ResponseSpec::json(200, json!({ "login": "octo" })),
+        ResponseSpec::json(
+            200,
+            json!([
+                {
+                    "starred_at": "2026-04-05T10:00:00Z",
+                    "repo": {
+                        "id": 202,
+                        "name": "minimal",
+                        "full_name": "octo/minimal",
+                        "owner": { "login": "octo" },
+                        "description": null,
+                        "language": null,
+                        "stargazers_count": 5,
+                        "forks_count": 1,
+                        "watchers_count": 5,
+                        "html_url": "https://github.com/octo/minimal",
+                        "created_at": "2024-01-01T00:00:00Z",
+                        "updated_at": "2026-04-01T00:00:00Z"
+                    }
+                }
+            ]),
+        ),
+        ResponseSpec::json(200, json!([])),
+    ]);
+    let client = GitHubClient::with_base_url("token-123".to_string(), server.url());
+
+    let result = sync_starred_repositories(&db, &client).await.unwrap();
+
+    assert_eq!(result.repositories_upserted, 1);
+    let account_id = db.current_account().await.unwrap().unwrap().id;
+    let repo = db
+        .first_unanalyzed_starred_repository(account_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(repo.github_id, 202);
+    assert_eq!(repo.full_name, "octo/minimal");
+    assert_eq!(repo.owner_login, "octo");
+    assert_eq!(repo.owner_type, None);
+    assert_eq!(repo.topics, Vec::<String>::new());
+    assert_eq!(repo.visibility, None);
+    assert_eq!(repo.archived, None);
+    assert_eq!(repo.disabled, None);
+    assert_eq!(repo.is_fork, None);
+    assert_eq!(repo.default_branch, None);
+    assert_eq!(repo.homepage, None);
+    assert_eq!(repo.open_issues_count, None);
+    assert_eq!(repo.size, None);
+    assert_eq!(repo.starred_at.as_deref(), Some("2026-04-05T10:00:00Z"));
+    assert_eq!(repo.created_at.as_deref(), Some("2024-01-01T00:00:00Z"));
+    assert_eq!(repo.updated_at.as_deref(), Some("2026-04-01T00:00:00Z"));
+    assert_eq!(repo.pushed_at, None);
+
+    let requests = server.requests();
+    assert_eq!(requests.len(), 3);
 }
 
 struct ResponseSpec {
