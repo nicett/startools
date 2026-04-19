@@ -8,6 +8,7 @@ pub async fn run(pool: &SqlitePool) -> AppResult<()> {
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             github_login TEXT NOT NULL UNIQUE,
             github_token TEXT NOT NULL,
+            last_synced_at TEXT,
             created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
             updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
         )"#,
@@ -186,6 +187,7 @@ pub async fn run(pool: &SqlitePool) -> AppResult<()> {
             .map_err(|err| AppError::Storage(err.to_string()))?;
     }
 
+    ensure_column(pool, "accounts", "last_synced_at", "TEXT").await?;
     ensure_column(
         pool,
         "repositories",

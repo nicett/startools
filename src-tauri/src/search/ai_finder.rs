@@ -68,14 +68,22 @@ pub async fn run_ai_finder_payload(db: &Db, input: AiFinderInput) -> AppResult<A
         return Ok(AiFinderPayload {
             needs_clarification: true,
             clarification_question: Some(
-                "Do you remember whether it was React-oriented or framework-agnostic?"
-                    .to_string(),
+                "Do you remember whether it was React-oriented or framework-agnostic?".to_string(),
             ),
             candidates: vec![],
         });
     }
 
-    let rows = db.list_repositories(&RepositoryListInput::default()).await?;
+    let Some(account) = db.current_account().await? else {
+        return Ok(AiFinderPayload {
+            needs_clarification: false,
+            clarification_question: None,
+            candidates: vec![],
+        });
+    };
+    let rows = db
+        .list_repositories(account.id, &RepositoryListInput::default())
+        .await?;
     let candidates = rank_candidates(&rows, query, clarification_answer);
 
     Ok(AiFinderPayload {
@@ -243,9 +251,7 @@ fn score_candidate(
             }
             Orientation::FrameworkAgnostic if fields.matches_framework_agnostic_orientation() => {
                 score += 12;
-                reasons.push(
-                    "clarification answer indicates framework-agnostic work".to_string(),
-                );
+                reasons.push("clarification answer indicates framework-agnostic work".to_string());
             }
             _ => {}
         }
@@ -359,8 +365,7 @@ fn profile_text(value: &str) -> NormalizedText {
 fn is_stop_word(term: &str) -> bool {
     matches!(
         term,
-        "a"
-            | "an"
+        "a" | "an"
             | "and"
             | "dont"
             | "don"
@@ -421,7 +426,11 @@ impl CandidateFields {
     fn from(row: &RepositoryBrowseRow) -> Self {
         Self {
             full_name: row.full_name.to_lowercase(),
-            description: row.description.as_deref().unwrap_or_default().to_lowercase(),
+            description: row
+                .description
+                .as_deref()
+                .unwrap_or_default()
+                .to_lowercase(),
             primary_language: row
                 .primary_language
                 .as_deref()
@@ -447,7 +456,10 @@ impl CandidateFields {
             || self.summary_snippet.contains("ui")
             || self.summary_snippet.contains("library")
             || self.summary_snippet.contains("component")
-            || self.topics.iter().any(|topic| topic.contains("ui") || topic.contains("component"))
+            || self
+                .topics
+                .iter()
+                .any(|topic| topic.contains("ui") || topic.contains("component"))
     }
 
     fn matches_react_orientation(&self) -> bool {

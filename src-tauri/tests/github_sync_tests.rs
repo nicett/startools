@@ -305,8 +305,9 @@ async fn sync_starred_repositories_handles_missing_optional_metadata() {
     let result = sync_starred_repositories(&db, &client).await.unwrap();
 
     assert_eq!(result.repositories_upserted, 1);
+    let account_id = db.current_account().await.unwrap().unwrap().id;
     let repo = db
-        .first_unanalyzed_starred_repository()
+        .first_unanalyzed_starred_repository(account_id)
         .await
         .unwrap()
         .unwrap();

@@ -1,10 +1,12 @@
 use startools_lib::commands::{
-    analyze_repository_payload, get_repository_detail_payload, load_dashboard_payload,
-    load_settings_payload, AnalyzeRepositoryPayload, AiFinderCandidatePayload, AiFinderInput,
-    AiFinderPayload, ChatTestPayload, DashboardPayload, RepositoryDetailPayload, RepositoryListInput,
-    RepositoryListItemPayload, RepositoryListPayload, SettingsPayload,
+    analyze_repository_payload, get_repository_detail_payload, list_repositories_payload,
+    load_dashboard_payload, load_settings_payload, AiFinderCandidatePayload, AiFinderInput,
+    AiFinderPayload, AnalyzeRepositoryPayload, ChatTestPayload, DashboardPayload,
+    RepositoryDetailPayload, RepositoryListInput, RepositoryListItemPayload, RepositoryListPayload,
+    SettingsPayload,
 };
 use startools_lib::domain::TaskKind;
+use startools_lib::search::ai_finder::run_ai_finder_payload;
 use startools_lib::storage::{Db, NewTask, RepositoryInput, SettingsInput, UsageInput};
 
 fn sample_repository_input(
@@ -532,6 +534,12 @@ async fn dashboard_helper_returns_usage_totals_from_storage() {
         .execute(db.pool())
         .await
         .unwrap();
+    sqlx::query("UPDATE accounts SET last_synced_at = ?1 WHERE id = ?2")
+        .bind("2026-04-18 12:34:56")
+        .bind(account_id)
+        .execute(db.pool())
+        .await
+        .unwrap();
 
     let payload = load_dashboard_payload(&db).await.unwrap();
 
@@ -611,6 +619,18 @@ async fn dashboard_helper_scopes_account_fields_to_current_account() {
         .execute(db.pool())
         .await
         .unwrap();
+    sqlx::query("UPDATE accounts SET last_synced_at = ?1 WHERE id = ?2")
+        .bind("2026-04-20 09:10:11")
+        .bind(first_account_id)
+        .execute(db.pool())
+        .await
+        .unwrap();
+    sqlx::query("UPDATE accounts SET last_synced_at = ?1 WHERE id = ?2")
+        .bind("2026-04-18 12:34:56")
+        .bind(second_account_id)
+        .execute(db.pool())
+        .await
+        .unwrap();
 
     let payload = load_dashboard_payload(&db).await.unwrap();
 
@@ -619,6 +639,105 @@ async fn dashboard_helper_scopes_account_fields_to_current_account() {
     assert_eq!(
         payload.last_synced_at.as_deref(),
         Some("2026-04-18T12:34:56Z")
+    );
+}
+
+#[tokio::test]
+async fn dashboard_reports_last_sync_even_when_current_account_has_zero_stars() {
+    let db = Db::in_memory().await.unwrap();
+    let account_id = db.upsert_account("octo", "token").await.unwrap();
+    let repository_id = db
+        .upsert_repository(sample_repository_input(account_id, 101, "octo", "old-star"))
+        .await
+        .unwrap();
+
+    sqlx::query("UPDATE repositories SET is_starred = 0 WHERE id = ?1")
+        .bind(repository_id)
+        .execute(db.pool())
+        .await
+        .unwrap();
+    sqlx::query("UPDATE accounts SET last_synced_at = ?1 WHERE id = ?2")
+        .bind("2026-04-19 08:09:10")
+        .bind(account_id)
+        .execute(db.pool())
+        .await
+        .unwrap();
+
+    let payload = load_dashboard_payload(&db).await.unwrap();
+
+    assert_eq!(payload.github_login.as_deref(), Some("octo"));
+    assert_eq!(payload.repositories_count, 0);
+    assert_eq!(
+        payload.last_synced_at.as_deref(),
+        Some("2026-04-19T08:09:10Z")
+    );
+}
+
+#[tokio::test]
+async fn repository_browse_detail_and_finder_scope_to_current_account() {
+    let db = Db::in_memory().await.unwrap();
+    let first_account_id = db.upsert_account("first", "token-1").await.unwrap();
+    let second_account_id = db.upsert_account("second", "token-2").await.unwrap();
+
+    let mut legacy_repo = sample_repository_input(first_account_id, 101, "first", "legacy-ui");
+    legacy_repo.description = Some("React UI component library from the old account".to_string());
+    legacy_repo.topics = vec!["react".to_string(), "ui".to_string()];
+    let legacy_repository_id = db.upsert_repository(legacy_repo).await.unwrap();
+
+    let mut current_repo = sample_repository_input(second_account_id, 201, "second", "current-ui");
+    current_repo.description =
+        Some("React UI component library from the current account".to_string());
+    current_repo.topics = vec!["react".to_string(), "ui".to_string()];
+    let current_repository_id = db.upsert_repository(current_repo).await.unwrap();
+
+    sqlx::query("UPDATE accounts SET updated_at = ?1 WHERE id = ?2")
+        .bind("2026-04-18 01:00:00")
+        .bind(first_account_id)
+        .execute(db.pool())
+        .await
+        .unwrap();
+    sqlx::query("UPDATE accounts SET updated_at = ?1 WHERE id = ?2")
+        .bind("2026-04-19 01:00:00")
+        .bind(second_account_id)
+        .execute(db.pool())
+        .await
+        .unwrap();
+
+    let list = list_repositories_payload(&db, RepositoryListInput::default())
+        .await
+        .unwrap();
+    assert_eq!(list.total, 1);
+    assert_eq!(list.repositories[0].id, current_repository_id);
+    assert_eq!(list.repositories[0].full_name, "second/current-ui");
+
+    let legacy_detail = get_repository_detail_payload(&db, legacy_repository_id)
+        .await
+        .unwrap_err();
+    assert!(legacy_detail
+        .to_string()
+        .contains(&format!("repository {legacy_repository_id} not found")));
+
+    let current_detail = get_repository_detail_payload(&db, current_repository_id)
+        .await
+        .unwrap();
+    assert_eq!(current_detail.full_name, "second/current-ui");
+
+    let finder = run_ai_finder_payload(
+        &db,
+        AiFinderInput {
+            query: "react component".to_string(),
+            clarification_answer: Some("react".to_string()),
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        finder
+            .candidates
+            .iter()
+            .map(|candidate| candidate.id)
+            .collect::<Vec<_>>(),
+        vec![current_repository_id]
     );
 }
 
@@ -662,6 +781,7 @@ async fn repository_detail_helper_hydrates_repository_and_analysis_metadata() {
 #[tokio::test]
 async fn detail_and_analyze_helpers_error_when_repository_is_missing() {
     let db = Db::in_memory().await.unwrap();
+    db.upsert_account("octo", "token").await.unwrap();
 
     let detail_error = get_repository_detail_payload(&db, 999).await.unwrap_err();
     let analyze_error = analyze_repository_payload(&db, 999).await.unwrap_err();

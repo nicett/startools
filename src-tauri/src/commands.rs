@@ -17,10 +17,10 @@ use crate::github::{
     SyncStarsResult,
 };
 use crate::search::ai_finder::run_ai_finder_payload as run_ai_finder_search_payload;
+pub use crate::search::ai_finder::{AiFinderCandidatePayload, AiFinderInput, AiFinderPayload};
 use crate::storage::repositories::RepositoryBrowseRow;
 pub use crate::storage::repositories::RepositoryListInput;
 use crate::storage::{AppSettings, Db, NewTask, SettingsInput};
-pub use crate::search::ai_finder::{AiFinderCandidatePayload, AiFinderInput, AiFinderPayload};
 
 const GITHUB_CALLBACK_ADDR: &str = "127.0.0.1:38081";
 const GITHUB_CALLBACK_URL: &str = "http://127.0.0.1:38081/github/oauth/callback";
@@ -194,38 +194,27 @@ pub async fn load_dashboard_payload(db: &Db) -> AppResult<DashboardPayload> {
             .fetch_one(db.pool())
             .await
             .map_err(|err| AppError::Storage(format!("count failed tasks: {err}")))?;
-    let current_account = sqlx::query_as::<_, (i64, String)>(
-        "SELECT id, github_login FROM accounts ORDER BY updated_at DESC, id DESC LIMIT 1",
-    )
-    .fetch_optional(db.pool())
-    .await
-    .map_err(|err| AppError::Storage(format!("load current GitHub account: {err}")))?;
+    let current_account = db.current_account().await?;
     let (github_login, repositories_count, last_synced_at) = match current_account {
-        Some((account_id, github_login)) => {
+        Some(account) => {
             let repositories_count = sqlx::query_scalar::<_, i64>(
                 "SELECT COUNT(*) FROM repositories WHERE account_id = ?1 AND is_starred = 1",
             )
-            .bind(account_id)
+            .bind(account.id)
             .fetch_one(db.pool())
             .await
             .map_err(|err| {
                 AppError::Storage(format!(
-                    "count starred repositories for account {account_id}: {err}"
-                ))
-            })?;
-            let last_synced_at = sqlx::query_scalar::<_, Option<String>>(
-                "SELECT strftime('%Y-%m-%dT%H:%M:%SZ', MAX(synced_at)) FROM repositories WHERE account_id = ?1 AND is_starred = 1",
-            )
-            .bind(account_id)
-            .fetch_one(db.pool())
-            .await
-            .map_err(|err| {
-                AppError::Storage(format!(
-                    "load last starred repository sync time for account {account_id}: {err}"
+                    "count starred repositories for account {}: {err}",
+                    account.id
                 ))
             })?;
 
-            (Some(github_login), repositories_count, last_synced_at)
+            (
+                Some(account.github_login),
+                repositories_count,
+                account.last_synced_at,
+            )
         }
         None => (None, 0, None),
     };
@@ -392,7 +381,19 @@ async fn test_chat_model_payload(db: &Db) -> AppResult<ChatTestPayload> {
 
 async fn analyze_first_star_payload(db: &Db) -> AppResult<AnalyzeRepositoryPayload> {
     let config = chat_config_from_db(db).await?;
-    let Some(repo) = db.first_unanalyzed_starred_repository().await? else {
+    let Some(account) = db.current_account().await? else {
+        return Ok(AnalyzeRepositoryPayload {
+            analyzed: false,
+            repository_id: None,
+            repository_full_name: None,
+            summary: None,
+            quality_score: None,
+            risk_level: None,
+            dashboard: load_dashboard_payload(db).await?,
+            message: "No unanalyzed starred repositories.".to_string(),
+        });
+    };
+    let Some(repo) = db.first_unanalyzed_starred_repository(account.id).await? else {
         return Ok(AnalyzeRepositoryPayload {
             analyzed: false,
             repository_id: None,
@@ -448,8 +449,14 @@ pub async fn list_repositories_payload(
     db: &Db,
     input: RepositoryListInput,
 ) -> AppResult<RepositoryListPayload> {
+    let Some(account) = db.current_account().await? else {
+        return Ok(RepositoryListPayload {
+            total: 0,
+            repositories: vec![],
+        });
+    };
     let repositories = db
-        .list_repositories(&input)
+        .list_repositories(account.id, &input)
         .await?
         .into_iter()
         .map(RepositoryListItemPayload::from)
@@ -465,8 +472,9 @@ pub async fn get_repository_detail_payload(
     db: &Db,
     repository_id: i64,
 ) -> AppResult<RepositoryDetailPayload> {
+    let account = current_account_required(db).await?;
     let repository = db
-        .get_repository(repository_id)
+        .get_repository_for_account(account.id, repository_id)
         .await?
         .ok_or_else(|| AppError::Storage(format!("repository {repository_id} not found")))?;
     let analysis = db.get_repo_analysis(repository_id).await?;
@@ -517,8 +525,9 @@ pub async fn analyze_repository_payload(
     db: &Db,
     repository_id: i64,
 ) -> AppResult<AnalyzeRepositoryPayload> {
+    let account = current_account_required(db).await?;
     let repository = db
-        .get_repository(repository_id)
+        .get_repository_for_account(account.id, repository_id)
         .await?
         .ok_or_else(|| AppError::Storage(format!("repository {repository_id} not found")))?;
     let config = chat_config_from_db(db).await?;
@@ -541,6 +550,12 @@ pub async fn analyze_repository_payload(
         dashboard: load_dashboard_payload(db).await?,
         message: "Repository analysis complete.".to_string(),
     })
+}
+
+async fn current_account_required(db: &Db) -> AppResult<crate::storage::repositories::AccountRow> {
+    db.current_account()
+        .await?
+        .ok_or_else(|| AppError::Config("GitHub account is not configured".to_string()))
 }
 
 async fn sync_github_stars_payload(db: &Db) -> AppResult<SyncStarsResult> {

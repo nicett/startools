@@ -445,7 +445,7 @@ async fn first_unanalyzed_starred_repository_skips_existing_analysis_and_unstarr
         .unwrap();
 
     let repo = db
-        .first_unanalyzed_starred_repository()
+        .first_unanalyzed_starred_repository(account_id)
         .await
         .unwrap()
         .unwrap();
@@ -487,7 +487,7 @@ async fn list_repositories_default_sort_puts_ready_repositories_first_then_recen
         .unwrap();
 
     let rows = db
-        .list_repositories(&RepositoryListInput::default())
+        .list_repositories(account_id, &RepositoryListInput::default())
         .await
         .unwrap();
 
@@ -549,17 +549,20 @@ async fn list_repositories_applies_composable_metadata_filters() {
     db.upsert_repository(pending).await.unwrap();
 
     let rows = db
-        .list_repositories(&RepositoryListInput {
-            query: Some("desktop".to_string()),
-            analysis_status: Some("ready".to_string()),
-            languages: vec!["rust".to_string()],
-            topics: vec!["desktop".to_string()],
-            starred_from: Some("2026-04-01T00:00:00Z".to_string()),
-            starred_to: Some("2026-04-30T00:00:00Z".to_string()),
-            pushed_after: Some("2026-04-10T00:00:00Z".to_string()),
-            archived: Some(false),
-            sort: Some("default".to_string()),
-        })
+        .list_repositories(
+            account_id,
+            &RepositoryListInput {
+                query: Some("desktop".to_string()),
+                analysis_status: Some("ready".to_string()),
+                languages: vec!["rust".to_string()],
+                topics: vec!["desktop".to_string()],
+                starred_from: Some("2026-04-01T00:00:00Z".to_string()),
+                starred_to: Some("2026-04-30T00:00:00Z".to_string()),
+                pushed_after: Some("2026-04-10T00:00:00Z".to_string()),
+                archived: Some(false),
+                sort: Some("default".to_string()),
+            },
+        )
         .await
         .unwrap();
 
@@ -567,4 +570,58 @@ async fn list_repositories_applies_composable_metadata_filters() {
     assert_eq!(rows[0].id, matching_id);
     assert_eq!(rows[0].full_name, "tauri-apps/tauri");
     assert_eq!(rows[0].topics, vec!["desktop", "rust"]);
+}
+
+#[tokio::test]
+async fn repository_list_and_first_unanalyzed_are_scoped_to_account() {
+    let db = Db::in_memory().await.unwrap();
+    let first_account_id = db.upsert_account("first", "token-1").await.unwrap();
+    let second_account_id = db.upsert_account("second", "token-2").await.unwrap();
+
+    let mut legacy = sample_repository_input(first_account_id, 201);
+    legacy.name = "legacy".to_string();
+    legacy.full_name = "first/legacy".to_string();
+    legacy.owner_login = "first".to_string();
+    let legacy_id = db.upsert_repository(legacy).await.unwrap();
+
+    let mut current = sample_repository_input(second_account_id, 301);
+    current.name = "current".to_string();
+    current.full_name = "second/current".to_string();
+    current.owner_login = "second".to_string();
+    let current_id = db.upsert_repository(current).await.unwrap();
+
+    let first_rows = db
+        .list_repositories(first_account_id, &RepositoryListInput::default())
+        .await
+        .unwrap();
+    let second_rows = db
+        .list_repositories(second_account_id, &RepositoryListInput::default())
+        .await
+        .unwrap();
+
+    assert_eq!(
+        first_rows.iter().map(|row| row.id).collect::<Vec<_>>(),
+        vec![legacy_id]
+    );
+    assert_eq!(
+        second_rows.iter().map(|row| row.id).collect::<Vec<_>>(),
+        vec![current_id]
+    );
+
+    assert_eq!(
+        db.first_unanalyzed_starred_repository(first_account_id)
+            .await
+            .unwrap()
+            .unwrap()
+            .id,
+        legacy_id
+    );
+    assert_eq!(
+        db.first_unanalyzed_starred_repository(second_account_id)
+            .await
+            .unwrap()
+            .unwrap()
+            .id,
+        current_id
+    );
 }

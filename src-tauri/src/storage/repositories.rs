@@ -7,6 +7,7 @@ use crate::{
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
+use sqlx::QueryBuilder;
 
 use super::{usage::insert_usage_with_connection, Db, UsageInput};
 
@@ -43,6 +44,13 @@ pub struct RepositoryInput {
     pub has_pages: Option<bool>,
     pub html_url: String,
     pub is_starred: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AccountRow {
+    pub id: i64,
+    pub github_login: String,
+    pub last_synced_at: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -165,6 +173,42 @@ impl Db {
         Ok(id)
     }
 
+    pub async fn current_account(&self) -> AppResult<Option<AccountRow>> {
+        let row = sqlx::query_as::<_, (i64, String, Option<String>)>(
+            r#"SELECT
+                id,
+                github_login,
+                strftime('%Y-%m-%dT%H:%M:%SZ', last_synced_at)
+            FROM accounts
+            ORDER BY updated_at DESC, id DESC
+            LIMIT 1"#,
+        )
+        .fetch_optional(self.pool())
+        .await
+        .map_err(|err| AppError::Storage(format!("load current GitHub account: {err}")))?;
+
+        Ok(row.map(|(id, github_login, last_synced_at)| AccountRow {
+            id,
+            github_login,
+            last_synced_at,
+        }))
+    }
+
+    pub async fn mark_account_synced(&self, account_id: i64) -> AppResult<()> {
+        sqlx::query(
+            r#"UPDATE accounts
+            SET last_synced_at = CURRENT_TIMESTAMP,
+                updated_at = CURRENT_TIMESTAMP
+            WHERE id = ?1"#,
+        )
+        .bind(account_id)
+        .execute(self.pool())
+        .await
+        .map_err(|err| AppError::Storage(format!("mark account {account_id} synced: {err}")))?;
+
+        Ok(())
+    }
+
     pub async fn upsert_repository(&self, input: RepositoryInput) -> AppResult<i64> {
         let mut tx = self.pool().begin().await.map_err(|err| {
             AppError::Storage(format!("begin repository upsert transaction: {err}"))
@@ -201,27 +245,34 @@ impl Db {
 
     pub async fn list_repositories(
         &self,
+        account_id: i64,
         input: &RepositoryListInput,
     ) -> AppResult<Vec<RepositoryBrowseRow>> {
         validate_repository_list_input(input)?;
 
-        let rows = sqlx::query_as::<
-            _,
-            (
-                i64,
-                String,
-                Option<String>,
-                Option<String>,
-                Option<String>,
-                Option<String>,
-                Option<bool>,
-                i64,
-                Option<i64>,
-                Option<String>,
-                Option<i64>,
-                Option<String>,
-            ),
-        >(
+        let query_text = input
+            .query
+            .as_deref()
+            .map(normalize_filter_value)
+            .filter(|value| !value.is_empty());
+        let query_pattern = query_text
+            .as_ref()
+            .map(|value| format!("%{}%", escape_like(value)));
+        let analysis_status = input.analysis_status.as_deref().map(normalize_filter_value);
+        let languages = input
+            .languages
+            .iter()
+            .map(|value| normalize_filter_value(value))
+            .filter(|value| !value.is_empty())
+            .collect::<Vec<_>>();
+        let topics = input
+            .topics
+            .iter()
+            .map(|value| normalize_filter_value(value))
+            .filter(|value| !value.is_empty())
+            .collect::<Vec<_>>();
+
+        let mut builder = QueryBuilder::<sqlx::Sqlite>::new(
             r#"SELECT
                 r.id,
                 COALESCE(r.full_name, r.owner_login || '/' || r.name, r.owner || '/' || r.name, r.name) AS full_name,
@@ -237,11 +288,134 @@ impl Db {
                 a.risk_level
             FROM repositories r
             LEFT JOIN repo_analyses a ON a.repository_id = r.id
-            WHERE r.is_starred = 1"#,
-        )
-        .fetch_all(self.pool())
-        .await
-        .map_err(|err| AppError::Storage(format!("list repositories: {err}")))?;
+            WHERE r.account_id = "#,
+        );
+        builder.push_bind(account_id);
+        builder.push(" AND r.is_starred = 1");
+
+        if let Some(archived) = input.archived {
+            builder.push(" AND COALESCE(r.archived, 0) = ");
+            builder.push_bind(archived);
+        }
+
+        match analysis_status.as_deref() {
+            Some("ready") => {
+                builder.push(" AND a.repository_id IS NOT NULL");
+            }
+            Some("pending") => {
+                builder.push(" AND a.repository_id IS NULL");
+            }
+            _ => {}
+        };
+
+        if let Some(from) = input.starred_from.as_deref() {
+            builder.push(" AND r.starred_at >= ");
+            builder.push_bind(from);
+        }
+
+        if let Some(to) = input.starred_to.as_deref() {
+            builder.push(" AND r.starred_at <= ");
+            builder.push_bind(to);
+        }
+
+        if let Some(after) = input.pushed_after.as_deref() {
+            builder.push(" AND r.pushed_at > ");
+            builder.push_bind(after);
+        }
+
+        if !languages.is_empty() {
+            builder.push(" AND LOWER(COALESCE(r.primary_language, r.language, '')) IN (");
+            let mut separated = builder.separated(", ");
+            for language in languages {
+                separated.push_bind(language);
+            }
+            separated.push_unseparated(")");
+        }
+
+        if !topics.is_empty() {
+            builder.push(
+                " AND EXISTS (SELECT 1 FROM repository_topics topic_filter WHERE topic_filter.repository_id = r.id AND LOWER(topic_filter.topic) IN (",
+            );
+            let mut separated = builder.separated(", ");
+            for topic in topics {
+                separated.push_bind(topic);
+            }
+            separated.push_unseparated("))");
+        }
+
+        if let Some(pattern) = query_pattern {
+            builder.push(
+                r#" AND (
+                    LOWER(COALESCE(r.full_name, r.owner_login || '/' || r.name, r.owner || '/' || r.name, r.name)) LIKE "#,
+            );
+            builder.push_bind(pattern.clone());
+            builder.push(" ESCAPE '\\' OR LOWER(COALESCE(r.description, '')) LIKE ");
+            builder.push_bind(pattern.clone());
+            builder
+                .push(" ESCAPE '\\' OR LOWER(COALESCE(r.primary_language, r.language, '')) LIKE ");
+            builder.push_bind(pattern.clone());
+            builder.push(
+                r#" ESCAPE '\' OR EXISTS (
+                    SELECT 1
+                    FROM repository_topics topic_query
+                    WHERE topic_query.repository_id = r.id
+                        AND LOWER(topic_query.topic) LIKE "#,
+            );
+            builder.push_bind(pattern);
+            builder.push(" ESCAPE '\\'))");
+        }
+
+        builder.push(" ORDER BY ");
+        match input
+            .sort
+            .as_deref()
+            .map(normalize_filter_value)
+            .unwrap_or_else(|| "default".to_string())
+            .as_str()
+        {
+            "recently_starred" => builder.push(
+                "r.starred_at DESC, COALESCE(r.full_name, r.owner_login || '/' || r.name, r.owner || '/' || r.name, r.name) ASC",
+            ),
+            "recently_active" => builder.push(
+                "r.pushed_at DESC, COALESCE(r.full_name, r.owner_login || '/' || r.name, r.owner || '/' || r.name, r.name) ASC",
+            ),
+            "star_count" => builder.push(
+                "COALESCE(r.stargazers_count, r.stars, 0) DESC, COALESCE(r.full_name, r.owner_login || '/' || r.name, r.owner || '/' || r.name, r.name) ASC",
+            ),
+            "name" => builder.push(
+                "COALESCE(r.full_name, r.owner_login || '/' || r.name, r.owner || '/' || r.name, r.name) ASC",
+            ),
+            "ai_quality" => builder.push(
+                "a.quality_score DESC, r.starred_at DESC, COALESCE(r.full_name, r.owner_login || '/' || r.name, r.owner || '/' || r.name, r.name) ASC",
+            ),
+            "ai_risk" => builder.push(
+                "CASE LOWER(COALESCE(a.risk_level, '')) WHEN 'critical' THEN 4 WHEN 'high' THEN 3 WHEN 'medium' THEN 2 WHEN 'low' THEN 1 ELSE 0 END DESC, r.starred_at DESC, COALESCE(r.full_name, r.owner_login || '/' || r.name, r.owner || '/' || r.name, r.name) ASC",
+            ),
+            _ => builder.push(
+                "(a.repository_id IS NOT NULL) DESC, r.starred_at DESC, COALESCE(r.full_name, r.owner_login || '/' || r.name, r.owner || '/' || r.name, r.name) ASC",
+            ),
+        };
+
+        let rows = builder
+            .build_query_as::<(
+                i64,
+                String,
+                Option<String>,
+                Option<String>,
+                Option<String>,
+                Option<String>,
+                Option<bool>,
+                i64,
+                Option<i64>,
+                Option<String>,
+                Option<i64>,
+                Option<String>,
+            )>()
+            .fetch_all(self.pool())
+            .await
+            .map_err(|err| {
+                AppError::Storage(format!("list repositories for account {account_id}: {err}"))
+            })?;
 
         let mut rows = rows
             .into_iter()
@@ -282,28 +456,42 @@ impl Db {
             .collect::<Vec<_>>();
 
         hydrate_browse_topics(self.pool(), &mut rows).await?;
-        Ok(apply_repository_filters_and_sort(rows, input))
+        Ok(rows)
     }
 
-    pub async fn first_unanalyzed_starred_repository(&self) -> AppResult<Option<Repository>> {
+    pub async fn first_unanalyzed_starred_repository(
+        &self,
+        account_id: i64,
+    ) -> AppResult<Option<Repository>> {
         let row = sqlx::query_as::<_, (i64,)>(
             r#"SELECT r.id
             FROM repositories r
             LEFT JOIN repo_analyses a ON a.repository_id = r.id
-            WHERE r.is_starred = 1 AND a.repository_id IS NULL
+            WHERE r.account_id = ?1 AND r.is_starred = 1 AND a.repository_id IS NULL
             ORDER BY r.id ASC
             LIMIT 1"#,
         )
+        .bind(account_id)
         .fetch_optional(self.pool())
         .await
         .map_err(|err| {
-            AppError::Storage(format!("select first unanalyzed starred repository: {err}"))
+            AppError::Storage(format!(
+                "select first unanalyzed starred repository for account {account_id}: {err}"
+            ))
         })?;
 
         match row {
             Some((repository_id,)) => load_repository(self.pool(), repository_id).await,
             None => Ok(None),
         }
+    }
+
+    pub async fn get_repository_for_account(
+        &self,
+        account_id: i64,
+        id: i64,
+    ) -> AppResult<Option<Repository>> {
+        load_repository_for_account(self.pool(), id, Some(account_id)).await
     }
 
     pub async fn upsert_repo_analysis(
@@ -519,14 +707,22 @@ async fn hydrate_browse_topics(
         return Ok(());
     }
 
-    let topic_rows = sqlx::query_as::<_, (i64, String)>(
+    let mut builder = QueryBuilder::<sqlx::Sqlite>::new(
         r#"SELECT repository_id, topic
         FROM repository_topics
-        ORDER BY topic ASC"#,
-    )
-    .fetch_all(pool)
-    .await
-    .map_err(|err| AppError::Storage(format!("hydrate repository browser topics: {err}")))?;
+        WHERE repository_id IN ("#,
+    );
+    let mut separated = builder.separated(", ");
+    for row in rows.iter() {
+        separated.push_bind(row.id);
+    }
+    separated.push_unseparated(") ORDER BY topic ASC");
+
+    let topic_rows = builder
+        .build_query_as::<(i64, String)>()
+        .fetch_all(pool)
+        .await
+        .map_err(|err| AppError::Storage(format!("hydrate repository browser topics: {err}")))?;
 
     let mut topics_by_repository = HashMap::<i64, Vec<String>>::new();
     for (repository_id, topic) in topic_rows {
@@ -543,165 +739,15 @@ async fn hydrate_browse_topics(
     Ok(())
 }
 
-fn apply_repository_filters_and_sort(
-    rows: Vec<RepositoryBrowseRow>,
-    input: &RepositoryListInput,
-) -> Vec<RepositoryBrowseRow> {
-    let query = input.query.as_deref().map(normalize_filter_value);
-    let analysis_status = input.analysis_status.as_deref().map(normalize_filter_value);
-    let languages = input
-        .languages
-        .iter()
-        .map(|value| normalize_filter_value(value))
-        .filter(|value| !value.is_empty())
-        .collect::<BTreeSet<_>>();
-    let topics = input
-        .topics
-        .iter()
-        .map(|value| normalize_filter_value(value))
-        .filter(|value| !value.is_empty())
-        .collect::<BTreeSet<_>>();
-
-    let mut rows = rows
-        .into_iter()
-        .filter(|row| {
-            input
-                .archived
-                .is_none_or(|archived| row.archived == archived)
-        })
-        .filter(|row| {
-            analysis_status
-                .as_deref()
-                .is_none_or(|status| status == "all" || row.analysis_status == status)
-        })
-        .filter(|row| {
-            input
-                .starred_from
-                .as_deref()
-                .is_none_or(|from| row.starred_at.as_deref().is_some_and(|value| value >= from))
-        })
-        .filter(|row| {
-            input
-                .starred_to
-                .as_deref()
-                .is_none_or(|to| row.starred_at.as_deref().is_some_and(|value| value <= to))
-        })
-        .filter(|row| {
-            input
-                .pushed_after
-                .as_deref()
-                .is_none_or(|after| row.pushed_at.as_deref().is_some_and(|value| value > after))
-        })
-        .filter(|row| {
-            languages.is_empty()
-                || row
-                    .primary_language
-                    .as_deref()
-                    .map(normalize_filter_value)
-                    .is_some_and(|language| languages.contains(&language))
-        })
-        .filter(|row| {
-            topics.is_empty()
-                || row
-                    .topics
-                    .iter()
-                    .map(|topic| normalize_filter_value(topic))
-                    .any(|topic| topics.contains(&topic))
-        })
-        .filter(|row| {
-            query.as_deref().is_none_or(|query| {
-                query.is_empty()
-                    || normalize_filter_value(&row.full_name).contains(query)
-                    || row
-                        .description
-                        .as_deref()
-                        .map(normalize_filter_value)
-                        .is_some_and(|description| description.contains(query))
-                    || row
-                        .primary_language
-                        .as_deref()
-                        .map(normalize_filter_value)
-                        .is_some_and(|language| language.contains(query))
-                    || row
-                        .topics
-                        .iter()
-                        .map(|topic| normalize_filter_value(topic))
-                        .any(|topic| topic.contains(query))
-            })
-        })
-        .collect::<Vec<_>>();
-
-    let sort = input
-        .sort
-        .as_deref()
-        .map(normalize_filter_value)
-        .unwrap_or_else(|| "default".to_string());
-    sort_repository_rows(&mut rows, &sort);
-    rows
-}
-
-fn sort_repository_rows(rows: &mut [RepositoryBrowseRow], sort: &str) {
-    match sort {
-        "recently_starred" => rows.sort_by(|left, right| {
-            right
-                .starred_at
-                .cmp(&left.starred_at)
-                .then_with(|| left.full_name.cmp(&right.full_name))
-        }),
-        "recently_active" => rows.sort_by(|left, right| {
-            right
-                .pushed_at
-                .cmp(&left.pushed_at)
-                .then_with(|| left.full_name.cmp(&right.full_name))
-        }),
-        "star_count" => rows.sort_by(|left, right| {
-            right
-                .stargazers_count
-                .cmp(&left.stargazers_count)
-                .then_with(|| left.full_name.cmp(&right.full_name))
-        }),
-        "name" => rows.sort_by(|left, right| left.full_name.cmp(&right.full_name)),
-        "ai_quality" => rows.sort_by(|left, right| {
-            right
-                .quality_score
-                .cmp(&left.quality_score)
-                .then_with(|| right.starred_at.cmp(&left.starred_at))
-                .then_with(|| left.full_name.cmp(&right.full_name))
-        }),
-        "ai_risk" => rows.sort_by(|left, right| {
-            risk_rank(right.risk_level.as_deref())
-                .cmp(&risk_rank(left.risk_level.as_deref()))
-                .then_with(|| right.starred_at.cmp(&left.starred_at))
-                .then_with(|| left.full_name.cmp(&right.full_name))
-        }),
-        _ => rows.sort_by(|left, right| {
-            analysis_rank(right.analysis_status.as_str())
-                .cmp(&analysis_rank(left.analysis_status.as_str()))
-                .then_with(|| right.starred_at.cmp(&left.starred_at))
-                .then_with(|| left.full_name.cmp(&right.full_name))
-        }),
-    }
-}
-
-fn analysis_rank(status: &str) -> i64 {
-    match status {
-        "ready" => 1,
-        _ => 0,
-    }
-}
-
-fn risk_rank(risk_level: Option<&str>) -> i64 {
-    match risk_level.map(normalize_filter_value).as_deref() {
-        Some("critical") => 4,
-        Some("high") => 3,
-        Some("medium") => 2,
-        Some("low") => 1,
-        _ => 0,
-    }
-}
-
 fn normalize_filter_value(value: &str) -> String {
     value.trim().to_lowercase()
+}
+
+fn escape_like(value: &str) -> String {
+    value
+        .replace('\\', "\\\\")
+        .replace('%', "\\%")
+        .replace('_', "\\_")
 }
 
 fn summary_snippet(summary: String) -> String {
@@ -890,6 +936,24 @@ pub(crate) async fn mark_account_repositories_unstarred_with_connection(
     Ok(result.rows_affected())
 }
 
+pub(crate) async fn mark_account_synced_with_connection(
+    conn: &mut sqlx::SqliteConnection,
+    account_id: i64,
+) -> AppResult<()> {
+    sqlx::query(
+        r#"UPDATE accounts
+        SET last_synced_at = CURRENT_TIMESTAMP,
+            updated_at = CURRENT_TIMESTAMP
+        WHERE id = ?1"#,
+    )
+    .bind(account_id)
+    .execute(&mut *conn)
+    .await
+    .map_err(|err| AppError::Storage(format!("mark account {account_id} synced: {err}")))?;
+
+    Ok(())
+}
+
 fn validate_collection_items(title: &str, items: &[(i64, String)]) -> AppResult<()> {
     let mut seen_repository_ids = HashSet::with_capacity(items.len());
 
@@ -979,6 +1043,14 @@ async fn replace_collection_items_with_connection(
 }
 
 async fn load_repository(pool: &sqlx::SqlitePool, id: i64) -> AppResult<Option<Repository>> {
+    load_repository_for_account(pool, id, None).await
+}
+
+async fn load_repository_for_account(
+    pool: &sqlx::SqlitePool,
+    id: i64,
+    account_id: Option<i64>,
+) -> AppResult<Option<Repository>> {
     let row = sqlx::query_as::<_, RepositoryRow>(
         r#"SELECT
             id,
@@ -1013,9 +1085,10 @@ async fn load_repository(pool: &sqlx::SqlitePool, id: i64) -> AppResult<Option<R
             html_url,
             is_starred
         FROM repositories
-        WHERE id = ?1"#,
+        WHERE id = ?1 AND (?2 IS NULL OR account_id = ?2)"#,
     )
     .bind(id)
+    .bind(account_id)
     .fetch_optional(pool)
     .await
     .map_err(|err| AppError::Storage(format!("get repository {id}: {err}")))?;

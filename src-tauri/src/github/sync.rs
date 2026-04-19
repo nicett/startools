@@ -7,7 +7,8 @@ use crate::{
     error::{AppError, AppResult},
     storage::{
         repositories::{
-            mark_account_repositories_unstarred_with_connection, upsert_repository_with_connection,
+            mark_account_repositories_unstarred_with_connection,
+            mark_account_synced_with_connection, upsert_repository_with_connection,
         },
         Db, NewTask, RepositoryInput,
     },
@@ -102,6 +103,8 @@ pub async fn sync_starred_repositories(
 
         page += 1;
     }
+
+    mark_account_synced_with_connection(&mut *tx, account_id).await?;
 
     tx.commit()
         .await
