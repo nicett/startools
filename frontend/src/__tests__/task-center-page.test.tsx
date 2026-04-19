@@ -38,6 +38,17 @@ const payload: TaskCenterPayload = {
   ],
 };
 
+const emptyPayload: TaskCenterPayload = {
+  overview: {
+    running_count: 0,
+    pending_count: 0,
+    failed_count: 0,
+    completed_recent_count: 0,
+    active_stage_label: "Idle",
+  },
+  items: [],
+};
+
 beforeEach(async () => {
   await i18n.changeLanguage("en");
 });
@@ -70,6 +81,29 @@ test("renders task center overview and task rows", () => {
   expect(screen.getByText("tauri-apps/tauri")).toBeInTheDocument();
   expect(screen.getByText("Task failed after retry limit.")).toBeInTheDocument();
   expect(screen.getByText("No repository")).toBeInTheDocument();
+});
+
+test("renders idle empty state when payload has no items", () => {
+  render(
+    <TaskCenterPage
+      filter="all"
+      isLoading={false}
+      errorMessage={null}
+      payload={emptyPayload}
+      onFilterChange={vi.fn()}
+    />,
+  );
+
+  expect(screen.getByText("Active stage: Idle")).toBeInTheDocument();
+  expect(screen.getByText("Running", { selector: "dt" })).toBeInTheDocument();
+  expect(screen.getByText("Pending", { selector: "dt" })).toBeInTheDocument();
+  expect(screen.getByText("Failed", { selector: "dt" })).toBeInTheDocument();
+  expect(screen.getByText("Recently Completed", { selector: "dt" })).toBeInTheDocument();
+  expect(screen.getAllByText("0", { selector: "dd" })).toHaveLength(4);
+  expect(screen.getByText("No tasks yet")).toBeInTheDocument();
+  expect(
+    screen.getByText("Sync GitHub stars or run repository analysis to populate the queue."),
+  ).toBeInTheDocument();
 });
 
 test("calls filter change when task center filter buttons are clicked", async () => {
@@ -148,4 +182,24 @@ test("renders zh-CN copy for overview and filters", async () => {
   expect(screen.getByRole("button", { name: "运行中" })).toBeInTheDocument();
   expect(screen.getByRole("button", { name: "失败" })).toBeInTheDocument();
   expect(screen.getByText("最近完成", { selector: "dt" })).toBeInTheDocument();
+});
+
+test("renders zh-CN idle empty state copy", async () => {
+  await i18n.changeLanguage("zh-CN");
+
+  render(
+    <TaskCenterPage
+      filter="all"
+      isLoading={false}
+      errorMessage={null}
+      payload={emptyPayload}
+      onFilterChange={vi.fn()}
+    />,
+  );
+
+  expect(screen.getByText("当前阶段：Idle")).toBeInTheDocument();
+  expect(screen.getByText("暂无任务")).toBeInTheDocument();
+  expect(
+    screen.getByText("同步 GitHub Star 或运行仓库分析后，后台任务会显示在这里。"),
+  ).toBeInTheDocument();
 });

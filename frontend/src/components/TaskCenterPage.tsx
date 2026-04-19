@@ -72,39 +72,48 @@ export function TaskCenterPage({
       {isLoading ? <p className="text-sm text-muted-foreground">{t("tasks.loading")}</p> : null}
       {!isLoading && errorMessage ? <p className="text-sm text-destructive">{errorMessage}</p> : null}
       {!isLoading && !errorMessage && payload ? (
-        <div className="overflow-x-auto rounded-md border">
-          <table className="min-w-[900px] w-full border-separate border-spacing-0 text-sm">
-            <thead>
-              <tr className="border-b bg-muted/30 text-left text-xs uppercase tracking-wide text-muted-foreground">
-                <Th className="min-w-[360px]">{t("tasks.task")}</Th>
-                <Th className="min-w-[140px]">{t("tasks.status")}</Th>
-                <Th className="min-w-[180px]">{t("tasks.updatedAt")}</Th>
-                <Th className="min-w-[320px]">{t("tasks.lastError")}</Th>
-              </tr>
-            </thead>
-            <tbody>
-              {payload.items.map((item) => (
-                <tr key={item.task_id} className="border-b align-top last:border-b-0">
-                  <Td className="min-w-[360px]">
-                    <div className="grid gap-1">
-                      <div className="font-medium text-foreground">{item.task_label}</div>
-                      <div className="text-xs text-muted-foreground">
-                        {item.repository_full_name ?? t("tasks.repositoryFallback")}
-                      </div>
-                    </div>
-                  </Td>
-                  <Td className="min-w-[140px]">{statusLabel(item.status, t)}</Td>
-                  <Td className="min-w-[180px]">{item.updated_at}</Td>
-                  <Td className="min-w-[320px]">
-                    <span className={item.last_error ? "text-destructive" : "text-muted-foreground"}>
-                      {item.last_error ?? t("tasks.noError")}
-                    </span>
-                  </Td>
+        payload.items.length > 0 ? (
+          <div className="overflow-x-auto rounded-md border">
+            <table className="min-w-[900px] w-full border-separate border-spacing-0 text-sm">
+              <thead>
+                <tr className="border-b bg-muted/30 text-left text-xs uppercase tracking-wide text-muted-foreground">
+                  <Th className="min-w-[360px]">{t("tasks.task")}</Th>
+                  <Th className="min-w-[140px]">{t("tasks.status")}</Th>
+                  <Th className="min-w-[180px]">{t("tasks.updatedAt")}</Th>
+                  <Th className="min-w-[320px]">{t("tasks.lastError")}</Th>
                 </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
+              </thead>
+              <tbody>
+                {payload.items.map((item) => (
+                  <tr key={item.task_id} className="border-b align-top last:border-b-0">
+                    <Td className="min-w-[360px]">
+                      <div className="grid gap-1">
+                        <div className="font-medium text-foreground">{item.task_label}</div>
+                        <div className="text-xs text-muted-foreground">
+                          {item.repository_full_name ?? t("tasks.repositoryFallback")}
+                        </div>
+                      </div>
+                    </Td>
+                    <Td className="min-w-[140px]">{statusLabel(item.status, t)}</Td>
+                    <Td className="min-w-[180px]">{item.updated_at}</Td>
+                    <Td className="min-w-[320px]">
+                      <span className={item.last_error ? "text-destructive" : "text-muted-foreground"}>
+                        {item.last_error ?? t("tasks.noError")}
+                      </span>
+                    </Td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        ) : (
+          <div className="rounded-md border border-dashed bg-muted/20 px-4 py-8 text-center">
+            <div className="grid gap-2">
+              <p className="text-base font-medium text-foreground">{t("tasks.emptyTitle")}</p>
+              <p className="text-sm text-muted-foreground">{t("tasks.emptyDescription")}</p>
+            </div>
+          </div>
+        )
       ) : null}
 
       {!isLoading && !errorMessage && !payload ? (
