@@ -395,6 +395,56 @@ describe("App home shell", () => {
     expect(apiMocks.startGitHubLogin).not.toHaveBeenCalled();
   });
 
+  it("shows a compact workspace summary instead of separate status and progress cards", async () => {
+    apiMocks.hasTauriRuntime.mockReturnValue(true);
+    apiMocks.getSettings.mockResolvedValue(connectedSettings);
+    apiMocks.getDashboard.mockResolvedValue({
+      ...connectedDashboard,
+      repositories_count: 699,
+      total_tokens: 12345,
+      estimated_cost_usd: 0.1234,
+      failed_tasks_count: 2,
+    });
+
+    render(<App />);
+
+    expect(await screen.findByRole("region", { name: "Workspace" })).toBeInTheDocument();
+    expect(screen.getByText("GitHub: octo")).toBeInTheDocument();
+    expect(screen.getByText("Stars")).toBeInTheDocument();
+    expect(screen.getByText("699")).toBeInTheDocument();
+    expect(screen.getByText("Tokens")).toBeInTheDocument();
+    expect(screen.getByText("12.3K")).toBeInTheDocument();
+    expect(screen.getByText("Cost")).toBeInTheDocument();
+    expect(screen.getByText("$0.1234")).toBeInTheDocument();
+    expect(screen.getByText("Failures")).toBeInTheDocument();
+    expect(screen.getByText("2")).toBeInTheDocument();
+
+    expect(screen.queryByText("Status")).not.toBeInTheDocument();
+    expect(screen.queryByText("Starred repos")).not.toBeInTheDocument();
+    expect(screen.queryByText("Signed in as octo")).not.toBeInTheDocument();
+  });
+
+  it("uses clear simplified chinese labels in the workspace summary", async () => {
+    await i18n.changeLanguage("zh-CN");
+    apiMocks.hasTauriRuntime.mockReturnValue(true);
+    apiMocks.getSettings.mockResolvedValue(connectedSettings);
+    apiMocks.getDashboard.mockResolvedValue({
+      ...connectedDashboard,
+      repositories_count: 699,
+      total_tokens: 12345,
+      estimated_cost_usd: 0.1234,
+      failed_tasks_count: 2,
+    });
+
+    render(<App />);
+
+    expect(await screen.findByRole("region", { name: "\u5de5\u4f5c\u533a" })).toBeInTheDocument();
+    expect(screen.getByText("\u5df2\u6807\u661f")).toBeInTheDocument();
+    expect(screen.getByText("Tokens")).toBeInTheDocument();
+    expect(screen.getByText("\u9884\u4f30\u8d39\u7528")).toBeInTheDocument();
+    expect(screen.getByText("\u5931\u8d25\u4efb\u52a1")).toBeInTheDocument();
+  });
+
   it("reloads browse repositories after sync while browse mode is active", async () => {
     const user = userEvent.setup();
     apiMocks.hasTauriRuntime.mockReturnValue(true);

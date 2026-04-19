@@ -4,7 +4,7 @@ import { useTranslation } from "react-i18next";
 import { AiFinderPanel } from "./components/AiFinderPanel";
 import { HomeModeSwitch } from "./components/HomeModeSwitch";
 import { HomeTopBar } from "./components/HomeTopBar";
-import { ProgressPanel } from "./components/ProgressPanel";
+import { HomeWorkspaceSummary } from "./components/HomeWorkspaceSummary";
 import { RepositoryBrowser } from "./components/RepositoryBrowser";
 import { RepositoryDetailPage } from "./components/RepositoryDetailPage";
 import { SettingsPage } from "./components/SettingsPage";
@@ -105,6 +105,7 @@ export function App() {
   const tauriRuntime = useMemo(() => hasTauriRuntime(), []);
   const currentLocale = normalizeLocale(i18n.resolvedLanguage ?? i18n.language);
   const formattedStatusMessage = formatMessage(t, statusMessage);
+  const formattedCurrentStage = t(currentStage.key, currentStage.values);
 
   useEffect(() => {
     if (!tauriRuntime) {
@@ -448,13 +449,10 @@ export function App() {
       <section className="mx-auto flex min-h-screen max-w-7xl flex-col gap-6 px-6 py-8">
         <HomeTopBar
           currentLocale={currentLocale}
-          githubConfigured={settings.github_configured}
-          githubLogin={dashboard.github_login}
           gitHubActionLabel={gitHubActionLabel}
           isGitHubActionDisabled={isGitHubActionDisabled}
           isGitHubActionPending={isGitHubActionPending}
           isSettingsOpen={isSettingsOpen}
-          lastSyncedAt={dashboard.last_synced_at}
           onGitHubAction={handleGitHubAction}
           onLocaleChange={handleLocaleChange}
           onOpenSettings={() => setIsSettingsOpen(true)}
@@ -466,25 +464,21 @@ export function App() {
           }`}
         >
           <div className="flex min-w-0 flex-col gap-6">
-            <HomeModeSwitch mode={homeMode} onModeChange={setHomeMode} />
-
-            <section className="rounded-md border p-4">
-              <p className="text-sm text-muted-foreground">{t("home.statusLabel")}</p>
-              <p className="mt-2 text-lg font-semibold">
-                {t(currentStage.key, currentStage.values)}
-              </p>
-              {formattedStatusMessage ? (
-                <p className="mt-2 text-sm text-muted-foreground">{formattedStatusMessage}</p>
-              ) : null}
+            <section className="grid gap-3 xl:grid-cols-[minmax(260px,360px)_minmax(0,1fr)] xl:items-stretch">
+              <HomeModeSwitch mode={homeMode} onModeChange={setHomeMode} />
+              <HomeWorkspaceSummary
+                currentLocale={currentLocale}
+                currentStage={formattedCurrentStage}
+                estimatedCostUsd={dashboard.estimated_cost_usd}
+                failedTasksCount={dashboard.failed_tasks_count}
+                githubConfigured={settings.github_configured}
+                githubLogin={dashboard.github_login}
+                lastSyncedAt={dashboard.last_synced_at}
+                repositoriesCount={dashboard.repositories_count}
+                statusMessage={formattedStatusMessage}
+                totalTokens={dashboard.total_tokens}
+              />
             </section>
-
-            <ProgressPanel
-              currentStage={t(currentStage.key, currentStage.values)}
-              repositoriesCount={dashboard.repositories_count}
-              totalTokens={dashboard.total_tokens}
-              estimatedCostUsd={dashboard.estimated_cost_usd}
-              failedTasksCount={dashboard.failed_tasks_count}
-            />
 
             {isDetailOpen ? (
               <RepositoryDetailPage
