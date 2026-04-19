@@ -195,6 +195,9 @@ export const resources = {
           analysisStatus: "Analysis status",
           languages: "Languages",
           topics: "Topics",
+          starredFrom: "Starred from",
+          starredTo: "Starred to",
+          pushedAfter: "Active since",
           archivedOnly: "Archived only",
           noLanguages: "No languages available",
           noTopics: "No topics available",
@@ -205,11 +208,17 @@ export const resources = {
           analysis: "Analysis: {{value}}",
           language: "Language: {{value}}",
           topic: "Topic: {{value}}",
+          starredFrom: "Starred from: {{value}}",
+          starredTo: "Starred to: {{value}}",
+          pushedAfter: "Active since: {{value}}",
           archived: "Archived",
           removeQuery: "Remove query",
           removeAnalysis: "Remove analysis status",
           removeLanguage: "Remove language {{value}}",
           removeTopic: "Remove topic {{value}}",
+          removeStarredFrom: "Remove starred from filter",
+          removeStarredTo: "Remove starred to filter",
+          removePushedAfter: "Remove active since filter",
           removeArchived: "Remove archived filter",
           clearAll: "Clear all",
         },
@@ -647,3 +656,19 @@ export const resources = {
     },
   },
 } as const;
+
+const zhBrowseFilters = resources["zh-CN"].translation.browse.filters as Record<string, string>;
+zhBrowseFilters["starredFrom"] = "\u6807\u661f\u81ea";
+zhBrowseFilters["starredTo"] = "\u6807\u661f\u81f3";
+zhBrowseFilters["pushedAfter"] = "\u6d3b\u8dc3\u81ea";
+
+const zhBrowseActiveFilters = resources["zh-CN"].translation.browse.activeFilters as Record<
+  string,
+  string
+>;
+zhBrowseActiveFilters["starredFrom"] = "\u6807\u661f\u81ea\uff1a{{value}}";
+zhBrowseActiveFilters["starredTo"] = "\u6807\u661f\u81f3\uff1a{{value}}";
+zhBrowseActiveFilters["pushedAfter"] = "\u6d3b\u8dc3\u81ea\uff1a{{value}}";
+zhBrowseActiveFilters["removeStarredFrom"] = "\u79fb\u9664\u6807\u661f\u81ea\u7b5b\u9009";
+zhBrowseActiveFilters["removeStarredTo"] = "\u79fb\u9664\u6807\u661f\u81f3\u7b5b\u9009";
+zhBrowseActiveFilters["removePushedAfter"] = "\u79fb\u9664\u6d3b\u8dc3\u81ea\u7b5b\u9009";

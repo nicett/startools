@@ -117,6 +117,9 @@ test("updates browse input state when query, filters, and sort change", async ()
     analysis_status: "ready",
     languages: ["Rust"],
     topics: ["desktop"],
+    starred_from: null,
+    starred_to: null,
+    pushed_after: null,
     archived: true,
     sort: "recently_active",
   });

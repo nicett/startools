@@ -38,6 +38,9 @@ export function RepositoryBrowser({
   const [analysisStatus, setAnalysisStatus] = useState<AnalysisStatusFilter>("all");
   const [selectedLanguages, setSelectedLanguages] = useState<string[]>([]);
   const [selectedTopics, setSelectedTopics] = useState<string[]>([]);
+  const [starredFrom, setStarredFrom] = useState("");
+  const [starredTo, setStarredTo] = useState("");
+  const [pushedAfter, setPushedAfter] = useState("");
   const [archivedOnly, setArchivedOnly] = useState(false);
   const [sort, setSort] = useState<RepositorySort>("default");
   const [view, setView] = useState<RepositoryResultView>("table");
@@ -70,6 +73,9 @@ export function RepositoryBrowser({
     analysisStatus?: AnalysisStatusFilter;
     selectedLanguages?: string[];
     selectedTopics?: string[];
+    starredFrom?: string;
+    starredTo?: string;
+    pushedAfter?: string;
     archivedOnly?: boolean;
     sort?: RepositorySort;
   }) {
@@ -77,6 +83,9 @@ export function RepositoryBrowser({
     const nextAnalysisStatus = next.analysisStatus ?? analysisStatus;
     const nextSelectedLanguages = next.selectedLanguages ?? selectedLanguages;
     const nextSelectedTopics = next.selectedTopics ?? selectedTopics;
+    const nextStarredFrom = next.starredFrom ?? starredFrom;
+    const nextStarredTo = next.starredTo ?? starredTo;
+    const nextPushedAfter = next.pushedAfter ?? pushedAfter;
     const nextArchivedOnly = next.archivedOnly ?? archivedOnly;
     const nextSort = next.sort ?? sort;
 
@@ -85,6 +94,9 @@ export function RepositoryBrowser({
       analysis_status: nextAnalysisStatus,
       languages: nextSelectedLanguages,
       topics: nextSelectedTopics,
+      starred_from: startOfDayIso(nextStarredFrom),
+      starred_to: endOfDayIso(nextStarredTo),
+      pushed_after: startOfDayIso(nextPushedAfter),
       archived: nextArchivedOnly ? true : null,
       sort: nextSort,
     });
@@ -121,6 +133,21 @@ export function RepositoryBrowser({
     emitInput({ archivedOnly: nextArchivedOnly });
   }
 
+  function handleStarredFromChange(value: string) {
+    setStarredFrom(value);
+    emitInput({ starredFrom: value });
+  }
+
+  function handleStarredToChange(value: string) {
+    setStarredTo(value);
+    emitInput({ starredTo: value });
+  }
+
+  function handlePushedAfterChange(value: string) {
+    setPushedAfter(value);
+    emitInput({ pushedAfter: value });
+  }
+
   function handleSortChange(nextSort: RepositorySort) {
     setSort(nextSort);
     emitInput({ sort: nextSort });
@@ -131,6 +158,9 @@ export function RepositoryBrowser({
     setAnalysisStatus("all");
     setSelectedLanguages([]);
     setSelectedTopics([]);
+    setStarredFrom("");
+    setStarredTo("");
+    setPushedAfter("");
     setArchivedOnly(false);
     setSort("default");
     emitInput({
@@ -138,6 +168,9 @@ export function RepositoryBrowser({
       analysisStatus: "all",
       selectedLanguages: [],
       selectedTopics: [],
+      starredFrom: "",
+      starredTo: "",
+      pushedAfter: "",
       archivedOnly: false,
       sort: "default",
     });
@@ -148,6 +181,9 @@ export function RepositoryBrowser({
     analysisStatus !== "all" ||
     selectedLanguages.length > 0 ||
     selectedTopics.length > 0 ||
+    starredFrom.length > 0 ||
+    starredTo.length > 0 ||
+    pushedAfter.length > 0 ||
     archivedOnly;
 
   return (
@@ -176,10 +212,16 @@ export function RepositoryBrowser({
         availableTopics={availableTopics}
         selectedLanguages={selectedLanguages}
         selectedTopics={selectedTopics}
+        starredFrom={starredFrom}
+        starredTo={starredTo}
+        pushedAfter={pushedAfter}
         onAnalysisStatusChange={handleAnalysisStatusChange}
         onArchivedOnlyChange={handleArchivedOnlyChange}
         onToggleLanguage={handleToggleLanguage}
         onToggleTopic={handleToggleTopic}
+        onStarredFromChange={handleStarredFromChange}
+        onStarredToChange={handleStarredToChange}
+        onPushedAfterChange={handlePushedAfterChange}
       />
 
       {hasActiveFilters ? (
@@ -217,6 +259,27 @@ export function RepositoryBrowser({
               onRemove={() => handleToggleTopic(topic)}
             />
           ))}
+          {starredFrom ? (
+            <ActiveChip
+              label={t("browse.activeFilters.starredFrom", { value: starredFrom })}
+              removeLabel={t("browse.activeFilters.removeStarredFrom")}
+              onRemove={() => handleStarredFromChange("")}
+            />
+          ) : null}
+          {starredTo ? (
+            <ActiveChip
+              label={t("browse.activeFilters.starredTo", { value: starredTo })}
+              removeLabel={t("browse.activeFilters.removeStarredTo")}
+              onRemove={() => handleStarredToChange("")}
+            />
+          ) : null}
+          {pushedAfter ? (
+            <ActiveChip
+              label={t("browse.activeFilters.pushedAfter", { value: pushedAfter })}
+              removeLabel={t("browse.activeFilters.removePushedAfter")}
+              onRemove={() => handlePushedAfterChange("")}
+            />
+          ) : null}
           {archivedOnly ? (
             <ActiveChip
               label={t("browse.activeFilters.archived")}
@@ -279,4 +342,14 @@ function collectTopics(repositories: RepositoryListItem[]): string[] {
 
 function mergeSortedUnique(...groups: string[][]): string[] {
   return Array.from(new Set(groups.flat())).sort((left, right) => left.localeCompare(right));
+}
+
+function startOfDayIso(value: string): string | null {
+  const trimmed = value.trim();
+  return trimmed ? `${trimmed}T00:00:00Z` : null;
+}
+
+function endOfDayIso(value: string): string | null {
+  const trimmed = value.trim();
+  return trimmed ? `${trimmed}T23:59:59Z` : null;
 }

@@ -11,10 +11,16 @@ interface RepositoryFiltersProps {
   availableTopics: string[];
   selectedLanguages: string[];
   selectedTopics: string[];
+  starredFrom: string;
+  starredTo: string;
+  pushedAfter: string;
   archivedOnly: boolean;
   onAnalysisStatusChange: (status: AnalysisStatusFilter) => void;
   onToggleLanguage: (language: string) => void;
   onToggleTopic: (topic: string) => void;
+  onStarredFromChange: (value: string) => void;
+  onStarredToChange: (value: string) => void;
+  onPushedAfterChange: (value: string) => void;
   onArchivedOnlyChange: (archivedOnly: boolean) => void;
 }
 
@@ -28,10 +34,16 @@ export function RepositoryFilters({
   availableTopics,
   selectedLanguages,
   selectedTopics,
+  starredFrom,
+  starredTo,
+  pushedAfter,
   archivedOnly,
   onAnalysisStatusChange,
   onToggleLanguage,
   onToggleTopic,
+  onStarredFromChange,
+  onStarredToChange,
+  onPushedAfterChange,
   onArchivedOnlyChange,
 }: RepositoryFiltersProps) {
   const { t } = useTranslation();
@@ -67,6 +79,26 @@ export function RepositoryFilters({
         </label>
       </div>
 
+      <div className="grid gap-4 md:grid-cols-3">
+        <DateFilterField
+          label={t("browse.filters.starredFrom")}
+          max={starredTo || undefined}
+          onChange={onStarredFromChange}
+          value={starredFrom}
+        />
+        <DateFilterField
+          label={t("browse.filters.starredTo")}
+          min={starredFrom || undefined}
+          onChange={onStarredToChange}
+          value={starredTo}
+        />
+        <DateFilterField
+          label={t("browse.filters.pushedAfter")}
+          onChange={onPushedAfterChange}
+          value={pushedAfter}
+        />
+      </div>
+
       <FilterChipGroup
         emptyLabel={t("browse.filters.noLanguages")}
         label={t("browse.filters.languages")}
@@ -83,6 +115,35 @@ export function RepositoryFilters({
         onToggle={onToggleTopic}
       />
     </section>
+  );
+}
+
+function DateFilterField({
+  label,
+  max,
+  min,
+  onChange,
+  value,
+}: {
+  label: string;
+  max?: string;
+  min?: string;
+  onChange: (value: string) => void;
+  value: string;
+}) {
+  return (
+    <label className="grid gap-1 text-sm">
+      <span className="text-muted-foreground">{label}</span>
+      <input
+        aria-label={label}
+        className="min-h-10 rounded-md border bg-background px-3 text-sm"
+        max={max}
+        min={min}
+        onChange={(event) => onChange(event.target.value)}
+        type="date"
+        value={value}
+      />
+    </label>
   );
 }
 
