@@ -757,6 +757,7 @@ zhFinder["evidence"] = {
 const enTasks = resources.en.translation as Record<string, unknown>;
 enTasks["tasks"] = {
   title: "Task Center",
+  openCenter: "Open Task Center",
   overview: {
     running: "Running",
     pending: "Pending",
@@ -788,6 +789,7 @@ enTasks["tasks"] = {
 const zhTasks = resources["zh-CN"].translation as Record<string, unknown>;
 zhTasks["tasks"] = {
   title: "任务中心",
+  openCenter: "打开任务中心",
   overview: {
     running: "运行中",
     pending: "待处理",

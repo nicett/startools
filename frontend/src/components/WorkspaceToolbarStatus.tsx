@@ -67,6 +67,8 @@ export function WorkspaceToolbarStatus({
     : isSigningIn
       ? t("settings.waitingForBrowser")
       : t("settings.connectGitHub");
+  const openTaskCenterLabel = t("tasks.openCenter");
+  const openFailedTasksLabel = currentLocale === "zh-CN" ? "打开失败任务" : "Open failed tasks";
   const signOutLabel = currentLocale === "zh-CN" ? "\u9000\u51fa\u767b\u5f55" : "Sign out";
   const hasStatusLine = Boolean(currentStage || statusMessage);
 
@@ -126,12 +128,7 @@ export function WorkspaceToolbarStatus({
               label={t("tasks.overview.failed")}
               value={formatCompactNumber(failedRepositoriesCount, currentLocale)}
               onClick={onOpenFailedTasks}
-            />
-            <ToolbarMetricButton
-              icon={<ListTodo className="h-3.5 w-3.5" />}
-              label={t("tasks.title")}
-              value=""
-              onClick={onOpenTaskCenter}
+              ariaLabel={openFailedTasksLabel}
             />
           </dl>
         </div>
@@ -161,6 +158,15 @@ export function WorkspaceToolbarStatus({
               {signOutLabel}
             </button>
           ) : null}
+
+          <button
+            className={secondaryActionButtonClassName}
+            onClick={onOpenTaskCenter}
+            type="button"
+          >
+            <ListTodo className="h-4 w-4" />
+            <span>{openTaskCenterLabel}</span>
+          </button>
         </div>
       </div>
     </section>
@@ -215,14 +221,17 @@ function ToolbarMetricButton({
   label,
   value,
   onClick,
+  ariaLabel,
 }: {
   icon: ReactNode;
   label: string;
   value: string;
   onClick: () => void;
+  ariaLabel: string;
 }) {
   return (
     <button
+      aria-label={ariaLabel}
       className="flex min-w-[5.75rem] flex-col rounded border bg-background/70 px-2 py-1 text-left transition-colors hover:bg-background/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
       onClick={onClick}
       type="button"

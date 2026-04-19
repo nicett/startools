@@ -340,7 +340,7 @@ describe("App home shell", () => {
 
     const toolbar = await screen.findByRole("banner", { name: "Workspace toolbar" });
     const status = within(toolbar).getByRole("region", { name: "Workspace status" });
-    await user.click(within(status).getByRole("button", { name: /Failed/i }));
+    await user.click(within(status).getByRole("button", { name: /Open failed tasks/i }));
 
     await waitFor(() => expect(apiMocks.getTaskCenter).toHaveBeenCalledWith("failed"));
     expect(await screen.findByRole("heading", { name: "Task Center" })).toBeInTheDocument();
@@ -354,7 +354,7 @@ describe("App home shell", () => {
 
     const toolbar = await screen.findByRole("banner", { name: "Workspace toolbar" });
     const status = within(toolbar).getByRole("region", { name: "Workspace status" });
-    await user.click(within(status).getByRole("button", { name: /Task Center/i }));
+    await user.click(within(status).getByRole("button", { name: /Open Task Center/i }));
 
     await waitFor(() => expect(apiMocks.getTaskCenter).toHaveBeenCalledWith(undefined));
     expect(await screen.findByRole("heading", { name: "Task Center" })).toBeInTheDocument();
@@ -367,7 +367,7 @@ describe("App home shell", () => {
 
     const toolbar = screen.getByRole("banner", { name: "Workspace toolbar" });
     const status = within(toolbar).getByRole("region", { name: "Workspace status" });
-    await user.click(within(status).getByRole("button", { name: /Task Center/i }));
+    await user.click(within(status).getByRole("button", { name: /Open Task Center/i }));
 
     expect(
       await screen.findByText("Task center is available in the Tauri desktop app."),
@@ -616,9 +616,9 @@ describe("App home shell", () => {
     expect(within(status).getByText("3")).toBeInTheDocument();
     expect(within(status).getByText("Pending")).toBeInTheDocument();
     expect(within(status).getByText("7")).toBeInTheDocument();
-    expect(within(status).getByRole("button", { name: /Failed/i })).toBeInTheDocument();
+    expect(within(status).getByRole("button", { name: /Open failed tasks/i })).toBeInTheDocument();
     expect(within(status).getByText("2")).toBeInTheDocument();
-    expect(within(status).getByRole("button", { name: /Task Center/i })).toBeInTheDocument();
+    expect(within(status).getByRole("button", { name: /Open Task Center/i })).toBeInTheDocument();
     expect(within(status).queryByText("Tokens")).not.toBeInTheDocument();
     expect(within(status).queryByText("Cost")).not.toBeInTheDocument();
     expect(within(status).queryByText("Failures")).not.toBeInTheDocument();
@@ -656,8 +656,8 @@ describe("App home shell", () => {
     expect(within(status).getByText("\u5df2\u6807\u661f")).toBeInTheDocument();
     expect(within(status).getByText("\u8fd0\u884c\u4e2d")).toBeInTheDocument();
     expect(within(status).getByText("\u5f85\u5904\u7406")).toBeInTheDocument();
-    expect(within(status).getByRole("button", { name: /\u5931\u8d25/ })).toBeInTheDocument();
-    expect(within(status).getByRole("button", { name: /\u4efb\u52a1\u4e2d\u5fc3/ })).toBeInTheDocument();
+    expect(within(status).getByRole("button", { name: /\u6253\u5f00\u5931\u8d25\u4efb\u52a1/ })).toBeInTheDocument();
+    expect(within(status).getByRole("button", { name: /\u6253\u5f00\u4efb\u52a1\u4e2d\u5fc3/ })).toBeInTheDocument();
     expect(within(status).queryByText("Tokens")).not.toBeInTheDocument();
     expect(within(status).queryByText("\u9884\u4f30\u8d39\u7528")).not.toBeInTheDocument();
     expect(within(status).queryByText("\u5931\u8d25\u4efb\u52a1")).not.toBeInTheDocument();
