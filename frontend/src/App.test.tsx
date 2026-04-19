@@ -1,4 +1,4 @@
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -215,6 +215,22 @@ describe("App home shell", () => {
     expect(screen.getByText("AI finder is available in the Tauri desktop app.")).toBeInTheDocument();
   });
 
+  it("renders a desktop client shell with persistent navigation and a scrollable content region", () => {
+    render(<App />);
+
+    const navigation = screen.getByRole("navigation", { name: "Primary" });
+    expect(within(navigation).getByRole("button", { name: "AI Find Project" })).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    expect(within(navigation).getByRole("button", { name: "Browse" })).toBeInTheDocument();
+    expect(within(navigation).getByRole("button", { name: "Settings" })).toBeInTheDocument();
+
+    const contentRegion = screen.getByRole("region", { name: "Workspace content" });
+    expect(contentRegion).toHaveClass("overflow-y-auto");
+    expect(screen.getByRole("banner", { name: "Workspace toolbar" })).toBeInTheDocument();
+  });
+
   it("opens settings as a standalone view and returns to the previous home mode", async () => {
     const user = userEvent.setup();
 
@@ -232,7 +248,9 @@ describe("App home shell", () => {
     expect(screen.getByRole("heading", { name: "Settings" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Save AI Settings" })).toBeInTheDocument();
     expect(screen.queryByRole("searchbox", { name: "Search repositories" })).not.toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "AI Find Project" })).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("textbox", { name: "Describe what you want to build or research" }),
+    ).not.toBeInTheDocument();
 
     await user.click(screen.getByRole("button", { name: "Back to home" }));
 
@@ -491,7 +509,9 @@ describe("App home shell", () => {
     expect(
       screen.getByRole("heading", { name: "\u8bbe\u7f6e" }),
     ).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "AI \u627e\u9879\u76ee" })).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("textbox", { name: "\u63cf\u8ff0\u4f60\u60f3\u6784\u5efa\u6216\u7814\u7a76\u7684\u5185\u5bb9" }),
+    ).not.toBeInTheDocument();
 
     await user.click(screen.getAllByRole("button", { name: "English" })[0]);
 

@@ -1,10 +1,8 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { type ReactNode, useCallback, useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { ArrowLeft } from "lucide-react";
+import { ArrowLeft, FolderKanban, Github, RefreshCw, Settings2, Sparkles } from "lucide-react";
 
 import { AiFinderPanel } from "./components/AiFinderPanel";
-import { HomeModeSwitch } from "./components/HomeModeSwitch";
-import { HomeTopBar } from "./components/HomeTopBar";
 import { HomeWorkspaceSummary } from "./components/HomeWorkspaceSummary";
 import { RepositoryBrowser } from "./components/RepositoryBrowser";
 import { RepositoryDetailPage } from "./components/RepositoryDetailPage";
@@ -446,99 +444,225 @@ export function App() {
   const isGitHubActionPending = settings.github_configured ? isSyncing : isSigningIn;
   const handleGitHubAction = settings.github_configured ? handleSyncStars : handleGitHubLogin;
   const isSettingsOpen = activeView === "settings";
+  const workspaceTitle = isSettingsOpen
+    ? t("settings.title")
+    : isDetailOpen && detailRepository
+      ? detailRepository.full_name
+      : homeMode === "browse"
+        ? t("home.mode.browse")
+        : t("home.mode.ai");
+  const workspaceSubtitle = isSettingsOpen
+    ? t("settings.localCredentialsNotice")
+    : t("app.subtitle");
+
+  function switchToHomeMode(mode: HomeMode) {
+    setActiveView("home");
+    setHomeMode(mode);
+  }
 
   return (
-    <main className="min-h-screen bg-background text-foreground">
-      <section className="mx-auto flex min-h-screen max-w-7xl flex-col gap-6 px-6 py-8">
-        <HomeTopBar
-          currentLocale={currentLocale}
-          gitHubActionLabel={gitHubActionLabel}
-          isGitHubActionDisabled={isGitHubActionDisabled}
-          isGitHubActionPending={isGitHubActionPending}
-          isSettingsOpen={isSettingsOpen}
-          onGitHubAction={handleGitHubAction}
-          onLocaleChange={handleLocaleChange}
-          onOpenSettings={() => setActiveView("settings")}
-        />
+    <main className="h-dvh overflow-hidden bg-background text-foreground">
+      <section className="grid h-full min-h-0 grid-rows-[auto_minmax(0,1fr)] md:grid-cols-[220px_minmax(0,1fr)] md:grid-rows-1">
+        <aside className="flex min-h-0 flex-col border-b bg-muted/20 md:border-b-0 md:border-r">
+          <div className="flex items-center justify-between gap-3 border-b px-4 py-3 md:block md:px-5 md:py-5">
+            <div className="min-w-0">
+              <p className="truncate text-xs text-muted-foreground">{t("app.subtitle")}</p>
+              <h1 className="truncate text-xl font-semibold tracking-normal">{t("app.title")}</h1>
+            </div>
+          </div>
 
-        {isSettingsOpen ? (
-          <section className="grid min-w-0 gap-4" id="settings-panel">
-            <button
-              className="inline-flex min-h-10 w-fit items-center gap-2 rounded-md border px-3 text-sm font-medium hover:bg-muted"
-              onClick={() => setActiveView("home")}
-              type="button"
-            >
-              <ArrowLeft className="h-4 w-4" />
-              <span>{t("settings.backToHome")}</span>
-            </button>
-            <SettingsPage
-              settings={settings}
-              currentLocale={currentLocale}
-              isSigningIn={isSigningIn}
-              isSyncing={isSyncing}
-              isSavingAiSettings={isSavingAiSettings}
-              isTestingChat={isTestingChat}
-              isAnalyzingFirstStar={isAnalyzingFirstStar}
-              statusMessage={formattedStatusMessage}
-              onLocaleChange={handleLocaleChange}
-              onSignInWithGitHub={handleGitHubLogin}
-              onSyncStars={handleSyncStars}
-              onSaveAiSettings={handleSaveAiSettings}
-              onTestChatConnection={handleTestChatConnection}
-              onAnalyzeFirstStar={handleAnalyzeFirstStar}
+          <nav
+            aria-label="Primary"
+            className="flex gap-2 overflow-x-auto p-3 md:flex-1 md:flex-col md:overflow-x-visible md:overflow-y-auto md:p-4"
+          >
+            <ShellNavButton
+              active={!isSettingsOpen && homeMode === "ai"}
+              icon={<Sparkles className="h-4 w-4" />}
+              label={t("home.mode.ai")}
+              onClick={() => switchToHomeMode("ai")}
             />
-          </section>
-        ) : (
-          <section className="grid gap-6">
-            <div className="flex min-w-0 flex-col gap-6">
-              <section className="grid gap-3 xl:grid-cols-[minmax(260px,360px)_minmax(0,1fr)] xl:items-stretch">
-                <HomeModeSwitch mode={homeMode} onModeChange={setHomeMode} />
-                <HomeWorkspaceSummary
-                  currentLocale={currentLocale}
-                  currentStage={formattedCurrentStage}
-                  estimatedCostUsd={dashboard.estimated_cost_usd}
-                  failedTasksCount={dashboard.failed_tasks_count}
-                  githubConfigured={settings.github_configured}
-                  githubLogin={dashboard.github_login}
-                  lastSyncedAt={dashboard.last_synced_at}
-                  repositoriesCount={dashboard.repositories_count}
-                  statusMessage={formattedStatusMessage}
-                  totalTokens={dashboard.total_tokens}
-                />
-              </section>
+            <ShellNavButton
+              active={!isSettingsOpen && homeMode === "browse"}
+              icon={<FolderKanban className="h-4 w-4" />}
+              label={t("home.mode.browse")}
+              onClick={() => switchToHomeMode("browse")}
+            />
+            <ShellNavButton
+              active={isSettingsOpen}
+              ariaControls="settings-panel"
+              ariaExpanded={isSettingsOpen}
+              icon={<Settings2 className="h-4 w-4" />}
+              label={t("home.topBar.settings")}
+              onClick={() => setActiveView("settings")}
+            />
+          </nav>
+        </aside>
 
-              <section className="min-h-[520px]">
-                {isDetailOpen ? (
-                  <RepositoryDetailPage
-                    errorMessage={detailErrorMessage}
-                    isAnalyzing={isAnalyzingRepository}
-                    isLoading={isDetailLoading}
-                    repository={detailRepository}
-                    onAnalyze={handleAnalyzeRepository}
-                    onBack={handleBackToResults}
-                  />
-                ) : homeMode === "browse" ? (
-                  <RepositoryBrowser
-                    errorMessage={browseErrorMessage}
-                    isLoading={isBrowseLoading}
-                    repositories={browseRepositories}
-                    total={browseTotal}
-                    onInputChange={handleBrowseInputChange}
-                    onOpenRepository={handleOpenRepository}
-                  />
+        <section className="flex min-h-0 min-w-0 flex-col">
+          <header
+            aria-label="Workspace toolbar"
+            className="flex min-h-16 flex-col gap-3 border-b bg-background px-4 py-3 lg:flex-row lg:items-center lg:justify-between lg:px-6"
+          >
+            <div className="min-w-0">
+              <p className="truncate text-lg font-semibold">{workspaceTitle}</p>
+              <p className="truncate text-sm text-muted-foreground">{workspaceSubtitle}</p>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                className="inline-flex min-h-10 items-center justify-center gap-2 rounded-md border px-3 text-sm font-medium transition-colors hover:bg-muted/40 disabled:cursor-not-allowed disabled:opacity-60"
+                disabled={isGitHubActionDisabled}
+                onClick={handleGitHubAction}
+                type="button"
+              >
+                {isGitHubActionPending ? (
+                  <RefreshCw className="h-4 w-4 animate-spin" />
                 ) : (
-                  <AiFinderPanel
-                    isRuntimeAvailable={tauriRuntime}
-                    onRunFinder={runAiFinder}
-                    onSelectCandidate={handleOpenRepository}
-                  />
+                  <Github className="h-4 w-4" />
                 )}
-              </section>
+                <span>{gitHubActionLabel}</span>
+              </button>
+
+              <div className="inline-flex rounded-md border bg-muted/30 p-1">
+                <button
+                  aria-pressed={currentLocale === "zh-CN"}
+                  className={`min-h-8 rounded-md px-3 text-sm ${
+                    currentLocale === "zh-CN" ? "bg-background shadow-sm" : "text-muted-foreground"
+                  }`}
+                  onClick={() => handleLocaleChange("zh-CN")}
+                  type="button"
+                >
+                  {t("home.topBar.localeZhCn")}
+                </button>
+                <button
+                  aria-pressed={currentLocale === "en"}
+                  className={`min-h-8 rounded-md px-3 text-sm ${
+                    currentLocale === "en" ? "bg-background shadow-sm" : "text-muted-foreground"
+                  }`}
+                  onClick={() => handleLocaleChange("en")}
+                  type="button"
+                >
+                  {t("home.topBar.localeEn")}
+                </button>
+              </div>
+            </div>
+          </header>
+
+          <section
+            aria-label="Workspace content"
+            className="min-h-0 flex-1 overflow-y-auto px-4 py-4 lg:px-6"
+          >
+            <div className="mx-auto grid max-w-7xl gap-6">
+              {isSettingsOpen ? (
+                <section className="grid min-w-0 gap-4" id="settings-panel">
+                  <button
+                    className="inline-flex min-h-10 w-fit items-center gap-2 rounded-md border px-3 text-sm font-medium hover:bg-muted"
+                    onClick={() => setActiveView("home")}
+                    type="button"
+                  >
+                    <ArrowLeft className="h-4 w-4" />
+                    <span>{t("settings.backToHome")}</span>
+                  </button>
+                  <SettingsPage
+                    settings={settings}
+                    currentLocale={currentLocale}
+                    isSigningIn={isSigningIn}
+                    isSyncing={isSyncing}
+                    isSavingAiSettings={isSavingAiSettings}
+                    isTestingChat={isTestingChat}
+                    isAnalyzingFirstStar={isAnalyzingFirstStar}
+                    statusMessage={formattedStatusMessage}
+                    onLocaleChange={handleLocaleChange}
+                    onSignInWithGitHub={handleGitHubLogin}
+                    onSyncStars={handleSyncStars}
+                    onSaveAiSettings={handleSaveAiSettings}
+                    onTestChatConnection={handleTestChatConnection}
+                    onAnalyzeFirstStar={handleAnalyzeFirstStar}
+                  />
+                </section>
+              ) : (
+                <section className="grid gap-4">
+                  <HomeWorkspaceSummary
+                    currentLocale={currentLocale}
+                    currentStage={formattedCurrentStage}
+                    estimatedCostUsd={dashboard.estimated_cost_usd}
+                    failedTasksCount={dashboard.failed_tasks_count}
+                    githubConfigured={settings.github_configured}
+                    githubLogin={dashboard.github_login}
+                    lastSyncedAt={dashboard.last_synced_at}
+                    repositoriesCount={dashboard.repositories_count}
+                    statusMessage={formattedStatusMessage}
+                    totalTokens={dashboard.total_tokens}
+                  />
+
+                  <section className="min-h-[520px]">
+                    {isDetailOpen ? (
+                      <RepositoryDetailPage
+                        errorMessage={detailErrorMessage}
+                        isAnalyzing={isAnalyzingRepository}
+                        isLoading={isDetailLoading}
+                        repository={detailRepository}
+                        onAnalyze={handleAnalyzeRepository}
+                        onBack={handleBackToResults}
+                      />
+                    ) : homeMode === "browse" ? (
+                      <RepositoryBrowser
+                        errorMessage={browseErrorMessage}
+                        isLoading={isBrowseLoading}
+                        repositories={browseRepositories}
+                        total={browseTotal}
+                        onInputChange={handleBrowseInputChange}
+                        onOpenRepository={handleOpenRepository}
+                      />
+                    ) : (
+                      <AiFinderPanel
+                        isRuntimeAvailable={tauriRuntime}
+                        onRunFinder={runAiFinder}
+                        onSelectCandidate={handleOpenRepository}
+                      />
+                    )}
+                  </section>
+                </section>
+              )}
             </div>
           </section>
-        )}
+        </section>
       </section>
     </main>
+  );
+}
+
+interface ShellNavButtonProps {
+  active: boolean;
+  icon: ReactNode;
+  label: string;
+  onClick: () => void;
+  ariaControls?: string;
+  ariaExpanded?: boolean;
+}
+
+function ShellNavButton({
+  active,
+  icon,
+  label,
+  onClick,
+  ariaControls,
+  ariaExpanded,
+}: ShellNavButtonProps) {
+  return (
+    <button
+      aria-controls={ariaControls}
+      aria-expanded={ariaExpanded}
+      aria-pressed={active}
+      className={`inline-flex min-h-10 shrink-0 items-center gap-2 rounded-md px-3 text-sm font-medium transition-colors md:w-full ${
+        active ? "bg-background shadow-sm" : "text-muted-foreground hover:bg-muted/60"
+      }`}
+      onClick={onClick}
+      type="button"
+    >
+      {icon}
+      <span>{label}</span>
+    </button>
   );
 }
 
