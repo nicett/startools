@@ -258,7 +258,7 @@ async fn ai_finder_ignores_noisy_low_signal_tokens() {
 }
 
 #[tokio::test]
-async fn ai_finder_can_return_semantic_matches_from_vector_hits() {
+async fn ai_finder_can_return_semantic_matches_without_indexing_during_query() {
     let db = seeded_db().await;
     let account = db.current_account().await.unwrap().unwrap();
     let repositories = db
@@ -301,20 +301,11 @@ async fn ai_finder_can_return_semantic_matches_from_vector_hits() {
         .any(|group| group.kind == "semantic"));
 
     let upserts = vector_store.upserts.lock().unwrap();
-    assert_eq!(upserts.len(), 3);
-    assert!(upserts.iter().any(|upsert| {
-        upsert.vector_doc_id
-            == format!("repository:{frameworkless_repository_id}:repo_analysis_summary")
-    }));
+    assert_eq!(upserts.len(), 0);
 
     let docs = db
         .vector_documents_for_entity("repository", frameworkless_repository_id)
         .await
         .unwrap();
-    assert_eq!(docs.len(), 1);
-    assert_eq!(
-        docs[0].vector_doc_id,
-        format!("repository:{frameworkless_repository_id}:repo_analysis_summary")
-    );
-    assert!(docs[0].source_text.contains("Framework-agnostic"));
+    assert!(docs.is_empty());
 }

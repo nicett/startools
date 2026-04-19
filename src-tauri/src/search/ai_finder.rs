@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     error::AppResult,
-    search::{VectorDocumentInput, VectorDocumentKind, VectorSearchHit, VectorStore, VectorUpsert},
+    search::{repository_indexer::repository_id_from_vector_doc_id, VectorSearchHit, VectorStore},
     storage::{
         repositories::{RepositoryBrowseRow, RepositoryListInput},
         Db,
@@ -125,7 +125,7 @@ pub async fn run_ai_finder_payload_with_vector_store(
         .list_repositories(account.id, &RepositoryListInput::default())
         .await?;
     let semantic_matches = if let Some(vector_store) = vector_store {
-        load_semantic_matches(db, &rows, vector_store, query).await?
+        load_semantic_matches(&rows, vector_store, query).await?
     } else {
         HashMap::new()
     };
@@ -479,7 +479,6 @@ fn build_reason_groups(reasons: &[ReasonFact]) -> Vec<AiFinderReasonGroupPayload
 }
 
 async fn load_semantic_matches(
-    db: &Db,
     rows: &[RepositoryBrowseRow],
     vector_store: &dyn VectorStore,
     query: &str,
@@ -488,51 +487,8 @@ async fn load_semantic_matches(
         return Ok(HashMap::new());
     }
 
-    ensure_repository_vector_documents(db, rows, vector_store).await?;
     let hits = vector_store.search(query, rows.len().min(20)).await?;
     Ok(semantic_matches_from_hits(&hits))
-}
-
-async fn ensure_repository_vector_documents(
-    db: &Db,
-    rows: &[RepositoryBrowseRow],
-    vector_store: &dyn VectorStore,
-) -> AppResult<()> {
-    for row in rows {
-        let vector_doc_id = repository_vector_doc_id(row.id);
-        let source_text = repository_vector_source_text(row);
-        let existing = db.vector_documents_for_entity("repository", row.id).await?;
-        let already_indexed = existing.iter().any(|document| {
-            document.document_kind == VectorDocumentKind::RepoAnalysisSummary
-                && document.vector_doc_id == vector_doc_id
-                && document.source_text == source_text
-        });
-
-        if already_indexed {
-            continue;
-        }
-
-        vector_store
-            .upsert_text(VectorUpsert {
-                vector_doc_id: vector_doc_id.clone(),
-                text: source_text.clone(),
-                entity_type: "repository".to_string(),
-                entity_id: row.id,
-                document_kind: VectorDocumentKind::RepoAnalysisSummary.as_str().to_string(),
-            })
-            .await?;
-
-        db.upsert_vector_document(VectorDocumentInput {
-            entity_type: "repository".to_string(),
-            entity_id: row.id,
-            document_kind: VectorDocumentKind::RepoAnalysisSummary,
-            vector_doc_id,
-            source_text,
-        })
-        .await?;
-    }
-
-    Ok(())
 }
 
 fn semantic_matches_from_hits(hits: &[VectorSearchHit]) -> HashMap<i64, SemanticMatch> {
@@ -559,60 +515,6 @@ fn semantic_matches_from_hits(hits: &[VectorSearchHit]) -> HashMap<i64, Semantic
     matches
 }
 
-fn repository_vector_doc_id(repository_id: i64) -> String {
-    format!(
-        "repository:{repository_id}:{}",
-        VectorDocumentKind::RepoAnalysisSummary.as_str()
-    )
-}
-
-fn repository_id_from_vector_doc_id(vector_doc_id: &str) -> Option<i64> {
-    let mut parts = vector_doc_id.split(':');
-    let entity_type = parts.next()?;
-    let entity_id = parts.next()?.parse::<i64>().ok()?;
-    let document_kind = parts.next()?;
-
-    (entity_type == "repository"
-        && document_kind == VectorDocumentKind::RepoAnalysisSummary.as_str())
-    .then_some(entity_id)
-}
-
-fn repository_vector_source_text(row: &RepositoryBrowseRow) -> String {
-    let mut lines = vec![format!("Repository: {}", row.full_name)];
-
-    if let Some(description) = row
-        .description
-        .as_deref()
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-    {
-        lines.push(format!("Description: {description}"));
-    }
-
-    if let Some(primary_language) = row
-        .primary_language
-        .as_deref()
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-    {
-        lines.push(format!("Primary language: {primary_language}"));
-    }
-
-    if !row.topics.is_empty() {
-        lines.push(format!("Topics: {}", row.topics.join(", ")));
-    }
-
-    if let Some(summary) = row
-        .ai_summary_snippet
-        .as_deref()
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-    {
-        lines.push(format!("AI summary: {summary}"));
-    }
-
-    lines.join("\n")
-}
 
 fn semantic_hit_score(score: Option<f32>) -> i64 {
     match score {
