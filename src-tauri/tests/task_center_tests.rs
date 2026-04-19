@@ -1,11 +1,14 @@
 use serde_json::json;
-use startools_lib::commands::{
-    get_task_center_payload, load_dashboard_payload, TaskCenterInput,
-};
-use startools_lib::domain::TaskKind;
+use startools_lib::commands::{get_task_center_payload, load_dashboard_payload, TaskCenterInput};
+use startools_lib::domain::{TaskKind, TaskStatus};
 use startools_lib::storage::{Db, NewTask, RepositoryInput};
 
-fn sample_repository_input(account_id: i64, github_id: i64, owner_login: &str, name: &str) -> RepositoryInput {
+fn sample_repository_input(
+    account_id: i64,
+    github_id: i64,
+    owner_login: &str,
+    name: &str,
+) -> RepositoryInput {
     RepositoryInput {
         account_id,
         github_id,
@@ -102,6 +105,48 @@ async fn dashboard_repository_counts_use_repository_scoped_tasks() {
     assert_eq!(payload.failed_repositories_count, 1);
     assert_eq!(payload.failed_tasks_count, 2);
     assert_eq!(payload.recent_completed_tasks_count, 0);
+
+    let pending_task = db.get_task(running_task_id).await.unwrap().unwrap();
+    assert_eq!(pending_task.status, TaskStatus::Running);
+}
+
+#[tokio::test]
+async fn dashboard_repository_counts_deduplicate_multiple_active_tasks_for_same_repository() {
+    let db = Db::in_memory().await.unwrap();
+    let account_id = db.upsert_account("octo", "token").await.unwrap();
+    let repository_id = db
+        .upsert_repository(sample_repository_input(
+            account_id,
+            101,
+            "octo",
+            "startools",
+        ))
+        .await
+        .unwrap();
+
+    let first_task_id = db
+        .enqueue_task(NewTask {
+            kind: TaskKind::AnalyzeRepo,
+            payload: json!({ "repository_id": repository_id }),
+        })
+        .await
+        .unwrap();
+    db.claim_task(first_task_id).await.unwrap();
+
+    let second_task_id = db
+        .enqueue_task(NewTask {
+            kind: TaskKind::BuildRepoVectorIndex,
+            payload: json!({ "repository_id": repository_id }),
+        })
+        .await
+        .unwrap();
+    db.claim_task(second_task_id).await.unwrap();
+
+    let payload = load_dashboard_payload(&db).await.unwrap();
+
+    assert_eq!(payload.running_repositories_count, 1);
+    assert_eq!(payload.pending_repositories_count, 0);
+    assert_eq!(payload.failed_repositories_count, 0);
 }
 
 #[tokio::test]
@@ -225,6 +270,48 @@ async fn task_center_failed_filter_returns_failed_items_and_labels() {
     assert!(sync_item.repository_id.is_none());
     assert!(sync_item.repository_full_name.is_none());
     assert_eq!(sync_item.last_error.as_deref(), Some("sync failed"));
+}
+
+#[tokio::test]
+async fn task_center_labels_non_core_task_kinds_without_leaking_internal_names() {
+    let db = Db::in_memory().await.unwrap();
+    let account_id = db.upsert_account("octo", "token").await.unwrap();
+    let repository_id = db
+        .upsert_repository(sample_repository_input(
+            account_id,
+            101,
+            "octo",
+            "startools",
+        ))
+        .await
+        .unwrap();
+
+    let task_id = db
+        .enqueue_task(NewTask {
+            kind: TaskKind::FetchRepoContext,
+            payload: json!({ "repository_id": repository_id }),
+        })
+        .await
+        .unwrap();
+
+    let payload = get_task_center_payload(
+        &db,
+        TaskCenterInput {
+            filter: "all".to_string(),
+        },
+    )
+    .await
+    .unwrap();
+
+    let item = payload
+        .items
+        .iter()
+        .find(|item| item.task_id == task_id)
+        .unwrap();
+
+    assert_eq!(item.task_kind, "fetch_repo_context");
+    assert_eq!(item.task_label, "Fetch Repository Context");
+    assert_ne!(item.task_label, item.task_kind);
 }
 
 #[tokio::test]

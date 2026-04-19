@@ -100,9 +100,15 @@ fn task_status_from_db_value(value: &str) -> AppResult<TaskStatus> {
 fn task_label_from_db_value(value: &str) -> String {
     match value {
         "sync_stars" => "Sync Stars".to_string(),
+        "fetch_repo_context" => "Fetch Repository Context".to_string(),
         "analyze_repo" => "Analyze Repository".to_string(),
         "build_repo_vector_index" => "Build Index".to_string(),
-        other => other.to_string(),
+        "embed_repo_analysis" => "Embed Repo Analysis".to_string(),
+        "embed_readme_summary" => "Embed Readme Summary".to_string(),
+        "generate_collections" => "Generate Collections".to_string(),
+        "summarize_collection" => "Summarize Collection".to_string(),
+        "embed_collection_summary" => "Embed Collection Summary".to_string(),
+        _ => "Unknown Task".to_string(),
     }
 }
 
@@ -128,16 +134,22 @@ impl Db {
 
         let (running_repositories_count, pending_repositories_count, failed_repositories_count) =
             sqlx::query_as::<_, (i64, i64, i64)>(
-                r#"SELECT
-                    COALESCE(SUM(CASE WHEN t.status = 'running' THEN 1 ELSE 0 END), 0),
-                    COALESCE(SUM(CASE WHEN t.status = 'pending' THEN 1 ELSE 0 END), 0),
-                    COALESCE(SUM(CASE WHEN t.status = 'failed' THEN 1 ELSE 0 END), 0)
-                FROM tasks t
-                INNER JOIN repositories r
-                    ON r.id = CAST(json_extract(t.payload_json, '$.repository_id') AS INTEGER)
-                WHERE r.account_id = ?1
-                  AND t.kind IN ('analyze_repo', 'build_repo_vector_index')
-                  AND json_extract(t.payload_json, '$.repository_id') IS NOT NULL"#,
+                r#"WITH repo_tasks AS (
+                    SELECT DISTINCT
+                        t.status AS status,
+                        CAST(json_extract(t.payload_json, '$.repository_id') AS INTEGER) AS repository_id
+                    FROM tasks t
+                    INNER JOIN repositories r
+                        ON r.id = CAST(json_extract(t.payload_json, '$.repository_id') AS INTEGER)
+                    WHERE r.account_id = ?1
+                      AND t.kind IN ('analyze_repo', 'build_repo_vector_index')
+                      AND json_extract(t.payload_json, '$.repository_id') IS NOT NULL
+                )
+                SELECT
+                    COALESCE(COUNT(DISTINCT CASE WHEN status = 'running' THEN repository_id END), 0),
+                    COALESCE(COUNT(DISTINCT CASE WHEN status = 'pending' THEN repository_id END), 0),
+                    COALESCE(COUNT(DISTINCT CASE WHEN status = 'failed' THEN repository_id END), 0)
+                FROM repo_tasks"#,
             )
             .bind(account_id)
             .fetch_one(self.pool())
