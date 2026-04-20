@@ -7,17 +7,15 @@ use arrow_array::{
 use arrow_schema::{DataType, Field, Schema};
 use async_trait::async_trait;
 use rig::{
-    embeddings::embedding::EmbeddingModel,
-    providers::openai,
-    vector_store::VectorStoreIndex,
+    embeddings::embedding::EmbeddingModel, providers::openai, vector_store::VectorStoreIndex,
 };
 use rig_lancedb::{LanceDbVectorIndex, SearchParams};
 
 use crate::error::{AppError, AppResult};
 
-const DOCUMENTS_TABLE: &str = "documents";
-const VECTOR_DOC_ID_COLUMN: &str = "vector_doc_id";
-const VECTOR_COLUMN: &str = "embedding";
+pub(crate) const DOCUMENTS_TABLE: &str = "documents";
+pub(crate) const VECTOR_DOC_ID_COLUMN: &str = "vector_doc_id";
+pub(crate) const VECTOR_COLUMN: &str = "embedding";
 
 #[derive(Debug, Clone)]
 pub struct VectorUpsert {
@@ -95,23 +93,28 @@ impl LanceDbVectorStore {
         self.embedding.validate()?;
 
         let provider = self.embedding.provider.trim();
-        if !matches!(provider, "openai" | "openai-compatible" | "openai_compatible") {
+        if !matches!(
+            provider,
+            "openai" | "openai-compatible" | "openai_compatible"
+        ) {
             return Err(AppError::Config(format!(
                 "embedding provider '{provider}' is not supported for LanceDB search"
             )));
         }
 
-        Ok(if let Some(base_url) = self
-            .embedding
-            .base_url
-            .as_deref()
-            .map(str::trim)
-            .filter(|base_url| !base_url.is_empty())
-        {
-            openai::Client::from_url(self.embedding.api_key.trim(), base_url)
-        } else {
-            openai::Client::new(self.embedding.api_key.trim())
-        })
+        Ok(
+            if let Some(base_url) = self
+                .embedding
+                .base_url
+                .as_deref()
+                .map(str::trim)
+                .filter(|base_url| !base_url.is_empty())
+            {
+                openai::Client::from_url(self.embedding.api_key.trim(), base_url)
+            } else {
+                openai::Client::new(self.embedding.api_key.trim())
+            },
+        )
     }
 
     async fn connect(&self) -> AppResult<lancedb::Connection> {
@@ -124,10 +127,7 @@ impl LanceDbVectorStore {
     async fn open_documents_table(&self) -> AppResult<Option<lancedb::Table>> {
         let db = self.connect().await?;
         let table_names = db.table_names().execute().await.map_err(|err| {
-            AppError::Search(format!(
-                "list LanceDB tables at '{}': {err}",
-                self.db_path
-            ))
+            AppError::Search(format!("list LanceDB tables at '{}': {err}", self.db_path))
         })?;
 
         if !table_names.iter().any(|name| name == DOCUMENTS_TABLE) {
@@ -185,7 +185,9 @@ impl LanceDbVectorStore {
         let data = upsert_batch(input, embedding.vec, dimensions)?;
 
         let mut merge = table.merge_insert(&[VECTOR_DOC_ID_COLUMN]);
-        merge.when_matched_update_all(None).when_not_matched_insert_all();
+        merge
+            .when_matched_update_all(None)
+            .when_not_matched_insert_all();
         merge.execute(data).await.map_err(|err| {
             AppError::Search(format!(
                 "upsert LanceDB document in table '{DOCUMENTS_TABLE}': {err}"
@@ -206,21 +208,20 @@ impl LanceDbVectorStore {
 
         let client = self.build_openai_client()?;
         let model = client.embedding_model(&self.embedding.model);
-        let index = LanceDbVectorIndex::new(table, model, VECTOR_DOC_ID_COLUMN, SearchParams::default())
-            .await
-            .map_err(|err| {
-                AppError::Search(format!(
-                    "build rig-lancedb index for table '{DOCUMENTS_TABLE}': {err}"
-                ))
-            })?;
+        let index =
+            LanceDbVectorIndex::new(table, model, VECTOR_DOC_ID_COLUMN, SearchParams::default())
+                .await
+                .map_err(|err| {
+                    AppError::Search(format!(
+                        "build rig-lancedb index for table '{DOCUMENTS_TABLE}': {err}"
+                    ))
+                })?;
 
         index
             .top_n_ids(query, limit)
             .await
             .map_err(|err| {
-                AppError::Search(format!(
-                    "search LanceDB table '{DOCUMENTS_TABLE}': {err}"
-                ))
+                AppError::Search(format!("search LanceDB table '{DOCUMENTS_TABLE}': {err}"))
             })
             .map(|hits| {
                 hits.into_iter()
@@ -233,9 +234,12 @@ impl LanceDbVectorStore {
     }
 }
 
-fn documents_schema(dimensions: usize) -> AppResult<Arc<Schema>> {
-    let dimensions = i32::try_from(dimensions)
-        .map_err(|_| AppError::Search(format!("embedding dimension {dimensions} exceeds LanceDB limits")))?;
+pub(crate) fn documents_schema(dimensions: usize) -> AppResult<Arc<Schema>> {
+    let dimensions = i32::try_from(dimensions).map_err(|_| {
+        AppError::Search(format!(
+            "embedding dimension {dimensions} exceeds LanceDB limits"
+        ))
+    })?;
 
     Ok(Arc::new(Schema::new(vec![
         Field::new(VECTOR_DOC_ID_COLUMN, DataType::Utf8, false),
@@ -254,7 +258,7 @@ fn documents_schema(dimensions: usize) -> AppResult<Arc<Schema>> {
     ])))
 }
 
-fn upsert_batch(
+pub(crate) fn upsert_batch(
     input: VectorUpsert,
     embedding: Vec<f64>,
     dimensions: usize,
@@ -271,7 +275,9 @@ fn upsert_batch(
     let vector_array = FixedSizeListArray::from_iter_primitive::<Float32Type, _, _>(
         std::iter::once(Some(vector)),
         i32::try_from(dimensions).map_err(|_| {
-            AppError::Search(format!("embedding dimension {dimensions} exceeds LanceDB limits"))
+            AppError::Search(format!(
+                "embedding dimension {dimensions} exceeds LanceDB limits"
+            ))
         })?,
     );
     let batch = RecordBatch::try_new(
@@ -293,7 +299,10 @@ fn upsert_batch(
     )))
 }
 
-fn embedding_values(embedding: Vec<f64>, dimensions: usize) -> AppResult<Vec<Option<f32>>> {
+pub(crate) fn embedding_values(
+    embedding: Vec<f64>,
+    dimensions: usize,
+) -> AppResult<Vec<Option<f32>>> {
     if embedding.len() != dimensions {
         return Err(AppError::Search(format!(
             "embedding dimension mismatch: expected {dimensions}, got {}",

@@ -7614,6 +7614,7 @@ dependencies = [
  "base64 0.22.1",
  "chrono",
  "fastembed",
+ "futures",
  "lancedb",
  "reqwest 0.12.28",
  "rig-core",
