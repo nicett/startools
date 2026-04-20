@@ -758,11 +758,15 @@ const enTasks = resources.en.translation as Record<string, unknown>;
 enTasks["tasks"] = {
   title: "Task Center",
   openCenter: "Open Task Center",
+  openFailed: "Open failed tasks",
   overview: {
     running: "Running",
     pending: "Pending",
     failed: "Failed",
     completed: "Recently Completed",
+  },
+  activeStages: {
+    idle: "Idle",
   },
   activeStage: "Active stage: {{value}}",
   filters: {
@@ -792,11 +796,15 @@ const zhTasks = resources["zh-CN"].translation as Record<string, unknown>;
 zhTasks["tasks"] = {
   title: "任务中心",
   openCenter: "打开任务中心",
+  openFailed: "打开失败任务",
   overview: {
     running: "运行中",
     pending: "待处理",
     failed: "失败",
     completed: "最近完成",
+  },
+  activeStages: {
+    idle: "空闲",
   },
   activeStage: "当前阶段：{{value}}",
   filters: {

@@ -68,7 +68,7 @@ export function WorkspaceToolbarStatus({
       ? t("settings.waitingForBrowser")
       : t("settings.connectGitHub");
   const openTaskCenterLabel = t("tasks.openCenter");
-  const openFailedTasksLabel = currentLocale === "zh-CN" ? "打开失败任务" : "Open failed tasks";
+  const openFailedTasksLabel = t("tasks.openFailed");
   const signOutLabel = currentLocale === "zh-CN" ? "\u9000\u51fa\u767b\u5f55" : "Sign out";
   const hasStatusLine = Boolean(currentStage || statusMessage);
 

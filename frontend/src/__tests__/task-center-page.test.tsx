@@ -197,7 +197,7 @@ test("renders zh-CN idle empty state copy", async () => {
     />,
   );
 
-  expect(screen.getByText("当前阶段：Idle")).toBeInTheDocument();
+  expect(screen.getByText("当前阶段：空闲")).toBeInTheDocument();
   expect(screen.getByText("暂无任务")).toBeInTheDocument();
   expect(
     screen.getByText("同步 GitHub Star 或运行仓库分析后，后台任务会显示在这里。"),

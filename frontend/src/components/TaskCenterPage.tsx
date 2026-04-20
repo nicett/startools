@@ -35,7 +35,9 @@ export function TaskCenterPage({
           <h2 className="text-xl font-semibold">{t("tasks.title")}</h2>
           {payload ? (
             <p className="text-sm text-muted-foreground">
-              {t("tasks.activeStage", { value: payload.overview.active_stage_label })}
+              {t("tasks.activeStage", {
+                value: formatActiveStageLabel(payload.overview.active_stage_label, t),
+              })}
             </p>
           ) : null}
         </div>
@@ -146,4 +148,21 @@ function Td({ children, className }: { children: ReactNode; className?: string }
 
 function statusLabel(status: TaskCenterPayload["items"][number]["status"], t: (key: string) => string) {
   return t(`tasks.statuses.${status}`);
+}
+
+function formatActiveStageLabel(value: string, t: (key: string) => string): string {
+  switch (value) {
+    case "Running":
+      return t("tasks.overview.running");
+    case "Pending":
+      return t("tasks.overview.pending");
+    case "Failed":
+      return t("tasks.overview.failed");
+    case "Recent Completed":
+      return t("tasks.overview.completed");
+    case "Idle":
+      return t("tasks.activeStages.idle");
+    default:
+      return value;
+  }
 }
