@@ -1,4 +1,4 @@
-export const resources = {
+﻿export const resources = {
   en: {
     translation: {
       app: {
@@ -338,7 +338,7 @@ export const resources = {
         embeddingSection: "Semantic Search",
         embeddingProvider: "Embedding provider",
         localEmbeddingProvider: "Local model",
-        embeddingLocalNotice: "First use downloads the model and caches it locally.",
+        embeddingLocalNotice: "First use downloads the model and caches it locally. No cloud embedding API, base URL, or embedding API key is required.",
         embeddingBaseUrl: "Embedding base URL",
         embeddingApiKey: "Embedding API key",
         embeddingApiKeyConfigured: "Embedding API key configured",
@@ -660,7 +660,7 @@ export const resources = {
         embeddingSection: "\u8bed\u4e49\u68c0\u7d22",
         embeddingProvider: "向量服务",
         localEmbeddingProvider: "\u672c\u5730\u6a21\u578b",
-        embeddingLocalNotice: "\u9996\u6b21\u4f7f\u7528\u4f1a\u4e0b\u8f7d\u6a21\u578b\u5e76\u7f13\u5b58\u5728\u672c\u5730\u3002",
+        embeddingLocalNotice: "\u9996\u6b21\u4f7f\u7528\u4f1a\u4e0b\u8f7d\u6a21\u578b\u5e76\u7f13\u5b58\u5728\u672c\u5730\u3002\u672c\u5730\u68c0\u7d22\u4e0d\u9700\u8981\u4e91\u7aef\u5411\u91cf API\u3001Base URL \u6216\u5411\u91cf API \u5bc6\u94a5\u3002",
         embeddingBaseUrl: "向量 Base URL",
         embeddingApiKey: "向量 API Key",
         embeddingApiKeyConfigured: "向量 API Key 已配置",
@@ -840,3 +840,4 @@ enTasksObject["task"] = "Task";
 const zhTasksObject = zhTasks["tasks"] as Record<string, unknown>;
 zhTasksObject["runtimeUnavailable"] = "\u4efb\u52a1\u4e2d\u5fc3\u4ec5\u5728 Tauri \u684c\u9762\u5e94\u7528\u4e2d\u53ef\u7528\u3002";
 zhTasksObject["task"] = "任务";
+

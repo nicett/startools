@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+﻿import { useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 
 import type { AppLocale } from "../i18n/locale";
@@ -20,10 +20,12 @@ interface SettingsPageProps {
   onTestChatConnection: () => void;
   onAnalyzeFirstStar: () => void;
 }
+
 const fieldClassName = "rounded-md border bg-background px-3 py-2 text-sm";
 const buttonClassName = "rounded-md border px-3 py-2 text-sm disabled:opacity-60";
 const LOCAL_EMBEDDING_PROVIDER = "local-fastembed";
 const DEFAULT_LOCAL_EMBEDDING_MODEL = "intfloat/multilingual-e5-small";
+const LOCAL_EMBEDDING_MODEL_OPTIONS = [DEFAULT_LOCAL_EMBEDDING_MODEL];
 
 function numberOrNull(value: string): number | null {
   const trimmed = value.trim();
@@ -51,13 +53,16 @@ function initialEmbeddingProvider(settings: SettingsPayload) {
   return settings.embedding_provider ?? LOCAL_EMBEDDING_PROVIDER;
 }
 
-function initialEmbeddingModel(settings: SettingsPayload) {
-  const provider = initialEmbeddingProvider(settings);
-  if (settings.embedding_model) {
+function initialRemoteEmbeddingModel(settings: SettingsPayload) {
+  return settings.embedding_model ?? "";
+}
+
+function initialLocalEmbeddingModel(settings: SettingsPayload) {
+  if (settings.embedding_provider === LOCAL_EMBEDDING_PROVIDER && settings.embedding_model) {
     return settings.embedding_model;
   }
 
-  return provider === LOCAL_EMBEDDING_PROVIDER ? DEFAULT_LOCAL_EMBEDDING_MODEL : "";
+  return DEFAULT_LOCAL_EMBEDDING_MODEL;
 }
 
 export function SettingsPage({
@@ -78,9 +83,16 @@ export function SettingsPage({
   const [chatApiKey, setChatApiKey] = useState("");
   const [chatModel, setChatModel] = useState(settings.chat_model ?? "");
   const [embeddingProvider, setEmbeddingProvider] = useState(initialEmbeddingProvider(settings));
-  const [embeddingBaseUrl, setEmbeddingBaseUrl] = useState(settings.embedding_base_url ?? "");
-  const [embeddingApiKey, setEmbeddingApiKey] = useState("");
-  const [embeddingModel, setEmbeddingModel] = useState(initialEmbeddingModel(settings));
+  const [embeddingRemoteBaseUrl, setEmbeddingRemoteBaseUrl] = useState(
+    settings.embedding_base_url ?? "",
+  );
+  const [embeddingRemoteApiKey, setEmbeddingRemoteApiKey] = useState("");
+  const [embeddingRemoteModel, setEmbeddingRemoteModel] = useState(
+    initialRemoteEmbeddingModel(settings),
+  );
+  const [embeddingLocalModel, setEmbeddingLocalModel] = useState(
+    initialLocalEmbeddingModel(settings),
+  );
   const [inputPrice, setInputPrice] = useState(settings.input_price_per_million?.toString() ?? "");
   const [outputPrice, setOutputPrice] = useState(settings.output_price_per_million?.toString() ?? "");
 
@@ -90,9 +102,10 @@ export function SettingsPage({
     setChatApiKey("");
     setChatModel(settings.chat_model ?? "");
     setEmbeddingProvider(initialEmbeddingProvider(settings));
-    setEmbeddingBaseUrl(settings.embedding_base_url ?? "");
-    setEmbeddingApiKey("");
-    setEmbeddingModel(initialEmbeddingModel(settings));
+    setEmbeddingRemoteBaseUrl(settings.embedding_base_url ?? "");
+    setEmbeddingRemoteApiKey("");
+    setEmbeddingRemoteModel(initialRemoteEmbeddingModel(settings));
+    setEmbeddingLocalModel(initialLocalEmbeddingModel(settings));
     setInputPrice(settings.input_price_per_million?.toString() ?? "");
     setOutputPrice(settings.output_price_per_million?.toString() ?? "");
   }, [settings]);
@@ -113,23 +126,25 @@ export function SettingsPage({
   function handleEmbeddingProviderChange(value: string) {
     setEmbeddingProvider(value);
     if (value === LOCAL_EMBEDDING_PROVIDER) {
-      setEmbeddingBaseUrl("");
-      setEmbeddingApiKey("");
-      setEmbeddingModel((current) => current.trim() || DEFAULT_LOCAL_EMBEDDING_MODEL);
+      setEmbeddingLocalModel((current) =>
+        LOCAL_EMBEDDING_MODEL_OPTIONS.includes(current)
+          ? current
+          : DEFAULT_LOCAL_EMBEDDING_MODEL,
+      );
     }
   }
 
   function handleSaveAiSettings() {
     const embeddingModelValue = embeddingIsLocal
-      ? embeddingModel.trim() || DEFAULT_LOCAL_EMBEDDING_MODEL
-      : embeddingModel.trim() || null;
+      ? embeddingLocalModel
+      : embeddingRemoteModel.trim() || null;
 
     const input: SaveSettingsInput = {
       chat_provider: chatProvider,
       chat_base_url: chatBaseUrl.trim() || null,
       chat_model: chatModel.trim() || null,
       embedding_provider: embeddingProvider,
-      embedding_base_url: embeddingIsLocal ? null : embeddingBaseUrl.trim() || null,
+      embedding_base_url: embeddingIsLocal ? null : embeddingRemoteBaseUrl.trim() || null,
       embedding_model: embeddingModelValue,
       input_price_per_million: numberOrNull(inputPrice),
       output_price_per_million: numberOrNull(outputPrice),
@@ -138,8 +153,8 @@ export function SettingsPage({
     if (chatApiKey.trim()) {
       input.chat_api_key = chatApiKey.trim();
     }
-    if (!embeddingIsLocal && embeddingApiKey.trim()) {
-      input.embedding_api_key = embeddingApiKey.trim();
+    if (!embeddingIsLocal && embeddingRemoteApiKey.trim()) {
+      input.embedding_api_key = embeddingRemoteApiKey.trim();
     }
 
     onSaveAiSettings(input);
@@ -279,9 +294,7 @@ export function SettingsPage({
             </label>
 
             {embeddingIsLocal ? (
-              <p className="text-xs text-muted-foreground">
-                {t("settings.embeddingLocalNotice")}
-              </p>
+              <p className="text-xs text-muted-foreground">{t("settings.embeddingLocalNotice")}</p>
             ) : null}
 
             {!embeddingIsLocal ? (
@@ -289,9 +302,9 @@ export function SettingsPage({
                 <span className="text-muted-foreground">{t("settings.embeddingBaseUrl")}</span>
                 <input
                   className={fieldClassName}
-                  onChange={(event) => setEmbeddingBaseUrl(event.target.value)}
+                  onChange={(event) => setEmbeddingRemoteBaseUrl(event.target.value)}
                   type="url"
-                  value={embeddingBaseUrl}
+                  value={embeddingRemoteBaseUrl}
                 />
               </label>
             ) : null}
@@ -301,9 +314,9 @@ export function SettingsPage({
                 <span className="text-muted-foreground">{t("settings.embeddingApiKey")}</span>
                 <input
                   className={fieldClassName}
-                  onChange={(event) => setEmbeddingApiKey(event.target.value)}
+                  onChange={(event) => setEmbeddingRemoteApiKey(event.target.value)}
                   type="password"
-                  value={embeddingApiKey}
+                  value={embeddingRemoteApiKey}
                 />
                 <span className="text-xs text-muted-foreground">
                   {settings.embedding_configured
@@ -315,12 +328,26 @@ export function SettingsPage({
 
             <label className="grid gap-1 text-sm">
               <span className="text-muted-foreground">{t("settings.embeddingModelName")}</span>
-              <input
-                className={fieldClassName}
-                onChange={(event) => setEmbeddingModel(event.target.value)}
-                type="text"
-                value={embeddingModel}
-              />
+              {embeddingIsLocal ? (
+                <select
+                  className={fieldClassName}
+                  onChange={(event) => setEmbeddingLocalModel(event.target.value)}
+                  value={embeddingLocalModel}
+                >
+                  {LOCAL_EMBEDDING_MODEL_OPTIONS.map((model) => (
+                    <option key={model} value={model}>
+                      {model}
+                    </option>
+                  ))}
+                </select>
+              ) : (
+                <input
+                  className={fieldClassName}
+                  onChange={(event) => setEmbeddingRemoteModel(event.target.value)}
+                  type="text"
+                  value={embeddingRemoteModel}
+                />
+              )}
             </label>
           </div>
 
@@ -361,4 +388,3 @@ export function SettingsPage({
     </section>
   );
 }
-

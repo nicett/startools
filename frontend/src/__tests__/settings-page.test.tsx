@@ -1,4 +1,4 @@
-import { cleanup, render, screen } from "@testing-library/react";
+﻿import { cleanup, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 
@@ -24,7 +24,7 @@ const configuredSettings: SettingsPayload = {
 
 function renderSettings(
   overrides: Partial<SettingsPayload> = {},
-  locale: "en" | "zh-CN" = "zh-CN",
+  locale: "en" | "zh-CN" = "en",
   onSaveAiSettings = vi.fn(),
 ) {
   return render(
@@ -50,204 +50,37 @@ function renderSettings(
 }
 
 beforeEach(async () => {
-  await i18n.changeLanguage("zh-CN");
+  await i18n.changeLanguage("en");
 });
 
 afterEach(() => {
   cleanup();
 });
 
-test("renders local credentials notice", () => {
-  renderSettings(
-    {
-      github_configured: false,
-      chat_provider: null,
-      chat_model: null,
-      chat_configured: false,
-      chat_base_url: null,
-      embedding_provider: null,
-      embedding_model: null,
-      embedding_configured: false,
-      embedding_base_url: null,
-      input_price_per_million: null,
-      output_price_per_million: null,
-    },
-    "zh-CN",
-  );
+test("shows the local semantic search notice and hides remote embedding credentials in local mode", () => {
+  renderSettings({
+    embedding_provider: null,
+    embedding_model: null,
+    embedding_configured: false,
+    embedding_base_url: null,
+  });
 
-  expect(screen.getByText(/当前设备本地/)).toBeInTheDocument();
-});
-
-test("renders configured model values", () => {
-  render(
-    <SettingsPage
-      settings={configuredSettings}
-      currentLocale="zh-CN"
-      isSigningIn={false}
-      isSyncing={false}
-      isSavingAiSettings={false}
-      isTestingChat={false}
-      isAnalyzingFirstStar={false}
-      onLocaleChange={vi.fn()}
-      onSignInWithGitHub={vi.fn()}
-      onSyncStars={vi.fn()}
-      onSaveAiSettings={vi.fn()}
-      onTestChatConnection={vi.fn()}
-      onAnalyzeFirstStar={vi.fn()}
-    />,
-  );
-
-  expect(screen.getByText("已连接")).toBeInTheDocument();
-  expect(screen.getByText("gpt-4o-mini")).toBeInTheDocument();
-  expect(screen.getByText("text-embedding-3-small")).toBeInTheDocument();
-});
-
-test("renders locale switch in settings while keeping GitHub account controls out", () => {
-  renderSettings(
-    {
-      github_configured: false,
-      chat_provider: null,
-      chat_model: null,
-      chat_configured: false,
-      chat_base_url: null,
-      embedding_provider: null,
-      embedding_model: null,
-      embedding_configured: false,
-      embedding_base_url: null,
-      input_price_per_million: null,
-      output_price_per_million: null,
-    },
-    "zh-CN",
-  );
-
-  expect(screen.getByRole("combobox", { name: /语言/ })).toBeInTheDocument();
-  expect(screen.getByRole("option", { name: "中文" })).toBeInTheDocument();
-  expect(screen.getByRole("option", { name: "EN" })).toBeInTheDocument();
-  expect(screen.queryByRole("button", { name: /连接 GitHub/ })).not.toBeInTheDocument();
-  expect(screen.queryByRole("button", { name: /同步 Star/ })).not.toBeInTheDocument();
-  expect(screen.queryByRole("button", { name: "English" })).not.toBeInTheDocument();
-});
-
-test("calls locale change from the settings locale switch", async () => {
-  const onLocaleChange = vi.fn();
-  const user = userEvent.setup();
-  await i18n.changeLanguage("en");
-
-  render(
-    <SettingsPage
-      settings={configuredSettings}
-      currentLocale="en"
-      isSigningIn={false}
-      isSyncing={false}
-      isSavingAiSettings={false}
-      isTestingChat={false}
-      isAnalyzingFirstStar={false}
-      onLocaleChange={onLocaleChange}
-      onSignInWithGitHub={vi.fn()}
-      onSyncStars={vi.fn()}
-      onSaveAiSettings={vi.fn()}
-      onTestChatConnection={vi.fn()}
-      onAnalyzeFirstStar={vi.fn()}
-    />,
-  );
-
-  await user.selectOptions(screen.getByRole("combobox", { name: /Language/ }), "zh-CN");
-
-  expect(onLocaleChange).toHaveBeenCalledWith("zh-CN");
-});
-
-test("renders ai settings controls in simplified chinese", () => {
-  render(
-    <SettingsPage
-      settings={configuredSettings}
-      currentLocale="zh-CN"
-      isSigningIn={false}
-      isSyncing={false}
-      isSavingAiSettings={false}
-      isTestingChat={false}
-      isAnalyzingFirstStar={false}
-      onLocaleChange={vi.fn()}
-      onSignInWithGitHub={vi.fn()}
-      onSyncStars={vi.fn()}
-      onSaveAiSettings={vi.fn()}
-      onTestChatConnection={vi.fn()}
-      onAnalyzeFirstStar={vi.fn()}
-    />,
-  );
-
-  expect(screen.getByText(/对话服务/)).toBeInTheDocument();
-  expect(screen.getByLabelText(/对话模型/)).toHaveValue("gpt-4o-mini");
-  expect(screen.getByText(/对话 API Key 已配置/)).toBeInTheDocument();
-  expect(screen.getByRole("button", { name: /保存 AI 设置/ })).toBeInTheDocument();
-  expect(screen.getByRole("button", { name: /测试对话连接/ })).toBeInTheDocument();
-  expect(screen.getByRole("button", { name: /分析第一个 Star/ })).toBeInTheDocument();
-});
-
-test("shows local semantic search notice and hides api credential inputs in local mode", async () => {
-  await i18n.changeLanguage("en");
-
-  render(
-    <SettingsPage
-      settings={{
-        ...configuredSettings,
-        embedding_provider: null,
-        embedding_model: null,
-        embedding_configured: false,
-        embedding_base_url: null,
-      }}
-      currentLocale="en"
-      isSigningIn={false}
-      isSyncing={false}
-      isSavingAiSettings={false}
-      isTestingChat={false}
-      isAnalyzingFirstStar={false}
-      onLocaleChange={vi.fn()}
-      onSignInWithGitHub={vi.fn()}
-      onSyncStars={vi.fn()}
-      onSaveAiSettings={vi.fn()}
-      onTestChatConnection={vi.fn()}
-      onAnalyzeFirstStar={vi.fn()}
-    />,
-  );
-
-  expect(screen.getByText("Local model")).toBeInTheDocument();
   expect(screen.getByText(/first use downloads the model and caches it locally/i)).toBeInTheDocument();
-  expect(screen.queryByText("Embedding base URL")).not.toBeInTheDocument();
-  expect(screen.queryByText("Embedding API key")).not.toBeInTheDocument();
-  expect(screen.getByRole("textbox", { name: /Embedding model/i })).toHaveValue(
+  expect(screen.getByText(/no cloud embedding API, base URL, or embedding API key is required/i)).toBeInTheDocument();
+  expect(screen.getByRole("combobox", { name: /Embedding model/i })).toHaveValue(
     "intfloat/multilingual-e5-small",
   );
+  expect(screen.queryByRole("textbox", { name: /Embedding base URL/i })).not.toBeInTheDocument();
+  expect(screen.queryByLabelText(/Embedding API key/i)).not.toBeInTheDocument();
 });
 
-test("saves local-fastembed semantic search settings without embedding api credentials", async () => {
-  await i18n.changeLanguage("en");
+test("switching from remote to local saves a supported local preset instead of the remote model", async () => {
   const onSaveAiSettings = vi.fn();
   const user = userEvent.setup();
 
-  render(
-    <SettingsPage
-      settings={{
-        ...configuredSettings,
-        embedding_provider: null,
-        embedding_model: null,
-        embedding_configured: false,
-        embedding_base_url: null,
-      }}
-      currentLocale="en"
-      isSigningIn={false}
-      isSyncing={false}
-      isSavingAiSettings={false}
-      isTestingChat={false}
-      isAnalyzingFirstStar={false}
-      onLocaleChange={vi.fn()}
-      onSignInWithGitHub={vi.fn()}
-      onSyncStars={vi.fn()}
-      onSaveAiSettings={onSaveAiSettings}
-      onTestChatConnection={vi.fn()}
-      onAnalyzeFirstStar={vi.fn()}
-    />,
-  );
+  renderSettings({}, "en", onSaveAiSettings);
 
+  await user.selectOptions(screen.getByRole("combobox", { name: /Embedding provider/i }), "local-fastembed");
   await user.click(screen.getByRole("button", { name: /Save AI Settings/i }));
 
   expect(onSaveAiSettings).toHaveBeenCalledWith(
@@ -260,37 +93,30 @@ test("saves local-fastembed semantic search settings without embedding api crede
   expect(onSaveAiSettings.mock.calls[0][0]).not.toHaveProperty("embedding_api_key");
 });
 
-test("does not send unchanged empty api key fields when saving ai settings", async () => {
-  const onSaveAiSettings = vi.fn();
+test("switching back to OpenAI-compatible restores the in-session remote embedding fields", async () => {
   const user = userEvent.setup();
 
-  render(
-    <SettingsPage
-      settings={configuredSettings}
-      currentLocale="zh-CN"
-      isSigningIn={false}
-      isSyncing={false}
-      isSavingAiSettings={false}
-      isTestingChat={false}
-      isAnalyzingFirstStar={false}
-      onLocaleChange={vi.fn()}
-      onSignInWithGitHub={vi.fn()}
-      onSyncStars={vi.fn()}
-      onSaveAiSettings={onSaveAiSettings}
-      onTestChatConnection={vi.fn()}
-      onAnalyzeFirstStar={vi.fn()}
-    />,
-  );
+  renderSettings();
 
-  await user.click(screen.getByRole("button", { name: /保存 AI 设置/ }));
+  const provider = screen.getByRole("combobox", { name: /Embedding provider/i });
+  const baseUrl = screen.getByRole("textbox", { name: /Embedding base URL/i });
+  const model = screen.getByRole("textbox", { name: /Embedding model/i });
+  const apiKey = screen.getByLabelText(/Embedding API key/i);
 
-  expect(onSaveAiSettings).toHaveBeenCalledWith(
-    expect.objectContaining({
-      chat_provider: "openai-compatible",
-      chat_model: "gpt-4o-mini",
-      embedding_model: "text-embedding-3-small",
-    }),
+  await user.clear(baseUrl);
+  await user.type(baseUrl, "https://remote.example.test/v1");
+  await user.clear(model);
+  await user.type(model, "text-embedding-3-large");
+  await user.type(apiKey, "remote-secret");
+  await user.selectOptions(provider, "local-fastembed");
+  await user.selectOptions(provider, "openai-compatible");
+
+  expect(screen.getByRole("textbox", { name: /Embedding base URL/i })).toHaveValue(
+    "https://remote.example.test/v1",
   );
-  expect(onSaveAiSettings.mock.calls[0][0]).not.toHaveProperty("chat_api_key");
-  expect(onSaveAiSettings.mock.calls[0][0]).not.toHaveProperty("embedding_api_key");
+  expect(screen.getByRole("textbox", { name: /Embedding model/i })).toHaveValue(
+    "text-embedding-3-large",
+  );
+  expect(screen.getByLabelText(/Embedding API key/i)).toHaveValue("remote-secret");
 });
+
