@@ -315,6 +315,36 @@ test("switching from persisted local settings to OpenAI-compatible starts with a
   expect(screen.getByRole("textbox", { name: /Embedding model/i })).toHaveValue("");
 });
 
+test("switching from persisted local settings to OpenAI-compatible clears the old local model on save", async () => {
+  await i18n.changeLanguage("en");
+  const onSaveAiSettings = vi.fn();
+  const user = userEvent.setup();
+
+  renderSettings(
+    {
+      embedding_provider: "local-fastembed",
+      embedding_model: "Alibaba-NLP/gte-base-en-v1.5",
+      embedding_configured: true,
+      embedding_base_url: null,
+    },
+    "en",
+    onSaveAiSettings,
+  );
+
+  await user.selectOptions(
+    screen.getByRole("combobox", { name: /Embedding provider/i }),
+    "openai-compatible",
+  );
+  await user.click(screen.getByRole("button", { name: /Save AI Settings/i }));
+
+  expect(onSaveAiSettings).toHaveBeenCalledWith(
+    expect.objectContaining({
+      embedding_provider: "openai-compatible",
+      embedding_model: "",
+    }),
+  );
+});
+
 test("does not send unchanged empty api key fields when saving ai settings", async () => {
   const onSaveAiSettings = vi.fn();
   const user = userEvent.setup();

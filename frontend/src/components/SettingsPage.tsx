@@ -139,7 +139,7 @@ export function SettingsPage({
   function handleSaveAiSettings() {
     const embeddingModelValue = embeddingIsLocal
       ? embeddingLocalModel.trim() || DEFAULT_LOCAL_EMBEDDING_MODEL
-      : embeddingRemoteModel.trim() || null;
+      : embeddingRemoteModel.trim();
 
     const input: SaveSettingsInput = {
       chat_provider: chatProvider,
