@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use arrow_array::{Array, Float32Array, RecordBatch, StringArray};
@@ -82,13 +83,15 @@ trait LocalEmbeddingBackend: Send + Sync {
 
 struct FastEmbedBackend {
     model: EmbeddingModel,
+    cache_dir: PathBuf,
     text_embedding: Arc<Mutex<Option<TextEmbedding>>>,
 }
 
 impl FastEmbedBackend {
-    fn new(model_name: &str, model: EmbeddingModel) -> Self {
+    fn new(model_name: &str, model: EmbeddingModel, cache_dir: PathBuf) -> Self {
         Self {
             model,
+            cache_dir,
             text_embedding: shared_runtime_slot(model_name),
         }
     }
@@ -104,7 +107,9 @@ impl LocalEmbeddingBackend for FastEmbedBackend {
     fn embed_texts(&self, texts: Vec<String>) -> AppResult<Vec<Vec<f64>>> {
         let mut text_embedding = self.text_embedding()?;
         if text_embedding.is_none() {
-            let options = TextInitOptions::new(self.model.clone());
+            let options = TextInitOptions::new(self.model.clone())
+                .with_cache_dir(self.cache_dir.clone())
+                .with_show_download_progress(false);
             *text_embedding = Some(TextEmbedding::try_new(options).map_err(|err| {
                 AppError::Search(format!(
                     "initialize local fastembed model '{:?}': {err}",
@@ -145,11 +150,16 @@ pub struct FastEmbedVectorStore {
 
 impl FastEmbedVectorStore {
     pub fn new(db_path: impl Into<String>, embedding: VectorStoreConfig) -> AppResult<Self> {
+        let db_path = db_path.into();
         let (model_name, model) = validate_local_embedding_config(&embedding)?;
-        let backend = Arc::new(FastEmbedBackend::new(&model_name, model.clone()));
+        let backend = Arc::new(FastEmbedBackend::new(
+            &model_name,
+            model.clone(),
+            fastembed_cache_dir_for_db_path(&db_path),
+        ));
 
         Ok(Self {
-            db_path: db_path.into(),
+            db_path,
             model,
             backend,
         })
@@ -328,6 +338,14 @@ fn validate_local_embedding_config(
     Ok((model.to_string(), resolve_fastembed_model(model)?))
 }
 
+fn fastembed_cache_dir_for_db_path(db_path: &str) -> PathBuf {
+    Path::new(db_path)
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .map(|parent| parent.join("fastembed-cache"))
+        .unwrap_or_else(|| PathBuf::from("fastembed-cache"))
+}
+
 fn prefix_e5_text(model: &EmbeddingModel, prefix: &str, text: &str) -> String {
     if uses_e5_prefix(model) {
         format!("{prefix}{text}")
@@ -450,6 +468,21 @@ mod tests {
         assert!(middling > worse);
         assert_eq!(normalize_lancedb_distance(f32::INFINITY), None);
         assert_eq!(normalize_lancedb_distance(f32::NAN), None);
+    }
+
+    #[test]
+    fn fastembed_cache_dir_is_derived_from_vector_db_parent() {
+        let vector_db_path = std::env::temp_dir()
+            .join("startools-app-data")
+            .join("startools-search.lancedb");
+
+        assert_eq!(
+            fastembed_cache_dir_for_db_path(&vector_db_path.to_string_lossy()),
+            vector_db_path
+                .parent()
+                .expect("vector db parent")
+                .join("fastembed-cache")
+        );
     }
 
     #[tokio::test]
