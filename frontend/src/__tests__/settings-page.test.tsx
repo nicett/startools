@@ -175,6 +175,44 @@ test("shows the local semantic search notice and hides remote embedding credenti
   expect(screen.queryByLabelText(/Embedding API key/i)).not.toBeInTheDocument();
 });
 
+test("preserves an existing supported local embedding model in the local mode selector", async () => {
+  await i18n.changeLanguage("en");
+
+  renderSettings(
+    {
+      embedding_provider: "local-fastembed",
+      embedding_model: "Alibaba-NLP/gte-base-en-v1.5",
+      embedding_configured: true,
+      embedding_base_url: null,
+    },
+    "en",
+  );
+
+  expect(screen.getByRole("combobox", { name: /Embedding model/i })).toHaveValue(
+    "Alibaba-NLP/gte-base-en-v1.5",
+  );
+});
+
+test("recognizes the local_fastembed alias as local mode", async () => {
+  await i18n.changeLanguage("en");
+
+  renderSettings(
+    {
+      embedding_provider: "local_fastembed",
+      embedding_model: "intfloat/multilingual-e5-small",
+      embedding_configured: true,
+      embedding_base_url: null,
+    },
+    "en",
+  );
+
+  expect(screen.getByRole("combobox", { name: /Embedding provider/i })).toHaveValue(
+    "local-fastembed",
+  );
+  expect(screen.queryByRole("textbox", { name: /Embedding base URL/i })).not.toBeInTheDocument();
+  expect(screen.queryByLabelText(/Embedding API key/i)).not.toBeInTheDocument();
+});
+
 test("switching from remote to local saves a supported local preset instead of the remote model", async () => {
   await i18n.changeLanguage("en");
   const onSaveAiSettings = vi.fn();

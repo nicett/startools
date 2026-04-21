@@ -24,8 +24,14 @@ interface SettingsPageProps {
 const fieldClassName = "rounded-md border bg-background px-3 py-2 text-sm";
 const buttonClassName = "rounded-md border px-3 py-2 text-sm disabled:opacity-60";
 const LOCAL_EMBEDDING_PROVIDER = "local-fastembed";
+const LOCAL_EMBEDDING_PROVIDER_ALIAS = "local_fastembed";
 const DEFAULT_LOCAL_EMBEDDING_MODEL = "intfloat/multilingual-e5-small";
-const LOCAL_EMBEDDING_MODEL_OPTIONS = [DEFAULT_LOCAL_EMBEDDING_MODEL];
+const LOCAL_EMBEDDING_MODEL_OPTIONS = [
+  "intfloat/multilingual-e5-small",
+  "intfloat/multilingual-e5-base",
+  "BAAI/bge-m3",
+  "Alibaba-NLP/gte-base-en-v1.5",
+];
 
 function numberOrNull(value: string): number | null {
   const trimmed = value.trim();
@@ -38,7 +44,7 @@ function numberOrNull(value: string): number | null {
 }
 
 function providerLabel(provider: string, t: (key: string) => string) {
-  if (provider === LOCAL_EMBEDDING_PROVIDER) {
+  if (isLocalEmbeddingProvider(provider)) {
     return t("settings.localEmbeddingProvider");
   }
 
@@ -49,8 +55,14 @@ function providerLabel(provider: string, t: (key: string) => string) {
   return t("settings.openAiCompatible");
 }
 
+function isLocalEmbeddingProvider(provider: string | null | undefined) {
+  return provider === LOCAL_EMBEDDING_PROVIDER || provider === LOCAL_EMBEDDING_PROVIDER_ALIAS;
+}
+
 function initialEmbeddingProvider(settings: SettingsPayload) {
-  return settings.embedding_provider ?? LOCAL_EMBEDDING_PROVIDER;
+  return isLocalEmbeddingProvider(settings.embedding_provider)
+    ? LOCAL_EMBEDDING_PROVIDER
+    : settings.embedding_provider ?? LOCAL_EMBEDDING_PROVIDER;
 }
 
 function initialRemoteEmbeddingModel(settings: SettingsPayload) {
@@ -58,7 +70,11 @@ function initialRemoteEmbeddingModel(settings: SettingsPayload) {
 }
 
 function initialLocalEmbeddingModel(settings: SettingsPayload) {
-  if (settings.embedding_provider === LOCAL_EMBEDDING_PROVIDER && settings.embedding_model) {
+  if (
+    isLocalEmbeddingProvider(settings.embedding_provider) &&
+    settings.embedding_model &&
+    LOCAL_EMBEDDING_MODEL_OPTIONS.includes(settings.embedding_model)
+  ) {
     return settings.embedding_model;
   }
 
@@ -121,7 +137,7 @@ export function SettingsPage({
       ),
     [embeddingProvider],
   );
-  const embeddingIsLocal = embeddingProvider === LOCAL_EMBEDDING_PROVIDER;
+  const embeddingIsLocal = isLocalEmbeddingProvider(embeddingProvider);
 
   function handleEmbeddingProviderChange(value: string) {
     setEmbeddingProvider(value);
