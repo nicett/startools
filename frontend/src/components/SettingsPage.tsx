@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+﻿import { useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 
 import type { AppLocale } from "../i18n/locale";
@@ -23,6 +23,8 @@ interface SettingsPageProps {
 
 const fieldClassName = "rounded-md border bg-background px-3 py-2 text-sm";
 const buttonClassName = "rounded-md border px-3 py-2 text-sm disabled:opacity-60";
+const LOCAL_EMBEDDING_PROVIDER = "local-fastembed";
+const DEFAULT_LOCAL_EMBEDDING_MODEL = "intfloat/multilingual-e5-small";
 
 function numberOrNull(value: string): number | null {
   const trimmed = value.trim();
@@ -34,15 +36,29 @@ function numberOrNull(value: string): number | null {
   return Number.isFinite(parsed) ? parsed : null;
 }
 
-function providerLabel(
-  provider: string,
-  t: (key: string) => string,
-) {
+function providerLabel(provider: string, t: (key: string) => string) {
+  if (provider === LOCAL_EMBEDDING_PROVIDER) {
+    return t("settings.localEmbeddingProvider");
+  }
+
   if (provider === "anthropic") {
     return t("settings.anthropic");
   }
 
   return t("settings.openAiCompatible");
+}
+
+function initialEmbeddingProvider(settings: SettingsPayload) {
+  return settings.embedding_provider ?? LOCAL_EMBEDDING_PROVIDER;
+}
+
+function initialEmbeddingModel(settings: SettingsPayload) {
+  const provider = initialEmbeddingProvider(settings);
+  if (settings.embedding_model) {
+    return settings.embedding_model;
+  }
+
+  return provider === LOCAL_EMBEDDING_PROVIDER ? DEFAULT_LOCAL_EMBEDDING_MODEL : "";
 }
 
 export function SettingsPage({
@@ -62,28 +78,22 @@ export function SettingsPage({
   const [chatBaseUrl, setChatBaseUrl] = useState(settings.chat_base_url ?? "");
   const [chatApiKey, setChatApiKey] = useState("");
   const [chatModel, setChatModel] = useState(settings.chat_model ?? "");
-  const [embeddingProvider, setEmbeddingProvider] = useState(
-    settings.embedding_provider ?? "openai-compatible",
-  );
+  const [embeddingProvider, setEmbeddingProvider] = useState(initialEmbeddingProvider(settings));
   const [embeddingBaseUrl, setEmbeddingBaseUrl] = useState(settings.embedding_base_url ?? "");
   const [embeddingApiKey, setEmbeddingApiKey] = useState("");
-  const [embeddingModel, setEmbeddingModel] = useState(settings.embedding_model ?? "");
-  const [inputPrice, setInputPrice] = useState(
-    settings.input_price_per_million?.toString() ?? "",
-  );
-  const [outputPrice, setOutputPrice] = useState(
-    settings.output_price_per_million?.toString() ?? "",
-  );
+  const [embeddingModel, setEmbeddingModel] = useState(initialEmbeddingModel(settings));
+  const [inputPrice, setInputPrice] = useState(settings.input_price_per_million?.toString() ?? "");
+  const [outputPrice, setOutputPrice] = useState(settings.output_price_per_million?.toString() ?? "");
 
   useEffect(() => {
     setChatProvider(settings.chat_provider ?? "openai-compatible");
     setChatBaseUrl(settings.chat_base_url ?? "");
     setChatApiKey("");
     setChatModel(settings.chat_model ?? "");
-    setEmbeddingProvider(settings.embedding_provider ?? "openai-compatible");
+    setEmbeddingProvider(initialEmbeddingProvider(settings));
     setEmbeddingBaseUrl(settings.embedding_base_url ?? "");
     setEmbeddingApiKey("");
-    setEmbeddingModel(settings.embedding_model ?? "");
+    setEmbeddingModel(initialEmbeddingModel(settings));
     setInputPrice(settings.input_price_per_million?.toString() ?? "");
     setOutputPrice(settings.output_price_per_million?.toString() ?? "");
   }, [settings]);
@@ -93,18 +103,35 @@ export function SettingsPage({
     [chatProvider],
   );
   const embeddingProviderOptions = useMemo(
-    () => Array.from(new Set(["openai-compatible", embeddingProvider].filter(Boolean))),
+    () =>
+      Array.from(
+        new Set([LOCAL_EMBEDDING_PROVIDER, "openai-compatible", embeddingProvider].filter(Boolean)),
+      ),
     [embeddingProvider],
   );
+  const embeddingIsLocal = embeddingProvider === LOCAL_EMBEDDING_PROVIDER;
+
+  function handleEmbeddingProviderChange(value: string) {
+    setEmbeddingProvider(value);
+    if (value === LOCAL_EMBEDDING_PROVIDER) {
+      setEmbeddingBaseUrl("");
+      setEmbeddingApiKey("");
+      setEmbeddingModel((current) => current.trim() || DEFAULT_LOCAL_EMBEDDING_MODEL);
+    }
+  }
 
   function handleSaveAiSettings() {
+    const embeddingModelValue = embeddingIsLocal
+      ? embeddingModel.trim() || DEFAULT_LOCAL_EMBEDDING_MODEL
+      : embeddingModel.trim() || null;
+
     const input: SaveSettingsInput = {
       chat_provider: chatProvider,
       chat_base_url: chatBaseUrl.trim() || null,
       chat_model: chatModel.trim() || null,
       embedding_provider: embeddingProvider,
-      embedding_base_url: embeddingBaseUrl.trim() || null,
-      embedding_model: embeddingModel.trim() || null,
+      embedding_base_url: embeddingIsLocal ? null : embeddingBaseUrl.trim() || null,
+      embedding_model: embeddingModelValue,
       input_price_per_million: numberOrNull(inputPrice),
       output_price_per_million: numberOrNull(outputPrice),
     };
@@ -112,7 +139,7 @@ export function SettingsPage({
     if (chatApiKey.trim()) {
       input.chat_api_key = chatApiKey.trim();
     }
-    if (embeddingApiKey.trim()) {
+    if (!embeddingIsLocal && embeddingApiKey.trim()) {
       input.embedding_api_key = embeddingApiKey.trim();
     }
 
@@ -236,13 +263,12 @@ export function SettingsPage({
 
           <div className="space-y-3 border-t pt-4">
             <h3 className="text-sm font-semibold">{t("settings.embeddingSection")}</h3>
-            <p className="text-xs text-muted-foreground">{t("settings.embeddingDeferredNotice")}</p>
 
             <label className="grid gap-1 text-sm">
               <span className="text-muted-foreground">{t("settings.embeddingProvider")}</span>
               <select
                 className={fieldClassName}
-                onChange={(event) => setEmbeddingProvider(event.target.value)}
+                onChange={(event) => handleEmbeddingProviderChange(event.target.value)}
                 value={embeddingProvider}
               >
                 {embeddingProviderOptions.map((provider) => (
@@ -253,30 +279,40 @@ export function SettingsPage({
               </select>
             </label>
 
-            <label className="grid gap-1 text-sm">
-              <span className="text-muted-foreground">{t("settings.embeddingBaseUrl")}</span>
-              <input
-                className={fieldClassName}
-                onChange={(event) => setEmbeddingBaseUrl(event.target.value)}
-                type="url"
-                value={embeddingBaseUrl}
-              />
-            </label>
+            {embeddingIsLocal ? (
+              <p className="text-xs text-muted-foreground">
+                {t("settings.embeddingLocalNotice")}
+              </p>
+            ) : null}
 
-            <label className="grid gap-1 text-sm">
-              <span className="text-muted-foreground">{t("settings.embeddingApiKey")}</span>
-              <input
-                className={fieldClassName}
-                onChange={(event) => setEmbeddingApiKey(event.target.value)}
-                type="password"
-                value={embeddingApiKey}
-              />
-              <span className="text-xs text-muted-foreground">
-                {settings.embedding_configured
-                  ? t("settings.embeddingApiKeyConfigured")
-                  : t("settings.embeddingApiKeyNotConfigured")}
-              </span>
-            </label>
+            {!embeddingIsLocal ? (
+              <label className="grid gap-1 text-sm">
+                <span className="text-muted-foreground">{t("settings.embeddingBaseUrl")}</span>
+                <input
+                  className={fieldClassName}
+                  onChange={(event) => setEmbeddingBaseUrl(event.target.value)}
+                  type="url"
+                  value={embeddingBaseUrl}
+                />
+              </label>
+            ) : null}
+
+            {!embeddingIsLocal ? (
+              <label className="grid gap-1 text-sm">
+                <span className="text-muted-foreground">{t("settings.embeddingApiKey")}</span>
+                <input
+                  className={fieldClassName}
+                  onChange={(event) => setEmbeddingApiKey(event.target.value)}
+                  type="password"
+                  value={embeddingApiKey}
+                />
+                <span className="text-xs text-muted-foreground">
+                  {settings.embedding_configured
+                    ? t("settings.embeddingApiKeyConfigured")
+                    : t("settings.embeddingApiKeyNotConfigured")}
+                </span>
+              </label>
+            ) : null}
 
             <label className="grid gap-1 text-sm">
               <span className="text-muted-foreground">{t("settings.embeddingModelName")}</span>
@@ -296,9 +332,7 @@ export function SettingsPage({
               onClick={handleSaveAiSettings}
               type="button"
             >
-              {isSavingAiSettings
-                ? t("settings.savingAiSettings")
-                : t("settings.saveAiSettings")}
+              {isSavingAiSettings ? t("settings.savingAiSettings") : t("settings.saveAiSettings")}
             </button>
             <button
               className={buttonClassName}
@@ -323,10 +357,9 @@ export function SettingsPage({
           </div>
         </div>
 
-        {statusMessage ? (
-          <p className="text-sm text-muted-foreground">{statusMessage}</p>
-        ) : null}
+        {statusMessage ? <p className="text-sm text-muted-foreground">{statusMessage}</p> : null}
       </div>
     </section>
   );
 }
+
