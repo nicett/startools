@@ -1,7 +1,9 @@
 use std::sync::Arc;
 
 use crate::error::AppResult;
-use crate::search::fastembed_store::{recognize_local_embedding_provider, FastEmbedVectorStore};
+use crate::search::fastembed_store::{
+    is_supported_fastembed_model, recognize_local_embedding_provider, FastEmbedVectorStore,
+};
 use crate::search::lancedb_store::{LanceDbVectorStore, VectorStore, VectorStoreConfig};
 use crate::storage::AppSettings;
 
@@ -36,6 +38,10 @@ pub async fn build_vector_store_from_settings(
     };
 
     if recognize_local_embedding_provider(provider).is_some() {
+        if !is_supported_fastembed_model(model) {
+            return Ok(None);
+        }
+
         let vector_store: Arc<dyn VectorStore> = Arc::new(FastEmbedVectorStore::new(
             vector_db_path.to_string(),
             VectorStoreConfig {

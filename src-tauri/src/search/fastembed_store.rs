@@ -1,4 +1,5 @@
-use std::sync::{Arc, Mutex};
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, OnceLock};
 
 use arrow_array::{Array, Float32Array, RecordBatch, StringArray};
 use async_trait::async_trait;
@@ -57,20 +58,38 @@ pub fn resolve_fastembed_model(model: &str) -> AppResult<EmbeddingModel> {
         .ok_or_else(|| AppError::Config(format!("unsupported local embedding model '{model}'")))
 }
 
+pub fn is_supported_fastembed_model(model: &str) -> bool {
+    resolve_fastembed_model(model).is_ok()
+}
+
+fn shared_runtime_slot(model_name: &str) -> Arc<Mutex<Option<TextEmbedding>>> {
+    static RUNTIME_SLOTS: OnceLock<Mutex<HashMap<String, Arc<Mutex<Option<TextEmbedding>>>>>> =
+        OnceLock::new();
+
+    let cache = RUNTIME_SLOTS.get_or_init(|| Mutex::new(HashMap::new()));
+    let mut cache = cache.lock().expect("fastembed runtime cache lock");
+    cache
+        .entry(model_name.to_string())
+        .or_insert_with(|| Arc::new(Mutex::new(None)))
+        .clone()
+}
+
 trait LocalEmbeddingBackend: Send + Sync {
     fn embed_texts(&self, texts: Vec<String>) -> AppResult<Vec<Vec<f64>>>;
+    #[cfg(test)]
+    fn runtime_slot_id(&self) -> usize;
 }
 
 struct FastEmbedBackend {
     model: EmbeddingModel,
-    text_embedding: Mutex<Option<TextEmbedding>>,
+    text_embedding: Arc<Mutex<Option<TextEmbedding>>>,
 }
 
 impl FastEmbedBackend {
-    fn new(model: EmbeddingModel) -> Self {
+    fn new(model_name: &str, model: EmbeddingModel) -> Self {
         Self {
             model,
-            text_embedding: Mutex::new(None),
+            text_embedding: shared_runtime_slot(model_name),
         }
     }
 
@@ -111,6 +130,11 @@ impl LocalEmbeddingBackend for FastEmbedBackend {
                     .collect()
             })
     }
+
+    #[cfg(test)]
+    fn runtime_slot_id(&self) -> usize {
+        Arc::as_ptr(&self.text_embedding) as usize
+    }
 }
 
 pub struct FastEmbedVectorStore {
@@ -121,8 +145,8 @@ pub struct FastEmbedVectorStore {
 
 impl FastEmbedVectorStore {
     pub fn new(db_path: impl Into<String>, embedding: VectorStoreConfig) -> AppResult<Self> {
-        let model = validate_local_embedding_config(&embedding)?;
-        let backend = Arc::new(FastEmbedBackend::new(model.clone()));
+        let (model_name, model) = validate_local_embedding_config(&embedding)?;
+        let backend = Arc::new(FastEmbedBackend::new(&model_name, model.clone()));
 
         Ok(Self {
             db_path: db_path.into(),
@@ -137,13 +161,18 @@ impl FastEmbedVectorStore {
         embedding: VectorStoreConfig,
         backend: Arc<dyn LocalEmbeddingBackend>,
     ) -> AppResult<Self> {
-        let model = validate_local_embedding_config(&embedding)?;
+        let (_model_name, model) = validate_local_embedding_config(&embedding)?;
 
         Ok(Self {
             db_path: db_path.into(),
             model,
             backend,
         })
+    }
+
+    #[cfg(test)]
+    fn runtime_slot_id(&self) -> usize {
+        self.backend.runtime_slot_id()
     }
 
     async fn embed_texts(&self, texts: Vec<String>) -> AppResult<Vec<Vec<f64>>> {
@@ -275,7 +304,9 @@ impl FastEmbedVectorStore {
     }
 }
 
-fn validate_local_embedding_config(embedding: &VectorStoreConfig) -> AppResult<EmbeddingModel> {
+fn validate_local_embedding_config(
+    embedding: &VectorStoreConfig,
+) -> AppResult<(String, EmbeddingModel)> {
     let provider = embedding.provider.trim();
     if provider.is_empty() {
         return Err(AppError::Config(
@@ -289,11 +320,12 @@ fn validate_local_embedding_config(embedding: &VectorStoreConfig) -> AppResult<E
         )));
     }
 
-    if embedding.model.trim().is_empty() {
+    let model = embedding.model.trim();
+    if model.is_empty() {
         return Err(AppError::Config("embedding model is required".to_string()));
     }
 
-    resolve_fastembed_model(&embedding.model)
+    Ok((model.to_string(), resolve_fastembed_model(model)?))
 }
 
 fn prefix_e5_text(model: &EmbeddingModel, prefix: &str, text: &str) -> String {
@@ -384,6 +416,11 @@ mod tests {
                 .extend(texts.iter().cloned());
 
             texts.into_iter().map(fake_embedding_for).collect()
+        }
+
+        #[cfg(test)]
+        fn runtime_slot_id(&self) -> usize {
+            self as *const _ as usize
         }
     }
 
@@ -478,6 +515,40 @@ mod tests {
         );
 
         let _ = std::fs::remove_dir_all(&temp_lancedb_path);
+    }
+
+    #[tokio::test]
+    async fn fastembed_vector_store_reuses_runtime_slot_for_same_model() {
+        let temp_lancedb_path_1 =
+            std::env::temp_dir().join(format!("startools-fastembed-test-{}", uuid::Uuid::new_v4()));
+        let temp_lancedb_path_2 =
+            std::env::temp_dir().join(format!("startools-fastembed-test-{}", uuid::Uuid::new_v4()));
+
+        let store_1 = FastEmbedVectorStore::new(
+            temp_lancedb_path_1.to_string_lossy().into_owned(),
+            VectorStoreConfig {
+                provider: "local-fastembed".to_string(),
+                base_url: None,
+                api_key: String::new(),
+                model: "intfloat/multilingual-e5-small".to_string(),
+            },
+        )
+        .unwrap();
+        let store_2 = FastEmbedVectorStore::new(
+            temp_lancedb_path_2.to_string_lossy().into_owned(),
+            VectorStoreConfig {
+                provider: "local-fastembed".to_string(),
+                base_url: None,
+                api_key: String::new(),
+                model: "intfloat/multilingual-e5-small".to_string(),
+            },
+        )
+        .unwrap();
+
+        assert_eq!(store_1.runtime_slot_id(), store_2.runtime_slot_id());
+
+        let _ = std::fs::remove_dir_all(&temp_lancedb_path_1);
+        let _ = std::fs::remove_dir_all(&temp_lancedb_path_2);
     }
 }
 

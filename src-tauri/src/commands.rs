@@ -20,6 +20,7 @@ use crate::github::{
 pub use crate::search::ai_finder::{
     AiFinderCandidatePayload, AiFinderInput, AiFinderPayload, AiFinderReasonGroupPayload,
 };
+use crate::search::fastembed_store::is_supported_fastembed_model;
 use crate::search::{
     ai_finder::{
         run_ai_finder_payload as run_rule_based_ai_finder_payload,
@@ -324,7 +325,9 @@ pub async fn load_settings_payload(db: &Db) -> AppResult<SettingsPayload> {
                 .map(str::trim)
                 .filter(|key| !key.is_empty());
             let embedding_configured = match embedding_provider {
-                Some("local-fastembed") | Some("local_fastembed") => embedding_model.is_some(),
+                Some("local-fastembed") | Some("local_fastembed") => {
+                    embedding_model.is_some_and(is_supported_fastembed_model)
+                }
                 Some(_) => embedding_model.is_some() && embedding_api_key.is_some(),
                 None => false,
             };

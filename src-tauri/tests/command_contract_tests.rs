@@ -947,3 +947,34 @@ async fn settings_helper_marks_local_fastembed_as_configured_without_api_key() {
     );
     assert!(payload.embedding_configured);
 }
+
+#[tokio::test]
+async fn settings_helper_does_not_mark_unsupported_local_fastembed_model_as_configured() {
+    let db = Db::in_memory().await.unwrap();
+    db.upsert_settings(SettingsInput {
+        github_client_id: None,
+        github_client_secret: None,
+        github_token: None,
+        chat_provider: None,
+        chat_base_url: None,
+        chat_api_key: None,
+        chat_model: None,
+        embedding_provider: Some("local-fastembed".to_string()),
+        embedding_base_url: None,
+        embedding_api_key: None,
+        embedding_model: Some("not-a-real-model".to_string()),
+        input_price_per_million: None,
+        output_price_per_million: None,
+    })
+    .await
+    .unwrap();
+
+    let payload = load_settings_payload(&db).await.unwrap();
+
+    assert_eq!(
+        payload.embedding_provider.as_deref(),
+        Some("local-fastembed")
+    );
+    assert_eq!(payload.embedding_model.as_deref(), Some("not-a-real-model"));
+    assert!(!payload.embedding_configured);
+}
