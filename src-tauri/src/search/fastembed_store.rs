@@ -57,7 +57,7 @@ pub fn resolve_fastembed_model(model: &str) -> AppResult<EmbeddingModel> {
         .ok_or_else(|| AppError::Config(format!("unsupported local embedding model '{model}'")))
 }
 
-pub trait LocalEmbeddingBackend: Send + Sync {
+trait LocalEmbeddingBackend: Send + Sync {
     fn embed_texts(&self, texts: Vec<String>) -> AppResult<Vec<Vec<f64>>>;
 }
 
@@ -131,7 +131,8 @@ impl FastEmbedVectorStore {
         })
     }
 
-    pub fn with_backend(
+    #[cfg(test)]
+    fn with_backend(
         db_path: impl Into<String>,
         embedding: VectorStoreConfig,
         backend: Arc<dyn LocalEmbeddingBackend>,
@@ -346,12 +347,138 @@ fn vector_search_hits_from_batches(batches: Vec<RecordBatch>) -> AppResult<Vec<V
         for row in 0..batch.num_rows() {
             hits.push(VectorSearchHit {
                 vector_doc_id: vector_doc_ids.value(row).to_string(),
-                score: (!distances.is_null(row)).then(|| distances.value(row)),
+                score: (!distances.is_null(row))
+                    .then(|| normalize_lancedb_distance(distances.value(row)))
+                    .flatten(),
             });
         }
     }
 
     Ok(hits)
+}
+
+fn normalize_lancedb_distance(distance: f32) -> Option<f32> {
+    if !distance.is_finite() {
+        return None;
+    }
+
+    Some(1.0 / (1.0 + distance.max(0.0)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    use std::sync::{Arc, Mutex};
+
+    #[derive(Debug, Default)]
+    struct FakeLocalEmbeddingBackend {
+        seen_inputs: Mutex<Vec<String>>,
+    }
+
+    impl LocalEmbeddingBackend for FakeLocalEmbeddingBackend {
+        fn embed_texts(&self, texts: Vec<String>) -> AppResult<Vec<Vec<f64>>> {
+            self.seen_inputs
+                .lock()
+                .unwrap()
+                .extend(texts.iter().cloned());
+
+            texts.into_iter().map(fake_embedding_for).collect()
+        }
+    }
+
+    fn fake_embedding_for(text: String) -> AppResult<Vec<f64>> {
+        match text.as_str() {
+            "passage: alpha document" => Ok(vec![1.0, 0.0, 0.0]),
+            "passage: beta document" => Ok(vec![0.0, 1.0, 0.0]),
+            "query: alpha" => Ok(vec![1.0, 0.0, 0.0]),
+            other => Err(AppError::Search(format!(
+                "missing fake embedding for '{other}'"
+            ))),
+        }
+    }
+
+    #[test]
+    fn normalize_lancedb_distance_is_bounded_and_monotonic() {
+        let best = normalize_lancedb_distance(0.0).unwrap();
+        let middling = normalize_lancedb_distance(1.0).unwrap();
+        let worse = normalize_lancedb_distance(3.0).unwrap();
+
+        assert_eq!(best, 1.0);
+        assert!(best.is_finite());
+        assert!((0.0..=1.0).contains(&best));
+        assert!((0.0..=1.0).contains(&middling));
+        assert!((0.0..=1.0).contains(&worse));
+        assert!(best > middling);
+        assert!(middling > worse);
+        assert_eq!(normalize_lancedb_distance(f32::INFINITY), None);
+        assert_eq!(normalize_lancedb_distance(f32::NAN), None);
+    }
+
+    #[tokio::test]
+    async fn fastembed_vector_store_scores_follow_similarity_contract() {
+        let temp_lancedb_path =
+            std::env::temp_dir().join(format!("startools-fastembed-test-{}", uuid::Uuid::new_v4()));
+        let backend = Arc::new(FakeLocalEmbeddingBackend::default());
+        let store = FastEmbedVectorStore::with_backend(
+            temp_lancedb_path.to_string_lossy().into_owned(),
+            VectorStoreConfig {
+                provider: "local-fastembed".to_string(),
+                base_url: None,
+                api_key: String::new(),
+                model: "intfloat/multilingual-e5-small".to_string(),
+            },
+            backend.clone(),
+        )
+        .unwrap();
+
+        store
+            .upsert_text(VectorUpsert {
+                vector_doc_id: "doc-alpha".to_string(),
+                text: "alpha document".to_string(),
+                entity_type: "repository".to_string(),
+                entity_id: 1,
+                document_kind: "summary".to_string(),
+            })
+            .await
+            .unwrap();
+        store
+            .upsert_text(VectorUpsert {
+                vector_doc_id: "doc-beta".to_string(),
+                text: "beta document".to_string(),
+                entity_type: "repository".to_string(),
+                entity_id: 2,
+                document_kind: "summary".to_string(),
+            })
+            .await
+            .unwrap();
+
+        let hits = store.search("alpha", 2).await.unwrap();
+
+        assert_eq!(hits.len(), 2);
+        assert_eq!(hits[0].vector_doc_id, "doc-alpha");
+        assert_eq!(hits[1].vector_doc_id, "doc-beta");
+
+        let first_score = hits[0].score.expect("top hit score");
+        let second_score = hits[1].score.expect("second hit score");
+        for score in [first_score, second_score] {
+            assert!(score.is_finite());
+            assert!((0.0..=1.0).contains(&score));
+        }
+        assert!(first_score > second_score);
+
+        let seen_inputs = backend.seen_inputs.lock().unwrap().clone();
+        assert_eq!(
+            seen_inputs,
+            vec![
+                "passage: alpha document".to_string(),
+                "passage: beta document".to_string(),
+                "query: alpha".to_string()
+            ]
+        );
+
+        let _ = std::fs::remove_dir_all(&temp_lancedb_path);
+    }
 }
 
 #[async_trait]
