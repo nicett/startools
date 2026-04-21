@@ -1,4 +1,4 @@
-﻿export const resources = {
+export const resources = {
   en: {
     translation: {
       app: {

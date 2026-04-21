@@ -1,4 +1,4 @@
-﻿import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 
@@ -22,7 +22,11 @@ const configuredSettings: SettingsPayload = {
     "Credentials are stored locally on this machine and are not uploaded to an application backend.",
 };
 
-function renderSettings(overrides: Partial<SettingsPayload> = {}, locale: "en" | "zh-CN" = "zh-CN", onSaveAiSettings = vi.fn()) {
+function renderSettings(
+  overrides: Partial<SettingsPayload> = {},
+  locale: "en" | "zh-CN" = "zh-CN",
+  onSaveAiSettings = vi.fn(),
+) {
   return render(
     <SettingsPage
       settings={{
@@ -38,7 +42,7 @@ function renderSettings(overrides: Partial<SettingsPayload> = {}, locale: "en" |
       onLocaleChange={vi.fn()}
       onSignInWithGitHub={vi.fn()}
       onSyncStars={vi.fn()}
-      onSaveAiSettings={vi.fn()}
+      onSaveAiSettings={onSaveAiSettings}
       onTestChatConnection={vi.fn()}
       onAnalyzeFirstStar={vi.fn()}
     />,
@@ -290,5 +294,3 @@ test("does not send unchanged empty api key fields when saving ai settings", asy
   expect(onSaveAiSettings.mock.calls[0][0]).not.toHaveProperty("chat_api_key");
   expect(onSaveAiSettings.mock.calls[0][0]).not.toHaveProperty("embedding_api_key");
 });
-
-

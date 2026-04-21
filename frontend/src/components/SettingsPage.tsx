@@ -1,4 +1,4 @@
-﻿import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 
 import type { AppLocale } from "../i18n/locale";
@@ -20,7 +20,6 @@ interface SettingsPageProps {
   onTestChatConnection: () => void;
   onAnalyzeFirstStar: () => void;
 }
-
 const fieldClassName = "rounded-md border bg-background px-3 py-2 text-sm";
 const buttonClassName = "rounded-md border px-3 py-2 text-sm disabled:opacity-60";
 const LOCAL_EMBEDDING_PROVIDER = "local-fastembed";
