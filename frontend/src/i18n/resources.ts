@@ -1,4 +1,4 @@
-﻿export const resources = {
+export const resources = {
   en: {
     translation: {
       app: {
@@ -840,4 +840,3 @@ enTasksObject["task"] = "Task";
 const zhTasksObject = zhTasks["tasks"] as Record<string, unknown>;
 zhTasksObject["runtimeUnavailable"] = "\u4efb\u52a1\u4e2d\u5fc3\u4ec5\u5728 Tauri \u684c\u9762\u5e94\u7528\u4e2d\u53ef\u7528\u3002";
 zhTasksObject["task"] = "任务";
-
