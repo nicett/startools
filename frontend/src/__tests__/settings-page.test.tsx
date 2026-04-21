@@ -236,6 +236,35 @@ test("switching from remote to local saves a supported local preset instead of t
   expect(onSaveAiSettings.mock.calls[0][0]).not.toHaveProperty("embedding_api_key");
 });
 
+test("trims the local embedding model before saving", async () => {
+  await i18n.changeLanguage("en");
+  const onSaveAiSettings = vi.fn();
+  const user = userEvent.setup();
+
+  renderSettings(
+    {
+      embedding_provider: "local-fastembed",
+      embedding_model: "intfloat/multilingual-e5-small",
+      embedding_configured: true,
+      embedding_base_url: null,
+    },
+    "en",
+    onSaveAiSettings,
+  );
+
+  const model = screen.getByRole("textbox", { name: /Embedding model/i });
+  await user.clear(model);
+  await user.type(model, "  Alibaba-NLP/gte-base-en-v1.5  ");
+  await user.click(screen.getByRole("button", { name: /Save AI Settings/i }));
+
+  expect(onSaveAiSettings).toHaveBeenCalledWith(
+    expect.objectContaining({
+      embedding_provider: "local-fastembed",
+      embedding_model: "Alibaba-NLP/gte-base-en-v1.5",
+    }),
+  );
+});
+
 test("switching back to OpenAI-compatible restores the in-session remote embedding fields", async () => {
   await i18n.changeLanguage("en");
   const user = userEvent.setup();

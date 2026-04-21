@@ -138,7 +138,7 @@ export function SettingsPage({
 
   function handleSaveAiSettings() {
     const embeddingModelValue = embeddingIsLocal
-      ? embeddingLocalModel
+      ? embeddingLocalModel.trim() || DEFAULT_LOCAL_EMBEDDING_MODEL
       : embeddingRemoteModel.trim() || null;
 
     const input: SaveSettingsInput = {
