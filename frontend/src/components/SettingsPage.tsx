@@ -146,7 +146,7 @@ export function SettingsPage({
       chat_base_url: chatBaseUrl.trim() || null,
       chat_model: chatModel.trim() || null,
       embedding_provider: embeddingProvider,
-      embedding_base_url: embeddingIsLocal ? "" : embeddingRemoteBaseUrl.trim() || null,
+      embedding_base_url: embeddingIsLocal ? null : embeddingRemoteBaseUrl.trim() || null,
       embedding_model: embeddingModelValue,
       input_price_per_million: numberOrNull(inputPrice),
       output_price_per_million: numberOrNull(outputPrice),
@@ -155,9 +155,7 @@ export function SettingsPage({
     if (chatApiKey.trim()) {
       input.chat_api_key = chatApiKey.trim();
     }
-    if (embeddingIsLocal) {
-      input.embedding_api_key = "";
-    } else if (embeddingRemoteApiKey.trim()) {
+    if (!embeddingIsLocal && embeddingRemoteApiKey.trim()) {
       input.embedding_api_key = embeddingRemoteApiKey.trim();
     }
 

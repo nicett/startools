@@ -230,10 +230,10 @@ test("switching from remote to local saves a supported local preset instead of t
     expect.objectContaining({
       embedding_provider: "local-fastembed",
       embedding_model: "intfloat/multilingual-e5-small",
-      embedding_base_url: "",
-      embedding_api_key: "",
+      embedding_base_url: null,
     }),
   );
+  expect(onSaveAiSettings.mock.calls[0][0]).not.toHaveProperty("embedding_api_key");
 });
 
 test("switching back to OpenAI-compatible restores the in-session remote embedding fields", async () => {
