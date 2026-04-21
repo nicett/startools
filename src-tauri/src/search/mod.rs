@@ -3,8 +3,10 @@ pub mod fastembed_store;
 pub mod lancedb_store;
 pub mod models;
 pub mod repository_indexer;
+pub mod vector_store_factory;
 
 pub use lancedb_store::{
     LanceDbVectorStore, VectorSearchHit, VectorStore, VectorStoreConfig, VectorUpsert,
 };
 pub use models::{VectorDocumentInput, VectorDocumentKind, VectorDocumentRow};
+pub use vector_store_factory::build_vector_store_from_settings;

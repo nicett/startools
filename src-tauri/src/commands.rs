@@ -1,4 +1,5 @@
 use serde::{Deserialize, Serialize};
+use std::sync::Arc;
 use tauri::{AppHandle, State};
 use tauri_plugin_opener::OpenerExt;
 use tokio::{
@@ -24,11 +25,11 @@ use crate::search::{
         run_ai_finder_payload as run_rule_based_ai_finder_payload,
         run_ai_finder_payload_with_vector_store,
     },
-    LanceDbVectorStore, VectorStoreConfig,
+    build_vector_store_from_settings, VectorStore,
 };
 use crate::storage::repositories::RepositoryBrowseRow;
-use crate::storage::tasks::{TaskCenterFilter, TaskCenterOverviewCounts, TaskCenterRow};
 pub use crate::storage::repositories::RepositoryListInput;
+use crate::storage::tasks::{TaskCenterFilter, TaskCenterOverviewCounts, TaskCenterRow};
 use crate::storage::{AppSettings, Db, NewTask, SettingsInput};
 
 const GITHUB_CALLBACK_ADDR: &str = "127.0.0.1:38081";
@@ -307,21 +308,26 @@ pub async fn load_settings_payload(db: &Db) -> AppResult<SettingsPayload> {
                     .as_deref()
                     .map(str::trim)
                     .is_some_and(|model| !model.is_empty());
-            let embedding_configured = settings
+            let embedding_provider = settings
+                .embedding_provider
+                .as_deref()
+                .map(str::trim)
+                .filter(|provider| !provider.is_empty());
+            let embedding_model = settings
+                .embedding_model
+                .as_deref()
+                .map(str::trim)
+                .filter(|model| !model.is_empty());
+            let embedding_api_key = settings
                 .embedding_api_key
                 .as_deref()
                 .map(str::trim)
-                .is_some_and(|key| !key.is_empty())
-                && settings
-                    .embedding_provider
-                    .as_deref()
-                    .map(str::trim)
-                    .is_some_and(|provider| !provider.is_empty())
-                && settings
-                    .embedding_model
-                    .as_deref()
-                    .map(str::trim)
-                    .is_some_and(|model| !model.is_empty());
+                .filter(|key| !key.is_empty());
+            let embedding_configured = match embedding_provider {
+                Some("local-fastembed") | Some("local_fastembed") => embedding_model.is_some(),
+                Some(_) => embedding_model.is_some() && embedding_api_key.is_some(),
+                None => false,
+            };
             SettingsPayload {
                 github_configured,
                 chat_provider: settings.chat_provider,
@@ -420,37 +426,11 @@ async fn chat_config_from_db(db: &Db) -> AppResult<RigChatConfig> {
     rig_chat_config_from_settings(&settings)
 }
 
-fn vector_store_from_settings(
+async fn vector_store_from_settings(
     settings: Option<AppSettings>,
     vector_db_path: &str,
-) -> AppResult<Option<LanceDbVectorStore>> {
-    let Some(settings) = settings else {
-        return Ok(None);
-    };
-
-    let provider = non_empty(settings.embedding_provider.as_deref());
-    let api_key = non_empty(settings.embedding_api_key.as_deref());
-    let model = non_empty(settings.embedding_model.as_deref());
-
-    let (provider, api_key, model) = match (provider, api_key, model) {
-        (Some(provider), Some(api_key), Some(model)) => (provider, api_key, model),
-        _ => return Ok(None),
-    };
-
-    Ok(Some(LanceDbVectorStore::new(
-        vector_db_path.to_string(),
-        VectorStoreConfig {
-            provider: provider.to_string(),
-            base_url: settings
-                .embedding_base_url
-                .as_deref()
-                .map(str::trim)
-                .filter(|value| !value.is_empty())
-                .map(str::to_owned),
-            api_key: api_key.to_string(),
-            model: model.to_string(),
-        },
-    )))
+) -> AppResult<Option<Arc<dyn VectorStore>>> {
+    build_vector_store_from_settings(settings.as_ref(), vector_db_path).await
 }
 
 async fn run_ai_finder_command_payload(
@@ -458,10 +438,10 @@ async fn run_ai_finder_command_payload(
     vector_db_path: &str,
     input: AiFinderInput,
 ) -> AppResult<AiFinderPayload> {
-    let vector_store = vector_store_from_settings(db.get_settings().await?, vector_db_path)?;
+    let vector_store = vector_store_from_settings(db.get_settings().await?, vector_db_path).await?;
 
     if let Some(vector_store) = vector_store.as_ref() {
-        run_ai_finder_payload_with_vector_store(db, input, Some(vector_store)).await
+        run_ai_finder_payload_with_vector_store(db, input, Some(vector_store.as_ref())).await
     } else {
         run_rule_based_ai_finder_payload(db, input).await
     }

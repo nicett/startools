@@ -146,11 +146,15 @@ fn task_center_payload_serializes_expected_keys() {
     let object = json.as_object().unwrap();
     let keys: std::collections::BTreeSet<_> = object.keys().map(String::as_str).collect();
     let overview = json["overview"].as_object().unwrap();
-    let overview_keys: std::collections::BTreeSet<_> = overview.keys().map(String::as_str).collect();
+    let overview_keys: std::collections::BTreeSet<_> =
+        overview.keys().map(String::as_str).collect();
     let item = json["items"][0].as_object().unwrap();
     let item_keys: std::collections::BTreeSet<_> = item.keys().map(String::as_str).collect();
 
-    assert_eq!(keys, std::collections::BTreeSet::from(["items", "overview"]));
+    assert_eq!(
+        keys,
+        std::collections::BTreeSet::from(["items", "overview"])
+    );
     assert_eq!(
         overview_keys,
         std::collections::BTreeSet::from([
@@ -434,7 +438,10 @@ fn ai_finder_payload_serializes_expected_keys() {
         json["candidates"][0]["primary_reason"],
         "Description match: desktop framework"
     );
-    assert_eq!(json["candidates"][0]["reason_groups"][0]["kind"], "metadata");
+    assert_eq!(
+        json["candidates"][0]["reason_groups"][0]["kind"],
+        "metadata"
+    );
     assert_eq!(json["candidates"][0]["score"], 17);
 }
 
@@ -905,4 +912,38 @@ async fn settings_helper_ignores_blank_token_and_preserves_models() {
         Some("text-embedding-3-small")
     );
     assert!(payload.local_credentials_notice.contains("stored locally"));
+}
+
+#[tokio::test]
+async fn settings_helper_marks_local_fastembed_as_configured_without_api_key() {
+    let db = Db::in_memory().await.unwrap();
+    db.upsert_settings(SettingsInput {
+        github_client_id: None,
+        github_client_secret: None,
+        github_token: None,
+        chat_provider: Some("openai-compatible".to_string()),
+        chat_base_url: None,
+        chat_api_key: Some("chat-key".to_string()),
+        chat_model: Some("gpt-4.1-mini".to_string()),
+        embedding_provider: Some("local-fastembed".to_string()),
+        embedding_base_url: None,
+        embedding_api_key: None,
+        embedding_model: Some("intfloat/multilingual-e5-small".to_string()),
+        input_price_per_million: None,
+        output_price_per_million: None,
+    })
+    .await
+    .unwrap();
+
+    let payload = load_settings_payload(&db).await.unwrap();
+
+    assert_eq!(
+        payload.embedding_provider.as_deref(),
+        Some("local-fastembed")
+    );
+    assert_eq!(
+        payload.embedding_model.as_deref(),
+        Some("intfloat/multilingual-e5-small")
+    );
+    assert!(payload.embedding_configured);
 }

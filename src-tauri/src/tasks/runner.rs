@@ -1,3 +1,4 @@
+use std::sync::Arc;
 use tokio::time::{sleep, Duration};
 
 use crate::{
@@ -7,8 +8,8 @@ use crate::{
     domain::{TaskKind, TaskStatus},
     error::{AppError, AppResult},
     search::{
-        repository_indexer::build_repository_vector_index, LanceDbVectorStore, VectorStore,
-        VectorStoreConfig,
+        build_vector_store_from_settings, repository_indexer::build_repository_vector_index,
+        VectorStore,
     },
     storage::{AppSettings, Db, StoredTask},
 };
@@ -36,7 +37,8 @@ pub async fn run_next_repository_task(
     analyzer: Option<&dyn RepoAnalyzer>,
     vector_store: Option<&dyn VectorStore>,
 ) -> AppResult<Option<TaskRunOutcome>> {
-    let supported_kinds = supported_repository_task_kinds(analyzer.is_some(), vector_store.is_some());
+    let supported_kinds =
+        supported_repository_task_kinds(analyzer.is_some(), vector_store.is_some());
     if supported_kinds.is_empty() {
         return Ok(None);
     }
@@ -48,7 +50,9 @@ pub async fn run_next_repository_task(
     let result = match task.kind {
         TaskKind::AnalyzeRepo => {
             let analyzer = analyzer.ok_or_else(|| {
-                AppError::Config("repository analyzer is unavailable for AnalyzeRepo tasks".to_string())
+                AppError::Config(
+                    "repository analyzer is unavailable for AnalyzeRepo tasks".to_string(),
+                )
             })?;
             let repository_id = repository_id_from_task(&task)?;
             analyze_repository(db, analyzer, repository_id).await
@@ -105,11 +109,12 @@ async fn run_repository_task_worker(state: AppState) -> AppResult<()> {
     loop {
         let settings = state.db.get_settings().await?;
         let analyzer = configured_analyzer(settings.as_ref())?;
-        let vector_store = configured_vector_store(settings.as_ref(), &state.vector_db_path)?;
+        let vector_store =
+            configured_vector_store(settings.as_ref(), &state.vector_db_path).await?;
         let outcome = run_next_repository_task(
             &state.db,
             analyzer.as_ref().map(|value| value as &dyn RepoAnalyzer),
-            vector_store.as_ref().map(|value| value as &dyn VectorStore),
+            vector_store.as_ref().map(|value| value.as_ref()),
         )
         .await;
 
@@ -175,41 +180,11 @@ fn configured_analyzer(settings: Option<&AppSettings>) -> AppResult<Option<RigRe
     Ok(Some(RigRepoAnalyzer::new(config)))
 }
 
-fn configured_vector_store(
+async fn configured_vector_store(
     settings: Option<&AppSettings>,
     vector_db_path: &str,
-) -> AppResult<Option<LanceDbVectorStore>> {
-    let Some(settings) = settings else {
-        return Ok(None);
-    };
-
-    let provider = settings.embedding_provider.as_deref().map(str::trim);
-    let api_key = settings.embedding_api_key.as_deref().map(str::trim);
-    let model = settings.embedding_model.as_deref().map(str::trim);
-
-    let (provider, api_key, model) = match (provider, api_key, model) {
-        (Some(provider), Some(api_key), Some(model))
-            if !provider.is_empty() && !api_key.is_empty() && !model.is_empty() =>
-        {
-            (provider, api_key, model)
-        }
-        _ => return Ok(None),
-    };
-
-    Ok(Some(LanceDbVectorStore::new(
-        vector_db_path.to_string(),
-        VectorStoreConfig {
-            provider: provider.to_string(),
-            base_url: settings
-                .embedding_base_url
-                .as_deref()
-                .map(str::trim)
-                .filter(|value| !value.is_empty())
-                .map(str::to_owned),
-            api_key: api_key.to_string(),
-            model: model.to_string(),
-        },
-    )))
+) -> AppResult<Option<Arc<dyn VectorStore>>> {
+    build_vector_store_from_settings(settings, vector_db_path).await
 }
 
 fn is_non_empty(value: Option<&str>) -> bool {
