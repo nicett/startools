@@ -168,7 +168,7 @@ test("shows the local semantic search notice and hides remote embedding credenti
   expect(
     screen.getByText(/no cloud embedding API, base URL, or embedding API key is required/i),
   ).toBeInTheDocument();
-  expect(screen.getByRole("combobox", { name: /Embedding model/i })).toHaveValue(
+  expect(screen.getByRole("textbox", { name: /Embedding model/i })).toHaveValue(
     "intfloat/multilingual-e5-small",
   );
   expect(screen.queryByRole("textbox", { name: /Embedding base URL/i })).not.toBeInTheDocument();
@@ -188,7 +188,7 @@ test("preserves an existing supported local embedding model in the local mode se
     "en",
   );
 
-  expect(screen.getByRole("combobox", { name: /Embedding model/i })).toHaveValue(
+  expect(screen.getByRole("textbox", { name: /Embedding model/i })).toHaveValue(
     "Alibaba-NLP/gte-base-en-v1.5",
   );
 });
@@ -230,10 +230,10 @@ test("switching from remote to local saves a supported local preset instead of t
     expect.objectContaining({
       embedding_provider: "local-fastembed",
       embedding_model: "intfloat/multilingual-e5-small",
-      embedding_base_url: null,
+      embedding_base_url: "",
+      embedding_api_key: "",
     }),
   );
-  expect(onSaveAiSettings.mock.calls[0][0]).not.toHaveProperty("embedding_api_key");
 });
 
 test("switching back to OpenAI-compatible restores the in-session remote embedding fields", async () => {
@@ -262,6 +262,28 @@ test("switching back to OpenAI-compatible restores the in-session remote embeddi
     "text-embedding-3-large",
   );
   expect(screen.getByLabelText(/Embedding API key/i)).toHaveValue("remote-secret");
+});
+
+test("switching from persisted local settings to OpenAI-compatible starts with an empty remote model field", async () => {
+  await i18n.changeLanguage("en");
+  const user = userEvent.setup();
+
+  renderSettings(
+    {
+      embedding_provider: "local-fastembed",
+      embedding_model: "Alibaba-NLP/gte-base-en-v1.5",
+      embedding_configured: true,
+      embedding_base_url: null,
+    },
+    "en",
+  );
+
+  await user.selectOptions(
+    screen.getByRole("combobox", { name: /Embedding provider/i }),
+    "openai-compatible",
+  );
+
+  expect(screen.getByRole("textbox", { name: /Embedding model/i })).toHaveValue("");
 });
 
 test("does not send unchanged empty api key fields when saving ai settings", async () => {

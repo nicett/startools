@@ -26,12 +26,6 @@ const buttonClassName = "rounded-md border px-3 py-2 text-sm disabled:opacity-60
 const LOCAL_EMBEDDING_PROVIDER = "local-fastembed";
 const LOCAL_EMBEDDING_PROVIDER_ALIAS = "local_fastembed";
 const DEFAULT_LOCAL_EMBEDDING_MODEL = "intfloat/multilingual-e5-small";
-const LOCAL_EMBEDDING_MODEL_OPTIONS = [
-  "intfloat/multilingual-e5-small",
-  "intfloat/multilingual-e5-base",
-  "BAAI/bge-m3",
-  "Alibaba-NLP/gte-base-en-v1.5",
-];
 
 function numberOrNull(value: string): number | null {
   const trimmed = value.trim();
@@ -66,15 +60,11 @@ function initialEmbeddingProvider(settings: SettingsPayload) {
 }
 
 function initialRemoteEmbeddingModel(settings: SettingsPayload) {
-  return settings.embedding_model ?? "";
+  return isLocalEmbeddingProvider(settings.embedding_provider) ? "" : settings.embedding_model ?? "";
 }
 
 function initialLocalEmbeddingModel(settings: SettingsPayload) {
-  if (
-    isLocalEmbeddingProvider(settings.embedding_provider) &&
-    settings.embedding_model &&
-    LOCAL_EMBEDDING_MODEL_OPTIONS.includes(settings.embedding_model)
-  ) {
+  if (isLocalEmbeddingProvider(settings.embedding_provider) && settings.embedding_model) {
     return settings.embedding_model;
   }
 
@@ -142,11 +132,7 @@ export function SettingsPage({
   function handleEmbeddingProviderChange(value: string) {
     setEmbeddingProvider(value);
     if (value === LOCAL_EMBEDDING_PROVIDER) {
-      setEmbeddingLocalModel((current) =>
-        LOCAL_EMBEDDING_MODEL_OPTIONS.includes(current)
-          ? current
-          : DEFAULT_LOCAL_EMBEDDING_MODEL,
-      );
+      setEmbeddingLocalModel((current) => current.trim() || DEFAULT_LOCAL_EMBEDDING_MODEL);
     }
   }
 
@@ -160,7 +146,7 @@ export function SettingsPage({
       chat_base_url: chatBaseUrl.trim() || null,
       chat_model: chatModel.trim() || null,
       embedding_provider: embeddingProvider,
-      embedding_base_url: embeddingIsLocal ? null : embeddingRemoteBaseUrl.trim() || null,
+      embedding_base_url: embeddingIsLocal ? "" : embeddingRemoteBaseUrl.trim() || null,
       embedding_model: embeddingModelValue,
       input_price_per_million: numberOrNull(inputPrice),
       output_price_per_million: numberOrNull(outputPrice),
@@ -169,7 +155,9 @@ export function SettingsPage({
     if (chatApiKey.trim()) {
       input.chat_api_key = chatApiKey.trim();
     }
-    if (!embeddingIsLocal && embeddingRemoteApiKey.trim()) {
+    if (embeddingIsLocal) {
+      input.embedding_api_key = "";
+    } else if (embeddingRemoteApiKey.trim()) {
       input.embedding_api_key = embeddingRemoteApiKey.trim();
     }
 
@@ -344,26 +332,16 @@ export function SettingsPage({
 
             <label className="grid gap-1 text-sm">
               <span className="text-muted-foreground">{t("settings.embeddingModelName")}</span>
-              {embeddingIsLocal ? (
-                <select
-                  className={fieldClassName}
-                  onChange={(event) => setEmbeddingLocalModel(event.target.value)}
-                  value={embeddingLocalModel}
-                >
-                  {LOCAL_EMBEDDING_MODEL_OPTIONS.map((model) => (
-                    <option key={model} value={model}>
-                      {model}
-                    </option>
-                  ))}
-                </select>
-              ) : (
-                <input
-                  className={fieldClassName}
-                  onChange={(event) => setEmbeddingRemoteModel(event.target.value)}
-                  type="text"
-                  value={embeddingRemoteModel}
-                />
-              )}
+              <input
+                className={fieldClassName}
+                onChange={(event) =>
+                  embeddingIsLocal
+                    ? setEmbeddingLocalModel(event.target.value)
+                    : setEmbeddingRemoteModel(event.target.value)
+                }
+                type="text"
+                value={embeddingIsLocal ? embeddingLocalModel : embeddingRemoteModel}
+              />
             </label>
           </div>
 
