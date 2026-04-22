@@ -14,8 +14,7 @@ use crate::analysis::analyze_repository as run_repository_analysis;
 use crate::app_state::AppState;
 use crate::error::{AppError, AppResult, CommandError};
 use crate::github::{
-    create_login_session, sync_starred_repositories, GitHubClient, GitHubOAuthClient,
-    SyncStarsResult,
+    create_login_session, GitHubClient, GitHubOAuthClient, SyncSupervisor, SyncRequestResult,
 };
 pub use crate::search::ai_finder::{
     AiFinderCandidatePayload, AiFinderInput, AiFinderPayload, AiFinderReasonGroupPayload,
@@ -31,7 +30,7 @@ use crate::search::{
 use crate::storage::repositories::RepositoryBrowseRow;
 pub use crate::storage::repositories::RepositoryListInput;
 use crate::storage::tasks::{TaskCenterFilter, TaskCenterOverviewCounts, TaskCenterRow};
-use crate::storage::{AppSettings, Db, NewTask, SettingsInput};
+use crate::storage::{AppSettings, Db, SettingsInput};
 
 const GITHUB_CALLBACK_ADDR: &str = "127.0.0.1:38081";
 const GITHUB_CALLBACK_URL: &str = "http://127.0.0.1:38081/github/oauth/callback";
@@ -88,7 +87,7 @@ pub struct SearchResultPayload {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct GitHubLoginPayload {
     pub github_login: String,
-    pub sync: SyncStarsResult,
+    pub sync: SyncRequestPayload,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -122,6 +121,20 @@ pub struct TaskCenterPayload {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SyncCenterPayload {
+    pub current: Option<crate::storage::sync_runs::SyncRunPayload>,
+    pub latest: Option<crate::storage::sync_runs::SyncRunPayload>,
+    pub history: Vec<crate::storage::sync_runs::SyncRunPayload>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SyncRequestPayload {
+    pub accepted: bool,
+    pub current_run_id: Option<i64>,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TaskCenterOverviewPayload {
     pub running_count: i64,
     pub pending_count: i64,
@@ -135,6 +148,7 @@ pub struct TaskCenterItemPayload {
     pub task_id: i64,
     pub task_kind: String,
     pub task_label: String,
+    pub task_detail: String,
     pub repository_id: Option<i64>,
     pub repository_full_name: Option<String>,
     pub status: String,
@@ -640,46 +654,24 @@ async fn current_account_required(db: &Db) -> AppResult<crate::storage::reposito
         .ok_or_else(|| AppError::Config("GitHub account is not configured".to_string()))
 }
 
-async fn sync_github_stars_payload(db: &Db) -> AppResult<SyncStarsResult> {
-    let settings = db
-        .get_settings()
-        .await?
-        .ok_or_else(|| AppError::Config("GitHub is not configured".to_string()))?;
-    let github_token = non_empty(settings.github_token.as_deref()).ok_or_else(|| {
-        AppError::Config("GitHub token is missing; sign in before syncing".to_string())
-    })?;
-
-    let task_id = db
-        .enqueue_task(NewTask {
-            kind: crate::domain::TaskKind::SyncStars,
-            payload: serde_json::json!({ "source": "manual" }),
-        })
-        .await?;
-    let claimed = db.claim_task(task_id).await?;
-    if claimed.is_none() {
-        return Err(AppError::Storage(format!(
-            "could not start sync task {task_id}"
-        )));
-    }
-
-    let client = GitHubClient::new(github_token.to_string());
-    let result = sync_starred_repositories(db, &client).await;
-
-    match result {
-        Ok(result) => {
-            db.mark_task_succeeded(task_id).await?;
-            Ok(result)
-        }
-        Err(error) => {
-            let message = error.to_string();
-            let _ = db.mark_task_failed(task_id, &message).await;
-            Err(error)
-        }
+fn sync_request_payload_from_result(result: SyncRequestResult) -> SyncRequestPayload {
+    SyncRequestPayload {
+        accepted: result.accepted,
+        current_run_id: result.current_run_id,
+        message: result.message,
     }
 }
 
-async fn github_login_payload(app: &AppHandle, db: &Db) -> AppResult<GitHubLoginPayload> {
-    let settings = db.get_settings().await?;
+async fn request_sync_payload(
+    supervisor: &SyncSupervisor,
+    trigger_source: crate::storage::SyncTriggerSource,
+) -> AppResult<SyncRequestPayload> {
+    let result = supervisor.request_sync(trigger_source).await?;
+    Ok(sync_request_payload_from_result(result))
+}
+
+async fn github_login_payload(app: &AppHandle, state: &AppState) -> AppResult<GitHubLoginPayload> {
+    let settings = state.db.get_settings().await?;
     let (client_id, client_secret) =
         resolve_github_oauth_credentials(settings, embedded_github_oauth_config()).ok_or_else(
             || AppError::Config("GitHub sign-in is unavailable in this build".to_string()),
@@ -705,7 +697,7 @@ async fn github_login_payload(app: &AppHandle, db: &Db) -> AppResult<GitHubLogin
 
     let (mut stream, callback) = accept_github_callback(listener).await?;
     let accept_language = callback.accept_language.clone();
-    let outcome = finish_github_login(db, &oauth_client, &session, callback).await;
+    let outcome = finish_github_login(&state.db, &state.sync_supervisor, &oauth_client, &session, callback).await;
 
     let (status_code, body) = match &outcome {
         Ok(_) => (200, github_callback_html(true, accept_language.as_deref())),
@@ -718,6 +710,7 @@ async fn github_login_payload(app: &AppHandle, db: &Db) -> AppResult<GitHubLogin
 
 async fn finish_github_login(
     db: &Db,
+    supervisor: &SyncSupervisor,
     oauth_client: &GitHubOAuthClient,
     session: &crate::github::GitHubLoginSession,
     callback: GitHubCallbackQuery,
@@ -776,7 +769,7 @@ async fn finish_github_login(
     )
     .await?;
     db.upsert_account(&user.login, client.token()).await?;
-    let sync = sync_github_stars_payload(db).await?;
+    let sync = request_sync_payload(supervisor, crate::storage::SyncTriggerSource::Manual).await?;
 
     Ok(GitHubLoginPayload {
         github_login: user.login,
@@ -978,6 +971,7 @@ pub async fn get_task_center_payload(
                      task_id,
                      task_kind,
                      task_label,
+                     task_detail,
                      repository_id,
                      repository_full_name,
                      status,
@@ -987,6 +981,7 @@ pub async fn get_task_center_payload(
                     task_id,
                     task_kind,
                     task_label,
+                    task_detail,
                     repository_id,
                     repository_full_name,
                     status,
@@ -995,6 +990,15 @@ pub async fn get_task_center_payload(
                 },
             )
             .collect(),
+    })
+}
+
+pub async fn load_sync_center_payload(db: &Db) -> AppResult<SyncCenterPayload> {
+    let snapshot = db.sync_center_snapshot().await?;
+    Ok(SyncCenterPayload {
+        current: snapshot.current,
+        latest: snapshot.latest,
+        history: snapshot.history,
     })
 }
 
@@ -1013,6 +1017,15 @@ pub async fn get_task_center(
     get_task_center_payload(&state.db, input)
         .await
         .map_err(|error| sanitize_command_error(error, "Failed to load task center"))
+}
+
+#[tauri::command]
+pub async fn get_sync_center(
+    state: State<'_, AppState>,
+) -> Result<SyncCenterPayload, CommandError> {
+    load_sync_center_payload(&state.db)
+        .await
+        .map_err(|error| sanitize_command_error(error, "Failed to load sync center"))
 }
 
 #[tauri::command]
@@ -1037,7 +1050,7 @@ pub async fn start_github_login(
     app: AppHandle,
     state: State<'_, AppState>,
 ) -> Result<GitHubLoginPayload, CommandError> {
-    github_login_payload(&app, &state.db)
+    github_login_payload(&app, &state)
         .await
         .map_err(|error| sanitize_command_error(error, "Failed to sign in with GitHub"))
 }
@@ -1045,10 +1058,19 @@ pub async fn start_github_login(
 #[tauri::command]
 pub async fn sync_github_stars(
     state: State<'_, AppState>,
-) -> Result<SyncStarsResult, CommandError> {
-    sync_github_stars_payload(&state.db)
+) -> Result<SyncRequestPayload, CommandError> {
+    request_sync_payload(&state.sync_supervisor, crate::storage::SyncTriggerSource::Manual)
         .await
         .map_err(|error| sanitize_command_error(error, "Failed to sync GitHub stars"))
+}
+
+#[tauri::command]
+pub async fn request_github_star_sync(
+    state: State<'_, AppState>,
+) -> Result<SyncRequestPayload, CommandError> {
+    request_sync_payload(&state.sync_supervisor, crate::storage::SyncTriggerSource::Manual)
+        .await
+        .map_err(|error| sanitize_command_error(error, "Failed to request GitHub sync"))
 }
 
 #[tauri::command]
@@ -1120,12 +1142,13 @@ pub async fn run_ai_finder(
 #[cfg(test)]
 mod tests {
     use super::{
-        callback_locale, github_callback_html, merge_settings, non_empty,
+        callback_locale, github_callback_html, merge_settings, non_empty, request_sync_payload,
         resolve_github_oauth_credentials, sanitize_command_error, EmbeddedGitHubOAuthConfig,
     };
     use crate::{
         error::AppError,
-        storage::{AppSettings, SettingsInput},
+        github::SyncSupervisor,
+        storage::{AppSettings, Db, SettingsInput, SyncTriggerSource},
     };
 
     #[test]
@@ -1277,5 +1300,20 @@ mod tests {
         assert!(zh_success.contains("可以返回 StarTools"));
         assert!(en_failure.contains("GitHub login failed"));
         assert!(en_failure.contains("Return to StarTools and try again."));
+    }
+
+    #[tokio::test]
+    async fn request_sync_payload_rejects_duplicate_manual_sync_requests() {
+        let db = Db::in_memory().await.unwrap();
+        let supervisor = SyncSupervisor::new(db);
+        supervisor.set_current_run_id_for_test(Some(42)).await;
+
+        let payload = request_sync_payload(&supervisor, SyncTriggerSource::Manual)
+            .await
+            .unwrap();
+
+        assert!(!payload.accepted);
+        assert_eq!(payload.current_run_id, Some(42));
+        assert_eq!(payload.message, "Sync is already running");
     }
 }

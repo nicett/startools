@@ -88,6 +88,41 @@ pub struct RepositoryBrowseRow {
     pub stargazers_count: i64,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RepositorySyncSnapshot {
+    pub id: i64,
+    pub github_id: i64,
+    pub owner_login: String,
+    pub owner_type: Option<String>,
+    pub name: String,
+    pub full_name: String,
+    pub description: Option<String>,
+    pub primary_language: Option<String>,
+    pub language: Option<String>,
+    pub license: Option<String>,
+    pub visibility: Option<String>,
+    pub starred_at: Option<String>,
+    pub created_at: Option<String>,
+    pub updated_at: Option<String>,
+    pub pushed_at: Option<String>,
+    pub homepage: Option<String>,
+    pub topics: Vec<String>,
+    pub stargazers_count: i64,
+    pub watchers_count: i64,
+    pub forks_count: i64,
+    pub open_issues_count: Option<i64>,
+    pub size: Option<i64>,
+    pub archived: Option<bool>,
+    pub disabled: Option<bool>,
+    pub is_fork: Option<bool>,
+    pub default_branch: Option<String>,
+    pub has_issues: Option<bool>,
+    pub has_discussions: Option<bool>,
+    pub has_wiki: Option<bool>,
+    pub has_pages: Option<bool>,
+    pub html_url: String,
+}
+
 #[derive(Debug, Clone)]
 pub struct RepoAnalysisRow {
     pub repository_id: i64,
@@ -147,6 +182,40 @@ struct RepositoryRow {
     has_pages: Option<bool>,
     html_url: String,
     is_starred: bool,
+}
+
+#[derive(Debug, sqlx::FromRow)]
+struct RepositorySyncSnapshotRow {
+    id: i64,
+    github_id: i64,
+    owner_login: String,
+    owner_type: Option<String>,
+    name: String,
+    full_name: String,
+    description: Option<String>,
+    primary_language: Option<String>,
+    language: Option<String>,
+    license: Option<String>,
+    visibility: Option<String>,
+    stargazers_count: i64,
+    watchers_count: i64,
+    forks_count: i64,
+    open_issues_count: Option<i64>,
+    size: Option<i64>,
+    starred_at: Option<String>,
+    created_at: Option<String>,
+    updated_at: Option<String>,
+    pushed_at: Option<String>,
+    has_issues: Option<bool>,
+    has_discussions: Option<bool>,
+    has_wiki: Option<bool>,
+    has_pages: Option<bool>,
+    html_url: String,
+    archived: Option<bool>,
+    disabled: Option<bool>,
+    is_fork: Option<bool>,
+    default_branch: Option<String>,
+    homepage: Option<String>,
 }
 
 impl Db {
@@ -237,6 +306,75 @@ impl Db {
         })?;
 
         Ok(rows.into_iter().map(|(github_id,)| github_id).collect())
+    }
+
+    pub async fn active_repository_sync_snapshots(
+        &self,
+        account_id: i64,
+    ) -> AppResult<HashMap<i64, RepositorySyncSnapshot>> {
+        let rows = sqlx::query_as::<_, RepositorySyncSnapshotRow>(
+            r#"SELECT id, github_id, owner_login, owner_type, name, full_name, description,
+                primary_language, language, license, visibility, stargazers_count, watchers_count,
+                forks_count, open_issues_count, size, starred_at, created_at, updated_at, pushed_at,
+                has_issues, has_discussions, has_wiki, has_pages, html_url, archived, disabled,
+                is_fork, default_branch, homepage
+            FROM repositories
+            WHERE account_id = ?1 AND is_starred = 1"#,
+        )
+        .bind(account_id)
+        .fetch_all(self.pool())
+        .await
+        .map_err(|err| AppError::Storage(format!("load repository sync snapshots: {err}")))?;
+
+        let repository_ids = rows.iter().map(|row| row.github_id).collect::<Vec<_>>();
+        let topics_by_repository =
+            load_repository_topics_by_repository_ids(self.pool(), &repository_ids).await?;
+
+        let mut snapshots = HashMap::new();
+        for row in rows {
+            let repository_id = row.github_id;
+            snapshots.insert(
+                repository_id,
+                RepositorySyncSnapshot {
+                    id: row.id,
+                    github_id: repository_id,
+                    owner_login: row.owner_login,
+                    owner_type: row.owner_type,
+                    name: row.name,
+                    full_name: row.full_name,
+                    description: row.description,
+                    primary_language: row.primary_language,
+                    language: row.language,
+                    license: row.license,
+                    visibility: row.visibility,
+                    stargazers_count: row.stargazers_count,
+                    watchers_count: row.watchers_count,
+                    forks_count: row.forks_count,
+                    open_issues_count: row.open_issues_count,
+                    size: row.size,
+                    starred_at: row.starred_at,
+                    created_at: row.created_at,
+                    updated_at: row.updated_at,
+                    pushed_at: row.pushed_at,
+                    has_issues: row.has_issues,
+                    has_discussions: row.has_discussions,
+                    has_wiki: row.has_wiki,
+                    has_pages: row.has_pages,
+                    html_url: row.html_url,
+                    archived: row.archived,
+                    disabled: row.disabled,
+                    is_fork: row.is_fork,
+                    default_branch: row.default_branch,
+                    homepage: row.homepage,
+                    topics: topics_by_repository
+                        .get(&repository_id)
+                        .cloned()
+                        .unwrap_or_default(),
+                },
+            );
+        }
+
+        Ok(snapshots)
     }
 
     pub async fn get_repository(&self, id: i64) -> AppResult<Option<Repository>> {
@@ -1154,6 +1292,42 @@ async fn load_repository_topics_by_id(
             "list repository topics for repository {repository_id}: {err}"
         ))
     })
+}
+
+async fn load_repository_topics_by_repository_ids(
+    pool: &sqlx::SqlitePool,
+    repository_ids: &[i64],
+) -> AppResult<HashMap<i64, Vec<String>>> {
+    if repository_ids.is_empty() {
+        return Ok(HashMap::new());
+    }
+
+    let mut builder = QueryBuilder::<sqlx::Sqlite>::new(
+        r#"SELECT repository_id, topic
+        FROM repository_topics
+        WHERE repository_id IN ("#,
+    );
+    let mut separated = builder.separated(", ");
+    for repository_id in repository_ids {
+        separated.push_bind(*repository_id);
+    }
+    separated.push_unseparated(") ORDER BY repository_id ASC, topic ASC");
+
+    let topic_rows = builder
+        .build_query_as::<(i64, String)>()
+        .fetch_all(pool)
+        .await
+        .map_err(|err| AppError::Storage(format!("bulk load repository topics: {err}")))?;
+
+    let mut topics_by_repository: HashMap<i64, Vec<String>> = HashMap::new();
+    for (repository_id, topic) in topic_rows {
+        topics_by_repository
+            .entry(repository_id)
+            .or_default()
+            .push(topic);
+    }
+
+    Ok(topics_by_repository)
 }
 
 async fn replace_repository_topics_with_connection(

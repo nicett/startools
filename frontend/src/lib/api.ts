@@ -11,6 +11,8 @@ import type {
   RepositoryListPayload,
   SaveSettingsInput,
   SettingsPayload,
+  SyncCenterPayload,
+  SyncRequestPayload,
   SyncStarsResult,
   TaskCenterFilter,
   TaskCenterPayload,
@@ -46,6 +48,14 @@ export function startGitHubLogin(): Promise<GitHubLoginPayload> {
 
 export function syncGitHubStars(): Promise<SyncStarsResult> {
   return invoke<SyncStarsResult>("sync_github_stars");
+}
+
+export function getSyncCenter(): Promise<SyncCenterPayload> {
+  return invoke<SyncCenterPayload>("get_sync_center");
+}
+
+export function requestGitHubStarSync(): Promise<SyncRequestPayload> {
+  return invoke<SyncRequestPayload>("request_github_star_sync");
 }
 
 export function testChatModel(): Promise<ChatTestPayload> {

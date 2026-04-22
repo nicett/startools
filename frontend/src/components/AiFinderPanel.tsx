@@ -29,6 +29,7 @@ export function AiFinderPanel({
   const [candidates, setCandidates] = useState<AiFinderCandidate[]>([]);
   const [selectedCandidateId, setSelectedCandidateId] = useState<number | null>(null);
   const [searchMode, setSearchMode] = useState<string | null>(null);
+  const [queryExpansionUsed, setQueryExpansionUsed] = useState(false);
   const [hasSearched, setHasSearched] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
@@ -72,10 +73,12 @@ export function AiFinderPanel({
     setHasSearched(true);
     setIsLoading(true);
     setErrorMessage(null);
+    setQueryExpansionUsed(false);
 
     try {
       const payload = await onRunFinder({ query: trimmedQuery });
       setSearchMode(payload.search_mode);
+      setQueryExpansionUsed(Boolean(payload.query_expansion_used));
       setCandidates(payload.candidates);
     } catch (error) {
       setCandidates([]);
@@ -154,7 +157,13 @@ export function AiFinderPanel({
           </ul>
         </section>
       ) : selectedCandidate ? (
-        <section className="grid gap-4 xl:grid-cols-[minmax(0,0.92fr)_minmax(0,1.08fr)]">
+        <section className="grid gap-4">
+          {queryExpansionUsed ? (
+            <p className="rounded-md border bg-muted/30 px-3 py-2 text-sm text-muted-foreground">
+              {t("finder.fallbackExpansionUsed")}
+            </p>
+          ) : null}
+          <div className="grid gap-4 xl:grid-cols-[minmax(0,0.92fr)_minmax(0,1.08fr)]">
           <aside className="rounded-md border bg-card p-4">
             <div className="flex items-end justify-between gap-3">
               <div>
@@ -222,6 +231,7 @@ export function AiFinderPanel({
             candidate={selectedCandidate}
             onSelectCandidate={onSelectCandidate}
           />
+          </div>
         </section>
       ) : null}
     </section>

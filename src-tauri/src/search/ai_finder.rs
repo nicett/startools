@@ -22,6 +22,10 @@ pub struct AiFinderInput {
 pub struct AiFinderPayload {
     pub search_mode: String,
     pub candidates: Vec<AiFinderCandidatePayload>,
+    #[serde(default)]
+    pub query_expansion_used: bool,
+    #[serde(default)]
+    pub expanded_query: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -112,6 +116,8 @@ pub async fn run_ai_finder_payload_with_vector_store(
         return Ok(AiFinderPayload {
             search_mode: search_mode.to_string(),
             candidates: vec![],
+            query_expansion_used: false,
+            expanded_query: None,
         });
     }
 
@@ -119,6 +125,8 @@ pub async fn run_ai_finder_payload_with_vector_store(
         return Ok(AiFinderPayload {
             search_mode: search_mode.to_string(),
             candidates: vec![],
+            query_expansion_used: false,
+            expanded_query: None,
         });
     };
     let rows = db
@@ -129,12 +137,79 @@ pub async fn run_ai_finder_payload_with_vector_store(
     } else {
         HashMap::new()
     };
-    let candidates = rank_candidates(&rows, query, &semantic_matches);
+    let mut query_expansion_used = false;
+    let mut expanded_query = None;
+    let mut candidates = rank_candidates(&rows, query, &semantic_matches);
+
+    if candidates.is_empty() {
+        if let (Some(vector_store), Some(expansion)) = (vector_store, english_expansion_for_query(query)) {
+            let fallback_matches = load_semantic_matches(&rows, vector_store, &expansion).await?;
+            let fallback_candidates = rank_candidates(&rows, &expansion, &fallback_matches);
+            if !fallback_candidates.is_empty() {
+                query_expansion_used = true;
+                expanded_query = Some(expansion);
+                candidates = fallback_candidates;
+            }
+        }
+    }
 
     Ok(AiFinderPayload {
         search_mode: search_mode.to_string(),
         candidates,
+        query_expansion_used,
+        expanded_query,
     })
+}
+
+fn contains_cjk(value: &str) -> bool {
+    value.chars().any(|ch| {
+        ('\u{4e00}'..='\u{9fff}').contains(&ch) || ('\u{3400}'..='\u{4dbf}').contains(&ch)
+    })
+}
+
+fn english_expansion_for_query(query: &str) -> Option<String> {
+    if !contains_cjk(query) {
+        return None;
+    }
+
+    let lowered = query.to_lowercase();
+    let mut terms = Vec::<&str>::new();
+
+    if query.contains("无框架") || query.contains("框架无关") {
+        terms.push("framework");
+        terms.push("agnostic");
+    } else if query.contains("框架") {
+        terms.push("framework");
+    }
+    if lowered.contains("ui") || query.contains("界面") {
+        terms.push("ui");
+    }
+    if query.contains("原语") || query.contains("组件") {
+        terms.push("primitives");
+    }
+    if query.contains("组件") {
+        terms.push("components");
+    }
+    if query.contains("桌面") {
+        terms.push("desktop");
+        terms.push("application");
+    }
+    if lowered.contains("rust") {
+        terms.push("rust");
+    }
+
+    if terms.is_empty() {
+        return None;
+    }
+
+    let mut unique_terms = Vec::<&str>::new();
+    for term in terms {
+        if !unique_terms.contains(&term) {
+            unique_terms.push(term);
+        }
+    }
+
+    Some(unique_terms.join(" "))
 }
 
 fn rank_candidates(

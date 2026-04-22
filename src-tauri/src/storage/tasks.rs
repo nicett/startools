@@ -50,6 +50,7 @@ pub struct TaskCenterRow {
     pub task_id: i64,
     pub task_kind: String,
     pub task_label: String,
+    pub task_detail: String,
     pub repository_id: Option<i64>,
     pub repository_full_name: Option<String>,
     pub status: String,
@@ -109,6 +110,28 @@ fn task_label_from_db_value(value: &str) -> String {
         "summarize_collection" => "Summarize Collection".to_string(),
         "embed_collection_summary" => "Embed Collection Summary".to_string(),
         _ => "Unknown Task".to_string(),
+    }
+}
+
+fn task_detail_from_db_value(kind: &str, payload: &Value) -> String {
+    let repository_full_name = payload
+        .get("repository_full_name")
+        .and_then(Value::as_str)
+        .filter(|value| !value.trim().is_empty());
+
+    let repository_id = payload.get("repository_id").and_then(Value::as_i64);
+    let target = repository_full_name
+        .map(ToString::to_string)
+        .or_else(|| repository_id.map(|repository_id| format!("repository #{repository_id}")));
+
+    match kind {
+        "analyze_repo" => target
+            .map(|target| format!("Analyze repository: {target}"))
+            .unwrap_or_else(|| "Analyze repository".to_string()),
+        "build_repo_vector_index" => target
+            .map(|target| format!("Build index for: {target}"))
+            .unwrap_or_else(|| "Build index".to_string()),
+        other => task_label_from_db_value(other),
     }
 }
 
@@ -193,7 +216,8 @@ impl Db {
                     COALESCE(SUM(CASE WHEN status = 'running' THEN 1 ELSE 0 END), 0),
                     COALESCE(SUM(CASE WHEN status = 'pending' THEN 1 ELSE 0 END), 0),
                     COALESCE(SUM(CASE WHEN status = 'failed' THEN 1 ELSE 0 END), 0)
-                FROM tasks"#,
+                FROM tasks
+                WHERE kind IN ('analyze_repo', 'build_repo_vector_index')"#,
             )
             .fetch_one(self.pool())
             .await
@@ -202,7 +226,8 @@ impl Db {
         let completed_recent_count = sqlx::query_scalar::<_, i64>(
             r#"SELECT COUNT(*)
             FROM tasks
-            WHERE status = 'succeeded'
+            WHERE kind IN ('analyze_repo', 'build_repo_vector_index')
+              AND status = 'succeeded'
               AND completed_at >= datetime('now', '-24 hours')"#,
         )
         .fetch_one(self.pool())
@@ -222,9 +247,13 @@ impl Db {
         filter: TaskCenterFilter,
     ) -> AppResult<Vec<TaskCenterRow>> {
         let status_clause = match filter {
-            TaskCenterFilter::All => "",
-            TaskCenterFilter::Running => "WHERE t.status = 'running'",
-            TaskCenterFilter::Failed => "WHERE t.status = 'failed'",
+            TaskCenterFilter::All => "WHERE t.kind IN ('analyze_repo', 'build_repo_vector_index')",
+            TaskCenterFilter::Running => {
+                "WHERE t.kind IN ('analyze_repo', 'build_repo_vector_index') AND t.status = 'running'"
+            }
+            TaskCenterFilter::Failed => {
+                "WHERE t.kind IN ('analyze_repo', 'build_repo_vector_index') AND t.status = 'failed'"
+            }
         };
         let sql = format!(
             r#"SELECT
@@ -233,6 +262,7 @@ impl Db {
                 t.status,
                 strftime('%Y-%m-%dT%H:%M:%SZ', t.updated_at),
                 t.last_error,
+                t.payload_json,
                 CASE
                     WHEN json_valid(t.payload_json) THEN CAST(json_extract(t.payload_json, '$.repository_id') AS INTEGER)
                     ELSE NULL
@@ -248,18 +278,29 @@ impl Db {
             ORDER BY t.updated_at DESC, t.id DESC"#,
         );
 
-        let rows = sqlx::query_as::<_, (i64, String, String, String, Option<String>, Option<i64>, Option<String>)>(&sql)
+        let rows = sqlx::query_as::<_, (i64, String, String, String, Option<String>, String, Option<i64>, Option<String>)>(&sql)
             .fetch_all(self.pool())
             .await
             .map_err(|err| AppError::Storage(format!("load task center rows: {err}")))?;
 
         Ok(rows
             .into_iter()
-            .map(|(task_id, task_kind, status, updated_at, last_error, repository_id, repository_full_name)| {
+            .map(|(task_id, task_kind, status, updated_at, last_error, payload_json, repository_id, repository_full_name)| {
+                let mut payload: Value = serde_json::from_str(&payload_json).unwrap_or(Value::Null);
+                if let (Some(repository_full_name), Value::Object(payload_map)) =
+                    (repository_full_name.as_deref(), &mut payload)
+                {
+                    payload_map.insert(
+                        "repository_full_name".to_string(),
+                        Value::String(repository_full_name.to_string()),
+                    );
+                }
+                let task_detail = task_detail_from_db_value(&task_kind, &payload);
                 TaskCenterRow {
                     task_id,
                     task_label: task_label_from_db_value(&task_kind),
                     task_kind,
+                    task_detail,
                     repository_id,
                     repository_full_name,
                     status,

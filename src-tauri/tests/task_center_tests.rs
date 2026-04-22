@@ -240,10 +240,10 @@ async fn task_center_failed_filter_returns_failed_items_and_labels() {
 
     assert_eq!(payload.overview.running_count, 1);
     assert_eq!(payload.overview.pending_count, 1);
-    assert_eq!(payload.overview.failed_count, 2);
+    assert_eq!(payload.overview.failed_count, 1);
     assert_eq!(payload.overview.completed_recent_count, 1);
     assert!(!payload.overview.active_stage_label.is_empty());
-    assert_eq!(payload.items.len(), 2);
+    assert_eq!(payload.items.len(), 1);
 
     let repo_item = payload
         .items
@@ -261,15 +261,7 @@ async fn task_center_failed_filter_returns_failed_items_and_labels() {
     assert_eq!(repo_item.last_error.as_deref(), Some("repo analysis failed"));
     assert!(!repo_item.updated_at.is_empty());
 
-    let sync_item = payload
-        .items
-        .iter()
-        .find(|item| item.task_id == failed_sync_task_id)
-        .unwrap();
-    assert_eq!(sync_item.task_label, "Sync Stars");
-    assert!(sync_item.repository_id.is_none());
-    assert!(sync_item.repository_full_name.is_none());
-    assert_eq!(sync_item.last_error.as_deref(), Some("sync failed"));
+    assert!(payload.items.iter().all(|item| item.task_kind != "sync_stars"));
 }
 
 #[tokio::test]
@@ -288,11 +280,11 @@ async fn task_center_labels_non_core_task_kinds_without_leaking_internal_names()
 
     let task_id = db
         .enqueue_task(NewTask {
-            kind: TaskKind::FetchRepoContext,
-            payload: json!({ "repository_id": repository_id }),
-        })
-        .await
-        .unwrap();
+        kind: TaskKind::BuildRepoVectorIndex,
+        payload: json!({ "repository_id": repository_id }),
+    })
+    .await
+    .unwrap();
 
     let payload = get_task_center_payload(
         &db,
@@ -309,9 +301,10 @@ async fn task_center_labels_non_core_task_kinds_without_leaking_internal_names()
         .find(|item| item.task_id == task_id)
         .unwrap();
 
-    assert_eq!(item.task_kind, "fetch_repo_context");
-    assert_eq!(item.task_label, "Fetch Repository Context");
+    assert_eq!(item.task_kind, "build_repo_vector_index");
+    assert_eq!(item.task_label, "Build Index");
     assert_ne!(item.task_label, item.task_kind);
+    assert_eq!(item.task_detail, "Build index for: octo/startools");
 }
 
 #[tokio::test]

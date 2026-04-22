@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 
 use serde_json::json;
 
@@ -9,6 +9,7 @@ use crate::{
         repositories::{
             mark_account_repositories_unstarred_with_connection,
             mark_account_synced_with_connection, upsert_repository_with_connection,
+            RepositorySyncSnapshot,
         },
         Db, NewTask, RepositoryInput,
     },
@@ -22,6 +23,8 @@ pub struct SyncStarsResult {
     pub starred_seen: u64,
     pub repositories_upserted: u64,
     pub repositories_unstarred: u64,
+    pub repositories_added: u64,
+    pub repositories_metadata_updated: u64,
     pub analysis_tasks_enqueued: u64,
 }
 
@@ -31,7 +34,8 @@ pub async fn sync_starred_repositories(
 ) -> AppResult<SyncStarsResult> {
     let user = client.fetch_current_user().await?;
     let account_id = db.upsert_account(&user.login, client.token()).await?;
-    let previously_starred = db.active_starred_github_ids(account_id).await?;
+    let previous_snapshots = db.active_repository_sync_snapshots(account_id).await?;
+    let previously_starred = previous_snapshots.keys().copied().collect::<HashSet<_>>();
 
     let mut tx = db
         .pool()
@@ -44,6 +48,8 @@ pub async fn sync_starred_repositories(
     let mut pages_fetched = 0_u32;
     let mut starred_seen = 0_u64;
     let mut repositories_upserted = 0_u64;
+    let mut repositories_added = 0_u64;
+    let mut repositories_metadata_updated = 0_u64;
     let mut seen_github_ids = HashSet::new();
     let mut synced_repository_ids = Vec::new();
     let mut page = 1_u32;
@@ -60,6 +66,17 @@ pub async fn sync_starred_repositories(
             let repository = starred_repository.repo;
             starred_seen += 1;
             seen_github_ids.insert(repository.id);
+            let was_known = previous_snapshots.get(&repository.id);
+            if was_known.is_none() {
+                repositories_added += 1;
+            } else if repository_metadata_changed(
+                was_known.unwrap(),
+                &repository,
+                &starred_repository.starred_at,
+                &repository.topics,
+            ) {
+                repositories_metadata_updated += 1;
+            }
             let repository_id = upsert_repository_with_connection(
                 &mut *tx,
                 &RepositoryInput {
@@ -144,6 +161,54 @@ pub async fn sync_starred_repositories(
         starred_seen,
         repositories_upserted,
         repositories_unstarred,
+        repositories_added,
+        repositories_metadata_updated,
         analysis_tasks_enqueued,
     })
+}
+
+fn repository_metadata_changed(
+    previous: &RepositorySyncSnapshot,
+    current: &super::GitHubRepository,
+    starred_at: &str,
+    topics: &[String],
+) -> bool {
+    previous.owner_login.as_str() != current.owner.login.as_str()
+        || previous.owner_type.as_deref() != current.owner.owner_type.as_deref()
+        || previous.name.as_str() != current.name.as_str()
+        || previous.full_name.as_str() != current.full_name.as_str()
+        || previous.description.as_deref() != current.description.as_deref()
+        || previous.primary_language.as_deref() != current.language.as_deref()
+        || previous.language.as_deref() != current.language.as_deref()
+        || previous.license.as_deref()
+            != current.license.as_ref().map(|license| license.spdx_id.as_str())
+        || previous.visibility.as_deref() != current.visibility.as_deref()
+        || previous.starred_at.as_deref() != Some(starred_at)
+        || previous.created_at.as_deref() != Some(current.created_at.as_str())
+        || previous.updated_at.as_deref() != Some(current.updated_at.as_str())
+        || previous.pushed_at.as_deref() != current.pushed_at.as_deref()
+        || previous.homepage.as_deref() != current.homepage.as_deref()
+        || previous.stargazers_count != current.stargazers_count
+        || previous.watchers_count != current.watchers_count
+        || previous.forks_count != current.forks_count
+        || previous.open_issues_count != current.open_issues_count
+        || previous.size != current.size
+        || previous.archived != current.archived
+        || previous.disabled != current.disabled
+        || previous.is_fork != current.fork
+        || previous.default_branch.as_deref() != current.default_branch.as_deref()
+        || previous.has_issues != current.has_issues
+        || previous.has_discussions != current.has_discussions
+        || previous.has_wiki != current.has_wiki
+        || previous.has_pages != current.has_pages
+        || previous.html_url.as_str() != current.html_url.as_str()
+        || normalized_topic_set(&previous.topics) != normalized_topic_set(topics)
+}
+
+fn normalized_topic_set(topics: &[String]) -> BTreeSet<String> {
+    topics
+        .iter()
+        .map(|topic| topic.trim().to_ascii_lowercase())
+        .filter(|topic| !topic.is_empty())
+        .collect()
 }

@@ -123,6 +123,35 @@ test("shows the no-stars empty state without treating it as a failed search", as
   ).toBeInTheDocument();
 });
 
+test("shows Chinese fallback note when query expansion was used", async () => {
+  const user = userEvent.setup();
+  const runFinder = vi
+    .fn<(input: AiFinderInput) => Promise<AiFinderPayload>>()
+    .mockResolvedValue({
+      search_mode: "semantic",
+      query_expansion_used: true,
+      expanded_query: "framework agnostic ui primitives components",
+      candidates: semanticCandidatesPayload.candidates,
+    });
+
+  render(
+    <AiFinderPanel
+      embeddingConfigured
+      isRuntimeAvailable
+      onRunFinder={runFinder}
+      onSelectCandidate={vi.fn()}
+      repositoryCount={12}
+    />,
+  );
+
+  await user.type(screen.getByRole("textbox"), "无框架界面组件");
+  await user.click(screen.getByRole("button", { name: /find project/i }));
+
+  expect(
+    await screen.findByText("English query expansion improved this Chinese search."),
+  ).toBeInTheDocument();
+});
+
 test("renders zh-CN finder copy for desktop-only preview", async () => {
   await i18n.changeLanguage("zh-CN");
 

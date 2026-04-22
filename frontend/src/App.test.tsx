@@ -18,10 +18,12 @@ const apiMocks = vi.hoisted(() => ({
   analyzeRepository: vi.fn(),
   getDashboard: vi.fn(),
   getRepositoryDetail: vi.fn(),
+  getSyncCenter: vi.fn(),
   getTaskCenter: vi.fn(),
   getSettings: vi.fn(),
   hasTauriRuntime: vi.fn(),
   listRepositories: vi.fn(),
+  requestGitHubStarSync: vi.fn(),
   runAiFinder: vi.fn(),
   saveSettings: vi.fn(),
   startGitHubLogin: vi.fn(),
@@ -163,6 +165,7 @@ const taskCenterPayload: TaskCenterPayload = {
       task_id: 11,
       task_kind: "sync_stars",
       task_label: "Sync stars",
+      task_detail: "Sync GitHub stars",
       repository_id: 42,
       repository_full_name: "tauri-apps/tauri",
       status: "running",
@@ -170,6 +173,12 @@ const taskCenterPayload: TaskCenterPayload = {
       last_error: null,
     },
   ],
+};
+
+const syncCenterPayload = {
+  current: null,
+  latest: null,
+  history: [],
 };
 
 describe("App home shell", () => {
@@ -182,6 +191,7 @@ describe("App home shell", () => {
     apiMocks.hasTauriRuntime.mockReturnValue(false);
     apiMocks.getSettings.mockResolvedValue(disconnectedSettings);
     apiMocks.getDashboard.mockResolvedValue(emptyDashboard);
+    apiMocks.getSyncCenter.mockResolvedValue(syncCenterPayload);
     apiMocks.getTaskCenter.mockResolvedValue(taskCenterPayload);
     apiMocks.listRepositories.mockResolvedValue({ total: 0, repositories: [] });
     apiMocks.getRepositoryDetail.mockResolvedValue(repositoryDetail);
@@ -209,6 +219,11 @@ describe("App home shell", () => {
         repositories_unstarred: 0,
         analysis_tasks_enqueued: 12,
       },
+    });
+    apiMocks.requestGitHubStarSync.mockResolvedValue({
+      accepted: true,
+      current_run_id: 10,
+      message: "Sync started",
     });
     apiMocks.syncGitHubStars.mockResolvedValue({
       pages_fetched: 1,
@@ -273,6 +288,22 @@ describe("App home shell", () => {
     ).not.toBeInTheDocument();
     expect(within(status).queryByText("Home shell ready")).not.toBeInTheDocument();
     expect(within(status).queryByText(/Open settings when/)).not.toBeInTheDocument();
+  });
+
+  it("renders sync center above task center and stretches workspace content", async () => {
+    apiMocks.hasTauriRuntime.mockReturnValue(true);
+    apiMocks.getSettings.mockResolvedValue(connectedSettings);
+    apiMocks.getDashboard.mockResolvedValue(connectedDashboard);
+    apiMocks.getSyncCenter.mockResolvedValue(syncCenterPayload);
+
+    render(<App />);
+
+    await screen.findByRole("heading", { name: "Sync center" });
+
+    const toolbar = screen.getByRole("banner", { name: "Workspace toolbar" });
+    expect(toolbar.firstElementChild?.className ?? "").not.toContain("max-w-7xl");
+    const workspace = screen.getByRole("region", { name: "Workspace content" });
+    expect(workspace.firstElementChild?.className ?? "").not.toContain("max-w-7xl");
   });
 
   it("opens settings as a standalone view and keeps navigation responsible for returning home", async () => {
@@ -537,7 +568,7 @@ describe("App home shell", () => {
     await user.click(within(status).getByRole("button", { name: "Connect GitHub" }));
 
     await waitFor(() => expect(apiMocks.startGitHubLogin).toHaveBeenCalledTimes(1));
-    expect(apiMocks.syncGitHubStars).not.toHaveBeenCalled();
+    expect(apiMocks.requestGitHubStarSync).not.toHaveBeenCalled();
   });
 
   it("routes the workspace status GitHub action to sync when connected in Tauri mode", async () => {
@@ -551,7 +582,7 @@ describe("App home shell", () => {
     const status = await screen.findByRole("region", { name: "Workspace status" });
     await user.click(within(status).getByRole("button", { name: "Sync Stars" }));
 
-    await waitFor(() => expect(apiMocks.syncGitHubStars).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(apiMocks.requestGitHubStarSync).toHaveBeenCalledTimes(1));
     expect(apiMocks.startGitHubLogin).not.toHaveBeenCalled();
   });
 
@@ -668,6 +699,29 @@ describe("App home shell", () => {
     apiMocks.hasTauriRuntime.mockReturnValue(true);
     apiMocks.getSettings.mockResolvedValue(connectedSettings);
     apiMocks.getDashboard.mockResolvedValue(connectedDashboard);
+    apiMocks.getSyncCenter
+      .mockResolvedValueOnce(syncCenterPayload)
+      .mockResolvedValueOnce({
+        current: {
+          id: 10,
+          trigger_source: "manual",
+          status: "running",
+          stage: "fetching_stars",
+          pages_fetched: 1,
+          starred_seen: 12,
+          repositories_upserted: 12,
+          repositories_unstarred: 0,
+          repositories_metadata_updated: 0,
+          analysis_tasks_enqueued: 3,
+          starred_added: 1,
+          error_message: null,
+          started_at: "2026-04-22T10:00:00Z",
+          finished_at: null,
+          changes: [],
+        },
+        latest: null,
+        history: [],
+      });
     apiMocks.listRepositories
       .mockResolvedValueOnce({ total: 1, repositories: [browseRepository] })
       .mockResolvedValueOnce({ total: 1, repositories: [syncedBrowseRepository] });
@@ -682,9 +736,51 @@ describe("App home shell", () => {
 
     await user.click(screen.getByRole("button", { name: "Sync Stars" }));
 
-    await waitFor(() => expect(apiMocks.syncGitHubStars).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(apiMocks.requestGitHubStarSync).toHaveBeenCalledTimes(1));
     await waitFor(() => expect(apiMocks.listRepositories).toHaveBeenCalledTimes(2));
     expect(await screen.findByText("vitejs/vite")).toBeInTheDocument();
+  });
+
+  it("requests manual sync through sync supervisor and refreshes sync center", async () => {
+    const user = userEvent.setup();
+    apiMocks.hasTauriRuntime.mockReturnValue(true);
+    apiMocks.getSettings.mockResolvedValue(connectedSettings);
+    apiMocks.getDashboard.mockResolvedValue(connectedDashboard);
+    apiMocks.getSyncCenter
+      .mockResolvedValueOnce(syncCenterPayload)
+      .mockResolvedValueOnce({
+        current: {
+          id: 10,
+          trigger_source: "manual",
+          status: "running",
+          stage: "fetching_stars",
+          pages_fetched: 1,
+          starred_seen: 12,
+          repositories_upserted: 12,
+          repositories_unstarred: 0,
+          repositories_metadata_updated: 0,
+          analysis_tasks_enqueued: 3,
+          starred_added: 1,
+          error_message: null,
+          started_at: "2026-04-22T10:00:00Z",
+          finished_at: null,
+          changes: [],
+        },
+        latest: null,
+        history: [],
+      });
+    apiMocks.requestGitHubStarSync.mockResolvedValue({
+      accepted: true,
+      current_run_id: 10,
+      message: "Sync started",
+    });
+
+    render(<App />);
+
+    await user.click(await screen.findByRole("button", { name: "Sync now" }));
+
+    await waitFor(() => expect(apiMocks.requestGitHubStarSync).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(apiMocks.getSyncCenter.mock.calls.length).toBeGreaterThanOrEqual(2));
   });
 
   it("still allows locale switching while settings is a standalone view", async () => {

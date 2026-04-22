@@ -836,7 +836,148 @@ zhTasks["tasks"] = {
 const enTasksObject = enTasks["tasks"] as Record<string, unknown>;
 enTasksObject["runtimeUnavailable"] = "Task center is available in the Tauri desktop app.";
 enTasksObject["task"] = "Task";
+enTasksObject["type"] = "Task Type";
+enTasksObject["details"] = "Details";
 
 const zhTasksObject = zhTasks["tasks"] as Record<string, unknown>;
 zhTasksObject["runtimeUnavailable"] = "\u4efb\u52a1\u4e2d\u5fc3\u4ec5\u5728 Tauri \u684c\u9762\u5e94\u7528\u4e2d\u53ef\u7528\u3002";
 zhTasksObject["task"] = "任务";
+zhTasksObject["type"] = "任务类型";
+zhTasksObject["details"] = "详情";
+const enSync = resources.en.translation as Record<string, unknown>;
+enSync["sync"] = {
+  title: "Sync center",
+  description: "Review the latest sync result and inspect prior runs.",
+  requestSync: "Sync now",
+  requesting: "Syncing...",
+  current: {
+    title: "Current run",
+    badge: "Running",
+  },
+  latest: {
+    title: "Latest run",
+  },
+  history: {
+    title: "History",
+    count: "{{count}} runs",
+    empty: "No sync history yet.",
+    runLabel: "History run {{id}}",
+  },
+  run: {
+    empty: "No sync run selected.",
+    stage: "Stage",
+    startedAt: "Started at",
+    finishedAt: "Finished at",
+    changes: "Changes",
+    changeCount: "{{count}} changes",
+    repositories: "Repository changes",
+    repositorySummary: "{{upserted}} updated, {{removed}} removed",
+    error: "Error",
+    noError: "No error",
+    open: "In progress",
+  },
+  changes: {
+    title: "Changes",
+    empty: "No repository changes recorded.",
+  },
+  statuses: {
+    pending: "Pending",
+    running: "Running",
+    succeeded: "Succeeded",
+    failed: "Failed",
+    interrupted: "Interrupted",
+  },
+  stages: {
+    preparing: "Preparing",
+    fetching_user: "Fetching user",
+    fetching_stars: "Fetching stars",
+    reconciling: "Reconciling",
+    queueing_analysis: "Queueing analysis",
+    completed: "Completed",
+    failed: "Failed",
+  },
+  changeKinds: {
+    starred_added: "Star added",
+    starred_removed: "Star removed",
+    metadata_updated: "Metadata updated",
+  },
+};
+
+const zhSync = resources["zh-CN"].translation as Record<string, unknown>;
+zhSync["sync"] = {
+  title: "同步中心",
+  description: "查看最近一次同步结果，并展开历史运行细节。",
+  requestSync: "立即同步",
+  requesting: "同步中...",
+  current: {
+    title: "当前运行",
+    badge: "运行中",
+  },
+  latest: {
+    title: "最近结果",
+  },
+  history: {
+    title: "历史记录",
+    count: "{{count}} 次运行",
+    empty: "暂无同步历史。",
+    runLabel: "历史运行 {{id}}",
+  },
+  run: {
+    empty: "未选择同步记录。",
+    stage: "阶段",
+    startedAt: "开始时间",
+    finishedAt: "结束时间",
+    changes: "变更",
+    changeCount: "{{count}} 项变更",
+    repositories: "仓库变更",
+    repositorySummary: "{{upserted}} 个更新，{{removed}} 个移除",
+    error: "错误",
+    noError: "无错误",
+    open: "进行中",
+  },
+  changes: {
+    title: "变更明细",
+    empty: "暂无仓库变更记录。",
+  },
+  statuses: {
+    pending: "等待中",
+    running: "运行中",
+    succeeded: "成功",
+    failed: "失败",
+    interrupted: "已中断",
+  },
+  stages: {
+    preparing: "准备中",
+    fetching_user: "获取用户",
+    fetching_stars: "获取 Star",
+    reconciling: "同步对账",
+    queueing_analysis: "排队分析",
+    completed: "已完成",
+    failed: "失败",
+  },
+  changeKinds: {
+    starred_added: "已新增 Star",
+    starred_removed: "已移除 Star",
+    metadata_updated: "元数据已更新",
+  },
+};
+
+const enBrowseTopicFilters = (
+  (resources.en.translation as Record<string, unknown>)["browse"] as Record<string, unknown>
+)["filters"] as Record<string, unknown>;
+enBrowseTopicFilters["topicSearch"] = "Search topics";
+enBrowseTopicFilters["topicSearchPlaceholder"] = "Type to find topics";
+enBrowseTopicFilters["topicMatches"] = "Matching topics";
+
+const zhBrowseTopicFilters = (
+  (resources["zh-CN"].translation as Record<string, unknown>)["browse"] as Record<string, unknown>
+)["filters"] as Record<string, unknown>;
+zhBrowseTopicFilters["topicSearch"] = "搜索主题";
+zhBrowseTopicFilters["topicSearchPlaceholder"] = "输入后筛选主题";
+zhBrowseTopicFilters["topicMatches"] = "匹配主题";
+
+const enFinderHints = (resources.en.translation as Record<string, unknown>)["finder"] as Record<string, unknown>;
+enFinderHints["fallbackExpansionUsed"] = "English query expansion improved this Chinese search.";
+
+const zhFinderHints = (resources["zh-CN"].translation as Record<string, unknown>)["finder"] as Record<string, unknown>;
+zhFinderHints["fallbackExpansionUsed"] = "英文查询扩展提升了这次中文搜索的召回效果。";

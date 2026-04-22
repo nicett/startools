@@ -76,11 +76,13 @@ export function TaskCenterPage({
       {!isLoading && !errorMessage && payload ? (
         payload.items.length > 0 ? (
           <div className="overflow-x-auto rounded-md border">
-            <table className="min-w-[900px] w-full border-separate border-spacing-0 text-sm">
+            <table className="min-w-[1180px] w-full border-separate border-spacing-0 text-sm">
               <thead>
                 <tr className="border-b bg-muted/30 text-left text-xs uppercase tracking-wide text-muted-foreground">
-                  <Th className="min-w-[360px]">{t("tasks.task")}</Th>
+                  <Th className="min-w-[220px]">{t("tasks.task")}</Th>
+                  <Th className="min-w-[160px]">{t("tasks.type")}</Th>
                   <Th className="min-w-[140px]">{t("tasks.status")}</Th>
+                  <Th className="min-w-[240px]">{t("tasks.details")}</Th>
                   <Th className="min-w-[180px]">{t("tasks.updatedAt")}</Th>
                   <Th className="min-w-[320px]">{t("tasks.lastError")}</Th>
                 </tr>
@@ -88,15 +90,21 @@ export function TaskCenterPage({
               <tbody>
                 {payload.items.map((item) => (
                   <tr key={item.task_id} className="border-b align-top last:border-b-0">
-                    <Td className="min-w-[360px]">
+                    <Td className="min-w-[220px]">
                       <div className="grid gap-1">
-                        <div className="font-medium text-foreground">{item.task_label}</div>
+                        <div className="font-medium text-foreground">{item.repository_full_name ?? t("tasks.repositoryFallback")}</div>
+                        <div className="text-xs text-muted-foreground">{item.task_kind}</div>
+                      </div>
+                    </Td>
+                    <Td className="min-w-[160px]">{item.task_label}</Td>
+                    <Td className="min-w-[140px]">{statusLabel(item.status, t)}</Td>
+                    <Td className="min-w-[240px]">
+                      <div className="grid gap-1">
                         <div className="text-xs text-muted-foreground">
-                          {item.repository_full_name ?? t("tasks.repositoryFallback")}
+                          {item.task_detail}
                         </div>
                       </div>
                     </Td>
-                    <Td className="min-w-[140px]">{statusLabel(item.status, t)}</Td>
                     <Td className="min-w-[180px]">{item.updated_at}</Td>
                     <Td className="min-w-[320px]">
                       <span className={item.last_error ? "text-destructive" : "text-muted-foreground"}>

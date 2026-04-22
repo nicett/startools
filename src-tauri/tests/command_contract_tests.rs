@@ -1,10 +1,11 @@
 use startools_lib::commands::{
-    analyze_repository_payload, get_repository_detail_payload, list_repositories_payload,
-    load_dashboard_payload, load_settings_payload, AiFinderCandidatePayload, AiFinderInput,
-    AiFinderPayload, AiFinderReasonGroupPayload, AnalyzeRepositoryPayload, ChatTestPayload,
-    DashboardPayload, RepositoryDetailPayload, RepositoryListInput, RepositoryListItemPayload,
-    RepositoryListPayload, SettingsPayload, TaskCenterItemPayload, TaskCenterOverviewPayload,
-    TaskCenterPayload,
+    analyze_repository_payload, get_repository_detail_payload, get_task_center_payload,
+    list_repositories_payload, load_dashboard_payload, load_settings_payload,
+    AiFinderCandidatePayload, AiFinderInput, AiFinderPayload, AiFinderReasonGroupPayload,
+    AnalyzeRepositoryPayload, ChatTestPayload, DashboardPayload, RepositoryDetailPayload,
+    RepositoryListInput, RepositoryListItemPayload, RepositoryListPayload, SettingsPayload,
+    SyncCenterPayload, SyncRequestPayload, TaskCenterInput, TaskCenterItemPayload,
+    TaskCenterOverviewPayload, TaskCenterPayload,
 };
 use startools_lib::domain::TaskKind;
 use startools_lib::search::ai_finder::run_ai_finder_payload;
@@ -134,6 +135,7 @@ fn task_center_payload_serializes_expected_keys() {
             task_id: 99,
             task_kind: "analyze_repo".to_string(),
             task_label: "Analyze Repository".to_string(),
+            task_detail: "octo/startools".to_string(),
             repository_id: Some(7),
             repository_full_name: Some("octo/startools".to_string()),
             status: "failed".to_string(),
@@ -172,6 +174,7 @@ fn task_center_payload_serializes_expected_keys() {
             "repository_full_name",
             "repository_id",
             "status",
+            "task_detail",
             "task_id",
             "task_kind",
             "task_label",
@@ -180,6 +183,114 @@ fn task_center_payload_serializes_expected_keys() {
     );
     assert_eq!(json["overview"]["active_stage_label"], "Running");
     assert_eq!(json["items"][0]["task_label"], "Analyze Repository");
+}
+
+#[tokio::test]
+async fn task_center_excludes_sync_tasks_and_includes_details() {
+    let db = Db::in_memory().await.unwrap();
+    let account_id = db.upsert_account("octo", "token").await.unwrap();
+    let repository_id = db
+        .upsert_repository(sample_repository_input(
+            account_id,
+            101,
+            "octo",
+            "startools",
+        ))
+        .await
+        .unwrap();
+
+    db.enqueue_task(NewTask {
+        kind: TaskKind::SyncStars,
+        payload: serde_json::json!({}),
+    })
+    .await
+    .unwrap();
+
+    let analyze_task_id = db
+        .enqueue_task(NewTask {
+            kind: TaskKind::AnalyzeRepo,
+            payload: serde_json::json!({ "repository_id": repository_id }),
+        })
+        .await
+        .unwrap();
+
+    let payload = get_task_center_payload(
+        &db,
+        TaskCenterInput {
+            filter: "all".to_string(),
+        },
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(payload.overview.running_count, 0);
+    assert_eq!(payload.overview.pending_count, 1);
+    assert_eq!(payload.overview.failed_count, 0);
+    assert_eq!(payload.items.len(), 1);
+
+    let item = payload
+        .items
+        .iter()
+        .find(|item| item.task_id == analyze_task_id)
+        .unwrap();
+    assert_eq!(item.task_kind, "analyze_repo");
+    assert_eq!(item.task_detail, "Analyze repository: octo/startools");
+
+    let json = serde_json::to_value(item).unwrap();
+    let item_keys: std::collections::BTreeSet<_> = json
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect();
+
+    assert_eq!(
+        item_keys,
+        std::collections::BTreeSet::from([
+            "last_error",
+            "repository_full_name",
+            "repository_id",
+            "status",
+            "task_detail",
+            "task_id",
+            "task_kind",
+            "task_label",
+            "updated_at",
+        ])
+    );
+    assert_eq!(json["task_detail"], "Analyze repository: octo/startools");
+}
+
+#[test]
+fn sync_center_payload_serializes_expected_keys() {
+    let payload = SyncCenterPayload {
+        current: None,
+        latest: None,
+        history: vec![],
+    };
+
+    let json = serde_json::to_value(payload).unwrap();
+    let keys: std::collections::BTreeSet<_> =
+        json.as_object().unwrap().keys().map(String::as_str).collect();
+
+    assert_eq!(
+        keys,
+        std::collections::BTreeSet::from(["current", "history", "latest"])
+    );
+}
+
+#[test]
+fn sync_request_payload_serializes_singleton_response() {
+    let payload = SyncRequestPayload {
+        accepted: false,
+        current_run_id: Some(42),
+        message: "Sync is already running".to_string(),
+    };
+
+    let json = serde_json::to_value(payload).unwrap();
+    assert_eq!(json["accepted"], false);
+    assert_eq!(json["current_run_id"], 42);
+    assert_eq!(json["message"], "Sync is already running");
 }
 
 #[test]
@@ -379,6 +490,8 @@ fn ai_finder_input_deserializes_frontend_payload_shape() {
 fn ai_finder_payload_serializes_expected_keys() {
     let payload = AiFinderPayload {
         search_mode: "basic".to_string(),
+        query_expansion_used: true,
+        expanded_query: Some("framework agnostic ui primitives components".to_string()),
         candidates: vec![AiFinderCandidatePayload {
             id: 7,
             full_name: "tauri-apps/tauri".to_string(),
@@ -410,7 +523,12 @@ fn ai_finder_payload_serializes_expected_keys() {
 
     assert_eq!(
         keys,
-        std::collections::BTreeSet::from(["candidates", "search_mode",])
+        std::collections::BTreeSet::from([
+            "candidates",
+            "expanded_query",
+            "query_expansion_used",
+            "search_mode",
+        ])
     );
     assert_eq!(
         candidate_keys,
@@ -431,6 +549,11 @@ fn ai_finder_payload_serializes_expected_keys() {
             "starred_at",
             "topics",
         ])
+    );
+    assert_eq!(json["query_expansion_used"], true);
+    assert_eq!(
+        json["expanded_query"],
+        "framework agnostic ui primitives components"
     );
     assert_eq!(json["search_mode"], "basic");
     assert_eq!(json["candidates"][0]["full_name"], "tauri-apps/tauri");

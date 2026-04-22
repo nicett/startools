@@ -48,6 +48,7 @@ export interface TaskCenterItem {
   task_id: number;
   task_kind: string;
   task_label: string;
+  task_detail: string;
   repository_id: number | null;
   repository_full_name: string | null;
   status: "pending" | "running" | "failed" | "succeeded" | "paused";
@@ -195,6 +196,8 @@ export interface AiFinderCandidate extends RepositoryListItem {
 export interface AiFinderPayload {
   search_mode: string;
   candidates: AiFinderCandidate[];
+  query_expansion_used?: boolean;
+  expanded_query?: string | null;
 }
 
 export interface SyncStarsResult {
@@ -208,6 +211,62 @@ export interface SyncStarsResult {
 export interface GitHubLoginPayload {
   github_login: string;
   sync: SyncStarsResult;
+}
+
+export type SyncTriggerSource = "startup" | "manual";
+
+export type SyncRunStatus =
+  | "pending"
+  | "running"
+  | "succeeded"
+  | "failed"
+  | "interrupted";
+
+export type SyncRunStage =
+  | "preparing"
+  | "fetching_user"
+  | "fetching_stars"
+  | "reconciling"
+  | "queueing_analysis"
+  | "completed"
+  | "failed";
+
+export interface SyncRunChange {
+  repository_id: number | null;
+  github_id: number;
+  repository_full_name: string;
+  change_kind: "starred_added" | "starred_removed" | "metadata_updated";
+  change_summary: string;
+}
+
+export interface SyncRun {
+  id: number;
+  trigger_source: SyncTriggerSource;
+  status: SyncRunStatus;
+  stage: SyncRunStage;
+  pages_fetched: number;
+  starred_seen: number;
+  repositories_upserted: number;
+  repositories_unstarred: number;
+  repositories_metadata_updated: number;
+  analysis_tasks_enqueued: number;
+  starred_added: number;
+  error_message: string | null;
+  started_at: string;
+  finished_at: string | null;
+  changes: SyncRunChange[];
+}
+
+export interface SyncCenterPayload {
+  current: SyncRun | null;
+  latest: SyncRun | null;
+  history: SyncRun[];
+}
+
+export interface SyncRequestPayload {
+  accepted: boolean;
+  current_run_id: number | null;
+  message: string;
 }
 
 export interface SearchResultItem {

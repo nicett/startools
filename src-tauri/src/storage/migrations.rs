@@ -150,6 +150,50 @@ pub async fn run(pool: &SqlitePool) -> AppResult<()> {
             output_price_per_million REAL,
             created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
         )"#,
+        r#"CREATE TABLE IF NOT EXISTS sync_runs (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            trigger_source TEXT NOT NULL CHECK (trigger_source IN ('startup', 'manual')),
+            status TEXT NOT NULL CHECK (status IN ('pending', 'running', 'succeeded', 'failed', 'interrupted')),
+            stage TEXT NOT NULL CHECK (stage IN (
+                'preparing',
+                'fetching_user',
+                'fetching_stars',
+                'reconciling',
+                'queueing_analysis',
+                'completed',
+                'failed'
+            )),
+            pages_fetched INTEGER NOT NULL DEFAULT 0,
+            starred_seen INTEGER NOT NULL DEFAULT 0,
+            repositories_upserted INTEGER NOT NULL DEFAULT 0,
+            repositories_unstarred INTEGER NOT NULL DEFAULT 0,
+            repositories_metadata_updated INTEGER NOT NULL DEFAULT 0,
+            analysis_tasks_enqueued INTEGER NOT NULL DEFAULT 0,
+            summary_json TEXT,
+            error_message TEXT,
+            started_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            finished_at TEXT,
+            updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+        )"#,
+        r#"CREATE TABLE IF NOT EXISTS sync_run_changes (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            sync_run_id INTEGER NOT NULL,
+            repository_id INTEGER,
+            github_id INTEGER NOT NULL,
+            repository_full_name TEXT NOT NULL,
+            change_kind TEXT NOT NULL CHECK (change_kind IN (
+                'starred_added',
+                'starred_removed',
+                'metadata_updated'
+            )),
+            change_summary TEXT NOT NULL,
+            before_json TEXT,
+            after_json TEXT,
+            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            FOREIGN KEY(sync_run_id) REFERENCES sync_runs(id) ON DELETE CASCADE
+        )"#,
+        r#"CREATE INDEX IF NOT EXISTS idx_sync_runs_status_id ON sync_runs(status, id)"#,
+        r#"CREATE INDEX IF NOT EXISTS idx_sync_run_changes_run_id ON sync_run_changes(sync_run_id)"#,
         r#"CREATE TABLE IF NOT EXISTS tasks (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             kind TEXT NOT NULL CHECK (kind IN (
@@ -447,3 +491,4 @@ async fn ensure_task_kind_constraint(pool: &SqlitePool) -> AppResult<()> {
 
     Ok(())
 }
+

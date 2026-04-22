@@ -32,15 +32,30 @@ pub fn run() {
                 vector_db_path.to_string_lossy().into_owned(),
             );
             spawn_repository_task_worker(state.clone());
+            let startup_state = state.clone();
+            tauri::async_runtime::spawn(async move {
+                if let Err(error) = startup_state.sync_supervisor.recover_interrupted_runs().await {
+                    eprintln!("recover sync runs failed: {error}");
+                }
+                if let Err(error) = startup_state
+                    .sync_supervisor
+                    .request_sync(storage::SyncTriggerSource::Startup)
+                    .await
+                {
+                    eprintln!("startup sync request skipped: {error}");
+                }
+            });
             app.manage(state);
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
             commands::get_dashboard,
             commands::get_task_center,
+            commands::get_sync_center,
             commands::get_settings,
             commands::save_settings,
             commands::start_github_login,
+            commands::request_github_star_sync,
             commands::sync_github_stars,
             commands::test_chat_model,
             commands::analyze_first_star,

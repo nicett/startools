@@ -4,7 +4,39 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import "../../src/i18n";
 import i18n from "../i18n";
+import type { RepositoryListItem } from "../types";
 import { RepositoryBrowser } from "./RepositoryBrowser";
+
+const sampleRepositories: RepositoryListItem[] = [
+  {
+    id: 1,
+    full_name: "tauri-apps/tauri",
+    description: "Desktop apps",
+    primary_language: "Rust",
+    topics: ["desktop", "rust"],
+    starred_at: "2026-04-01T09:00:00Z",
+    pushed_at: "2026-04-15T10:00:00Z",
+    archived: false,
+    analysis_status: "ready",
+    quality_score: 91,
+    risk_level: "low",
+    ai_summary_snippet: "Desktop framework",
+  },
+  {
+    id: 2,
+    full_name: "vercel/next.js",
+    description: "React framework",
+    primary_language: "TypeScript",
+    topics: ["react", "web"],
+    starred_at: "2026-04-02T09:00:00Z",
+    pushed_at: "2026-04-16T10:00:00Z",
+    archived: false,
+    analysis_status: "pending",
+    quality_score: null,
+    risk_level: null,
+    ai_summary_snippet: null,
+  },
+];
 
 describe("RepositoryBrowser date filters", () => {
   afterEach(() => {
@@ -89,5 +121,42 @@ describe("RepositoryBrowser date filters", () => {
     expect(screen.getByLabelText("Starred from")).toHaveValue("");
     expect(screen.getByLabelText("Starred to")).toHaveValue("");
     expect(screen.getByLabelText("Active since")).toHaveValue("");
+  });
+
+  it("uses searchable topic filter instead of rendering every topic by default", async () => {
+    const user = userEvent.setup();
+    const onInputChange = vi.fn();
+    const repositories = [
+      ...sampleRepositories,
+      {
+        ...sampleRepositories[0],
+        id: 3,
+        full_name: "octo/large-topic-set",
+        topics: ["database", "desktop", "graphics", "machine-learning", "rust"],
+      },
+    ];
+
+    render(
+      <RepositoryBrowser
+        repositories={repositories}
+        total={repositories.length}
+        onInputChange={onInputChange}
+        onOpenRepository={() => undefined}
+      />,
+    );
+
+    expect(screen.queryByRole("button", { name: "machine-learning" })).not.toBeInTheDocument();
+
+    await user.type(screen.getByRole("searchbox", { name: "Search topics" }), "machine");
+    await user.click(screen.getByRole("button", { name: "machine-learning" }));
+
+    expect(onInputChange).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        topics: ["machine-learning"],
+      }),
+    );
+    expect(
+      screen.getAllByRole("button", { name: "Remove topic machine-learning" }).length,
+    ).toBeGreaterThan(0);
   });
 });

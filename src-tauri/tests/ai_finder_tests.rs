@@ -152,6 +152,12 @@ struct FakeVectorStore {
     hits: Vec<VectorSearchHit>,
 }
 
+#[derive(Clone, Default)]
+struct QueryCapturingVectorStore {
+    queries: Arc<Mutex<Vec<String>>>,
+    hits_by_query: std::collections::HashMap<String, Vec<VectorSearchHit>>,
+}
+
 #[async_trait]
 impl VectorStore for FakeVectorStore {
     async fn upsert_text(&self, input: VectorUpsert) -> AppResult<()> {
@@ -164,6 +170,28 @@ impl VectorStore for FakeVectorStore {
 
     async fn search(&self, _query: &str, limit: usize) -> AppResult<Vec<VectorSearchHit>> {
         Ok(self.hits.iter().take(limit).cloned().collect())
+    }
+}
+
+#[async_trait]
+impl VectorStore for QueryCapturingVectorStore {
+    async fn upsert_text(&self, _input: VectorUpsert) -> AppResult<()> {
+        Ok(())
+    }
+
+    async fn search(&self, query: &str, limit: usize) -> AppResult<Vec<VectorSearchHit>> {
+        self.queries
+            .lock()
+            .map_err(|err| AppError::Search(format!("capture query: {err}")))?
+            .push(query.to_string());
+        Ok(self
+            .hits_by_query
+            .get(query)
+            .cloned()
+            .unwrap_or_default()
+            .into_iter()
+            .take(limit)
+            .collect())
     }
 }
 
@@ -308,4 +336,52 @@ async fn ai_finder_can_return_semantic_matches_without_indexing_during_query() {
         .await
         .unwrap();
     assert!(docs.is_empty());
+}
+
+#[tokio::test]
+async fn chinese_ai_finder_uses_english_expansion_when_direct_results_are_empty() {
+    let db = seeded_db().await;
+    let account = db.current_account().await.unwrap().unwrap();
+    let repositories = db
+        .list_repositories(account.id, &RepositoryListInput::default())
+        .await
+        .unwrap();
+    let frameworkless_repository_id = repositories
+        .iter()
+        .find(|repository| repository.full_name == "octo/frameworkless-ui")
+        .map(|repository| repository.id)
+        .unwrap();
+
+    let expanded_query = "framework agnostic ui primitives components";
+    let mut hits_by_query = std::collections::HashMap::new();
+    hits_by_query.insert(
+        expanded_query.to_string(),
+        vec![VectorSearchHit {
+            vector_doc_id: format!("repository:{frameworkless_repository_id}:repo_analysis_summary"),
+            score: Some(0.91),
+        }],
+    );
+    let vector_store = QueryCapturingVectorStore {
+        queries: Arc::new(Mutex::new(Vec::new())),
+        hits_by_query,
+    };
+
+    let payload = run_ai_finder_payload_with_vector_store(
+        &db,
+        AiFinderInput {
+            query: "无框架界面组件".to_string(),
+            clarification_answer: None,
+        },
+        Some(&vector_store),
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(payload.candidates[0].full_name, "octo/frameworkless-ui");
+    assert!(payload.query_expansion_used);
+    assert_eq!(payload.expanded_query.as_deref(), Some(expanded_query));
+
+    let queries = vector_store.queries.lock().unwrap();
+    assert_eq!(queries[0], "无框架界面组件");
+    assert_eq!(queries[1], expanded_query);
 }

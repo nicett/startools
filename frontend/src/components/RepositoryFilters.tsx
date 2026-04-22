@@ -1,4 +1,5 @@
 import { Archive, CheckCircle2, CircleDashed, X } from "lucide-react";
+import { useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 
 import type { RepositoryAnalysisStatus } from "../types";
@@ -107,7 +108,7 @@ export function RepositoryFilters({
         onToggle={onToggleLanguage}
       />
 
-      <FilterChipGroup
+      <SearchableTopicFilter
         emptyLabel={t("browse.filters.noTopics")}
         label={t("browse.filters.topics")}
         options={availableTopics}
@@ -189,6 +190,92 @@ function FilterChipGroup({
       ) : (
         <p className="text-sm text-muted-foreground">{emptyLabel}</p>
       )}
+    </div>
+  );
+}
+
+function SearchableTopicFilter({
+  emptyLabel,
+  label,
+  options,
+  selectedOptions,
+  onToggle,
+}: {
+  emptyLabel: string;
+  label: string;
+  options: string[];
+  selectedOptions: string[];
+  onToggle: (value: string) => void;
+}) {
+  const { t } = useTranslation();
+  const [query, setQuery] = useState("");
+  const normalizedQuery = query.trim().toLowerCase();
+  const matches = useMemo(() => {
+    if (!normalizedQuery) {
+      return [];
+    }
+
+    return options
+      .filter((option) => option.toLowerCase().includes(normalizedQuery))
+      .slice(0, 20);
+  }, [normalizedQuery, options]);
+
+  return (
+    <div className="grid gap-2">
+      <p className="text-sm text-muted-foreground">{label}</p>
+      <input
+        aria-label={t("browse.filters.topicSearch")}
+        className="min-h-10 rounded-md border bg-background px-3 text-sm"
+        onChange={(event) => setQuery(event.target.value)}
+        placeholder={t("browse.filters.topicSearchPlaceholder")}
+        type="search"
+        value={query}
+      />
+      {selectedOptions.length > 0 ? (
+        <div className="flex flex-wrap gap-2">
+          {selectedOptions.map((option) => (
+            <button
+              aria-label={t("browse.activeFilters.removeTopic", { value: option })}
+              aria-pressed="true"
+              className={`${chipClassName} ${activeChipClassName}`}
+              key={option}
+              onClick={() => onToggle(option)}
+              type="button"
+            >
+              <CheckCircle2 className="mr-1 h-3.5 w-3.5" />
+              <span>{option}</span>
+              <X className="ml-1 h-3.5 w-3.5" />
+            </button>
+          ))}
+        </div>
+      ) : null}
+      {normalizedQuery ? (
+        matches.length > 0 ? (
+          <div aria-label={t("browse.filters.topicMatches")} className="flex flex-wrap gap-2">
+            {matches.map((option) => {
+              const selected = selectedOptions.includes(option);
+              return (
+                <button
+                  aria-pressed={selected}
+                  className={`${chipClassName} ${selected ? activeChipClassName : ""}`}
+                  key={option}
+                  onClick={() => onToggle(option)}
+                  type="button"
+                >
+                  {selected ? (
+                    <CheckCircle2 className="mr-1 h-3.5 w-3.5" />
+                  ) : (
+                    <CircleDashed className="mr-1 h-3.5 w-3.5" />
+                  )}
+                  <span>{option}</span>
+                </button>
+              );
+            })}
+          </div>
+        ) : (
+          <p className="text-sm text-muted-foreground">{emptyLabel}</p>
+        )
+      ) : null}
     </div>
   );
 }

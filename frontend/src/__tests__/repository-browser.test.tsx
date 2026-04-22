@@ -81,15 +81,16 @@ test("renders language and topic filters and shows removable active chips", asyn
   );
 
   await user.click(screen.getByRole("button", { name: "Rust" }));
+  await user.type(screen.getByRole("searchbox", { name: "Search topics" }), "desktop");
   await user.click(screen.getByRole("button", { name: "desktop" }));
 
   expect(screen.getByRole("button", { name: "Remove language Rust" })).toBeInTheDocument();
-  expect(screen.getByRole("button", { name: "Remove topic desktop" })).toBeInTheDocument();
+  expect(screen.getAllByRole("button", { name: "Remove topic desktop" }).length).toBeGreaterThan(0);
 
   await user.click(screen.getByRole("button", { name: "Remove language Rust" }));
 
   expect(screen.queryByRole("button", { name: "Remove language Rust" })).not.toBeInTheDocument();
-  expect(screen.getByRole("button", { name: "Remove topic desktop" })).toBeInTheDocument();
+  expect(screen.getAllByRole("button", { name: "Remove topic desktop" }).length).toBeGreaterThan(0);
 });
 
 test("updates browse input state when query, filters, and sort change", async () => {
@@ -108,6 +109,7 @@ test("updates browse input state when query, filters, and sort change", async ()
   await user.type(screen.getByRole("searchbox", { name: "Search repositories" }), "desktop");
   await user.selectOptions(screen.getByLabelText("Analysis status"), "ready");
   await user.click(screen.getByRole("button", { name: "Rust" }));
+  await user.type(screen.getByRole("searchbox", { name: "Search topics" }), "desktop");
   await user.click(screen.getByRole("button", { name: "desktop" }));
   await user.click(screen.getByRole("checkbox", { name: "Archived only" }));
   await user.selectOptions(screen.getByLabelText("Sort repositories"), "recently_active");
@@ -148,6 +150,7 @@ test("keeps known language and topic options after results narrow", async () => 
   );
 
   expect(screen.getByRole("button", { name: "TypeScript" })).toBeInTheDocument();
+  await user.type(screen.getByRole("searchbox", { name: "Search topics" }), "front");
   expect(screen.getByRole("button", { name: "frontend" })).toBeInTheDocument();
   expect(screen.getByRole("button", { name: "Remove language Rust" })).toBeInTheDocument();
 });

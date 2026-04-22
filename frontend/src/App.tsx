@@ -7,6 +7,7 @@ import { RepositoryBrowser } from "./components/RepositoryBrowser";
 import { RepositoryDetailPage } from "./components/RepositoryDetailPage";
 import { TaskCenterPage } from "./components/TaskCenterPage";
 import { SettingsPage } from "./components/SettingsPage";
+import { SyncCenter } from "./components/SyncCenter";
 import { WorkspaceToolbarStatus } from "./components/WorkspaceToolbarStatus";
 import { normalizeLocale, persistLocale, type AppLocale } from "./i18n/locale";
 import {
@@ -14,14 +15,15 @@ import {
   analyzeRepository,
   getDashboard,
   getRepositoryDetail,
+  getSyncCenter,
   getTaskCenter,
   getSettings,
   hasTauriRuntime,
   listRepositories,
+  requestGitHubStarSync,
   runAiFinder,
   saveSettings,
   startGitHubLogin,
-  syncGitHubStars,
   testChatModel,
 } from "./lib/api";
 import type {
@@ -31,6 +33,7 @@ import type {
   RepositoryListItem,
   SaveSettingsInput,
   SettingsPayload,
+  SyncCenterPayload,
   TaskCenterFilter,
   TaskCenterPayload,
 } from "./types";
@@ -92,6 +95,10 @@ export function App() {
   const [taskCenterPayload, setTaskCenterPayload] = useState<TaskCenterPayload | null>(null);
   const [isTaskCenterLoading, setIsTaskCenterLoading] = useState(false);
   const [taskCenterErrorMessage, setTaskCenterErrorMessage] = useState<string | null>(null);
+  const [syncCenterPayload, setSyncCenterPayload] = useState<SyncCenterPayload | null>(null);
+  const [isSyncCenterLoading, setIsSyncCenterLoading] = useState(false);
+  const [syncCenterErrorMessage, setSyncCenterErrorMessage] = useState<string | null>(null);
+  const [syncCenterReloadVersion, setSyncCenterReloadVersion] = useState(0);
   const [browseInput, setBrowseInput] = useState<RepositoryListInput>(defaultBrowseInput);
   const [browseRepositories, setBrowseRepositories] = useState<RepositoryListItem[]>([]);
   const [browseTotal, setBrowseTotal] = useState(0);
@@ -109,7 +116,6 @@ export function App() {
     key: "app.homeShellStatus",
   });
   const [isSigningIn, setIsSigningIn] = useState(false);
-  const [isSyncing, setIsSyncing] = useState(false);
   const [isSavingAiSettings, setIsSavingAiSettings] = useState(false);
   const [isTestingChat, setIsTestingChat] = useState(false);
   const [isAnalyzingFirstStar, setIsAnalyzingFirstStar] = useState(false);
@@ -130,6 +136,7 @@ export function App() {
   const toolbarCurrentStage =
     shouldHideToolbarStage ? null : formattedCurrentStage;
   const toolbarStatusMessage = shouldHideToolbarStatusMessage ? null : formattedStatusMessage;
+  const isSyncing = syncCenterPayload?.current?.status === "running";
 
   useEffect(() => {
     if (!tauriRuntime) {
@@ -213,6 +220,53 @@ export function App() {
   }, [browseInput, browseReloadVersion, homeMode, tauriRuntime]);
 
   useEffect(() => {
+    if (!tauriRuntime) {
+      setSyncCenterPayload(null);
+      setSyncCenterErrorMessage(null);
+      setIsSyncCenterLoading(false);
+      return;
+    }
+
+    let cancelled = false;
+    let timer: number | null = null;
+
+    setIsSyncCenterLoading(true);
+    setSyncCenterErrorMessage(null);
+
+    void (async () => {
+      try {
+        const payload = await getSyncCenter();
+        if (cancelled) {
+          return;
+        }
+        setSyncCenterPayload(payload);
+        if (payload.current?.status === "running") {
+          timer = window.setTimeout(() => {
+            setSyncCenterReloadVersion((version) => version + 1);
+          }, 2000);
+        }
+      } catch (error) {
+        if (cancelled) {
+          return;
+        }
+        setSyncCenterPayload(null);
+        setSyncCenterErrorMessage(getErrorMessage(error));
+      } finally {
+        if (!cancelled) {
+          setIsSyncCenterLoading(false);
+        }
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+      if (timer) {
+        window.clearTimeout(timer);
+      }
+    };
+  }, [syncCenterReloadVersion, tauriRuntime]);
+
+  useEffect(() => {
     if (activeView !== "tasks") {
       return;
     }
@@ -267,6 +321,17 @@ export function App() {
     setDashboard(nextDashboard);
   }
 
+  const refreshSyncCenter = useCallback(async () => {
+    if (!tauriRuntime) {
+      return null;
+    }
+
+    const payload = await getSyncCenter();
+    setSyncCenterPayload(payload);
+    setSyncCenterErrorMessage(null);
+    return payload;
+  }, [tauriRuntime]);
+
   async function handleLocaleChange(locale: AppLocale) {
     persistLocale(locale);
     await i18n.changeLanguage(locale);
@@ -315,7 +380,10 @@ export function App() {
     setStatusMessage({ key: "app.openingGithubBrowser" });
     try {
       const result = await startGitHubLogin();
-      await refreshLocalState();
+      const [, syncPayload] = await Promise.all([refreshLocalState(), refreshSyncCenter()]);
+      if (syncPayload?.current?.status === "running") {
+        setSyncCenterReloadVersion((version) => version + 1);
+      }
       setCurrentStage({ key: "app.githubStarsSynced", values: { login: result.github_login } });
       setStatusMessage({
         key: "app.githubSyncSummary",
@@ -339,26 +407,20 @@ export function App() {
       return;
     }
 
-    setIsSyncing(true);
     setCurrentStage({ key: "app.syncingGithubStars" });
     setStatusMessage(null);
     try {
-      const result = await syncGitHubStars();
-      await refreshLocalState();
-      setCurrentStage({ key: "app.githubSyncComplete" });
-      setStatusMessage({
-        key: "app.githubSyncQueued",
-        values: {
-          repositoriesUpserted: result.repositories_upserted,
-          analysisTasksEnqueued: result.analysis_tasks_enqueued,
-        },
-      });
+      const result = await requestGitHubStarSync();
+      const [, syncPayload] = await Promise.all([refreshLocalState(), refreshSyncCenter()]);
+      if (syncPayload?.current?.status === "running") {
+        setSyncCenterReloadVersion((version) => version + 1);
+      }
+      setCurrentStage({ key: "app.syncingGithubStars" });
+      setStatusMessage(result.message);
       reloadBrowseResultsIfActive();
     } catch (error) {
       setStatusMessage(getErrorMessage(error));
       setCurrentStage({ key: "app.githubSyncFailed" });
-    } finally {
-      setIsSyncing(false);
     }
   }
 
@@ -619,7 +681,15 @@ export function App() {
             aria-label="Workspace content"
             className="min-h-0 flex-1 overflow-y-auto px-4 py-4 lg:px-6"
           >
-            <div className="mx-auto grid max-w-7xl gap-6">
+            <div className="grid w-full gap-6">
+              {tauriRuntime ? (
+                <SyncCenter
+                  errorMessage={syncCenterErrorMessage}
+                  isLoading={isSyncCenterLoading}
+                  onRequestSync={handleSyncStars}
+                  payload={syncCenterPayload}
+                />
+              ) : null}
               {isSettingsOpen ? (
                 <section className="grid min-w-0 gap-4" id="settings-panel">
                   <SettingsPage

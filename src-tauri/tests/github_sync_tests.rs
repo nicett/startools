@@ -110,6 +110,7 @@ async fn sync_starred_repositories_paginates_upserts_and_marks_missing_starred_s
     assert_eq!(result.starred_seen, 1);
     assert_eq!(result.repositories_upserted, 1);
     assert_eq!(result.repositories_unstarred, 1);
+    assert_eq!(result.repositories_added, 1);
     assert_eq!(result.analysis_tasks_enqueued, 1);
 
     let active: (i64,) = sqlx::query_as(
@@ -192,6 +193,115 @@ async fn sync_starred_repositories_paginates_upserts_and_marks_missing_starred_s
     assert!(requests[1].starts_with("GET /user/starred?per_page=100&page=1 HTTP/1.1"));
     assert!(requests[2].starts_with("GET /user/starred?per_page=100&page=2 HTTP/1.1"));
     assert!(requests[1].contains("accept: application/vnd.github.star+json"));
+}
+
+#[tokio::test]
+async fn sync_starred_repositories_reports_added_removed_and_metadata_updated_changes() {
+    let db = Db::in_memory().await.unwrap();
+    let account_id = db.upsert_account("octo", "token-123").await.unwrap();
+
+    db.upsert_repository(sample_repository_input(account_id, 201, "octo", "existing"))
+        .await
+        .unwrap();
+    db.upsert_repository(sample_repository_input(account_id, 202, "octo", "removed"))
+        .await
+        .unwrap();
+
+    let server = MultiRequestServer::spawn(vec![
+        ResponseSpec::json(200, json!({ "login": "octo" })),
+        ResponseSpec::json(
+            200,
+            json!([
+                {
+                    "starred_at": "2026-04-01T10:00:00Z",
+                    "repo": {
+                        "id": 201,
+                        "name": "existing",
+                        "full_name": "octo/existing",
+                        "owner": { "login": "octo", "type": "User" },
+                        "description": "Updated description",
+                        "language": "Rust",
+                        "stargazers_count": 999,
+                        "forks_count": 10,
+                        "watchers_count": 999,
+                        "html_url": "https://github.com/octo/existing",
+                        "topics": ["desktop"],
+                        "created_at": "2025-01-01T00:00:00Z",
+                        "updated_at": "2026-01-01T00:00:00Z"
+                    }
+                },
+                {
+                    "starred_at": "2026-04-01T10:00:00Z",
+                    "repo": {
+                        "id": 203,
+                        "name": "new",
+                        "full_name": "octo/new",
+                        "owner": { "login": "octo", "type": "User" },
+                        "description": "New repository",
+                        "language": "TypeScript",
+                        "stargazers_count": 5,
+                        "forks_count": 1,
+                        "watchers_count": 5,
+                        "html_url": "https://github.com/octo/new",
+                        "topics": ["ui"],
+                        "created_at": "2025-01-02T00:00:00Z",
+                        "updated_at": "2026-01-02T00:00:00Z"
+                    }
+                }
+            ]),
+        ),
+        ResponseSpec::json(200, json!([])),
+    ]);
+    let client = GitHubClient::with_base_url("token-123".to_string(), server.url());
+
+    let result = sync_starred_repositories(&db, &client).await.unwrap();
+
+    assert_eq!(result.repositories_added, 1);
+    assert_eq!(result.repositories_unstarred, 1);
+    assert_eq!(result.repositories_metadata_updated, 1);
+}
+
+#[tokio::test]
+async fn sync_starred_repositories_counts_watchers_count_changes_as_metadata_updates() {
+    let db = Db::in_memory().await.unwrap();
+    let account_id = db.upsert_account("octo", "token-123").await.unwrap();
+
+    let mut existing = sample_repository_input(account_id, 204, "octo", "watched");
+    existing.watchers_count = 7;
+    db.upsert_repository(existing).await.unwrap();
+
+    let server = MultiRequestServer::spawn(vec![
+        ResponseSpec::json(200, json!({ "login": "octo" })),
+        ResponseSpec::json(
+            200,
+            json!([
+                {
+                    "starred_at": "2026-04-02T10:00:00Z",
+                    "repo": {
+                        "id": 204,
+                        "name": "watched",
+                        "full_name": "octo/watched",
+                        "owner": { "login": "octo", "type": "User" },
+                        "description": null,
+                        "language": null,
+                        "stargazers_count": 1,
+                        "forks_count": 0,
+                        "watchers_count": 42,
+                        "html_url": "https://github.com/octo/watched",
+                        "created_at": "2025-01-03T00:00:00Z",
+                        "updated_at": "2026-01-03T00:00:00Z"
+                    }
+                }
+            ]),
+        ),
+        ResponseSpec::json(200, json!([])),
+    ]);
+    let client = GitHubClient::with_base_url("token-123".to_string(), server.url());
+
+    let result = sync_starred_repositories(&db, &client).await.unwrap();
+
+    assert_eq!(result.repositories_added, 0);
+    assert_eq!(result.repositories_metadata_updated, 1);
 }
 
 #[tokio::test]
@@ -304,6 +414,7 @@ async fn sync_starred_repositories_handles_missing_optional_metadata() {
 
     let result = sync_starred_repositories(&db, &client).await.unwrap();
 
+    assert_eq!(result.repositories_added, 1);
     assert_eq!(result.repositories_upserted, 1);
     let account_id = db.current_account().await.unwrap().unwrap().id;
     let repo = db

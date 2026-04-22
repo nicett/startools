@@ -17,8 +17,9 @@ const payload: TaskCenterPayload = {
   items: [
     {
       task_id: 11,
-      task_kind: "sync_stars",
-      task_label: "Sync stars",
+      task_kind: "analyze_repo",
+      task_label: "Analyze Repository",
+      task_detail: "Analyze repository: tauri-apps/tauri",
       repository_id: 101,
       repository_full_name: "tauri-apps/tauri",
       status: "running",
@@ -27,10 +28,11 @@ const payload: TaskCenterPayload = {
     },
     {
       task_id: 12,
-      task_kind: "analyze_repository",
-      task_label: "Analyze repository",
-      repository_id: null,
-      repository_full_name: null,
+      task_kind: "build_repo_vector_index",
+      task_label: "Build Index",
+      task_detail: "Build index for: rust-lang/cargo",
+      repository_id: 102,
+      repository_full_name: "rust-lang/cargo",
       status: "failed",
       updated_at: "2026-04-20T01:10:00Z",
       last_error: "Task failed after retry limit.",
@@ -77,10 +79,15 @@ test("renders task center overview and task rows", () => {
   expect(screen.getByText("5", { selector: "dd" })).toBeInTheDocument();
   expect(screen.getByText("2", { selector: "dd" })).toBeInTheDocument();
   expect(screen.getByText("7", { selector: "dd" })).toBeInTheDocument();
-  expect(screen.getByText("Sync stars")).toBeInTheDocument();
+  expect(screen.getByText("Task Type")).toBeInTheDocument();
+  expect(screen.getByText("Details")).toBeInTheDocument();
+  expect(screen.getByText("Analyze Repository")).toBeInTheDocument();
+  expect(screen.getByText("Build Index")).toBeInTheDocument();
   expect(screen.getByText("tauri-apps/tauri")).toBeInTheDocument();
+  expect(screen.getByText("Analyze repository: tauri-apps/tauri")).toBeInTheDocument();
+  expect(screen.getByText("Build index for: rust-lang/cargo")).toBeInTheDocument();
   expect(screen.getByText("Task failed after retry limit.")).toBeInTheDocument();
-  expect(screen.getByText("No repository")).toBeInTheDocument();
+  expect(screen.queryByText("No repository")).not.toBeInTheDocument();
 });
 
 test("renders idle empty state when payload has no items", () => {
