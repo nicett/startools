@@ -35,6 +35,58 @@ fn repo_analysis_json_parses_required_fields() {
 }
 
 #[test]
+fn repo_analysis_json_normalizes_ten_point_float_scores() {
+    let json = r#"{
+      "summary": "A React UI component library.",
+      "domains": ["frontend", "ui"],
+      "tech_stack": ["React", "TypeScript"],
+      "use_cases": ["design systems"],
+      "maturity": "mature",
+      "maintenance_status": "active",
+      "learning_value": "high",
+      "quality_score": 9.5,
+      "activity_score": "8.2",
+      "risk_level": "low",
+      "risk_notes": ["Watch API changes"],
+      "adoption_suggestion": "Use for React apps.",
+      "alternatives_or_related": ["Radix UI"],
+      "recommended_for": ["Frontend teams"],
+      "not_recommended_for": ["Non-React projects"]
+    }"#;
+
+    let parsed = parse_repo_analysis(json).unwrap();
+    assert_eq!(parsed.quality_score, 95);
+    assert_eq!(parsed.activity_score, 82);
+}
+
+#[test]
+fn repo_analysis_json_accepts_string_for_list_fields() {
+    let json = r#"{
+      "summary": "A React UI component library.",
+      "domains": "frontend",
+      "tech_stack": "React",
+      "use_cases": "Build interfaces",
+      "maturity": "mature",
+      "maintenance_status": "active",
+      "learning_value": "high",
+      "quality_score": 95,
+      "activity_score": 88,
+      "risk_level": "low",
+      "risk_notes": "Requires manual updates.",
+      "adoption_suggestion": "Use for React apps.",
+      "alternatives_or_related": "Radix UI",
+      "recommended_for": "Frontend teams",
+      "not_recommended_for": ""
+    }"#;
+
+    let parsed = parse_repo_analysis(json).unwrap();
+    assert_eq!(parsed.domains, vec!["frontend"]);
+    assert_eq!(parsed.tech_stack, vec!["React"]);
+    assert_eq!(parsed.risk_notes, vec!["Requires manual updates."]);
+    assert!(parsed.not_recommended_for.is_empty());
+}
+
+#[test]
 fn prompt_marks_missing_context_explicitly() {
     let input = RepoAnalysisInput {
         owner: "owner".to_string(),

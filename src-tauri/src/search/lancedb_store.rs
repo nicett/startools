@@ -7,7 +7,8 @@ use arrow_array::{
 use arrow_schema::{DataType, Field, Schema};
 use async_trait::async_trait;
 use rig::{
-    embeddings::embedding::EmbeddingModel, providers::openai, vector_store::VectorStoreIndex,
+    client::embeddings::EmbeddingsClient, embeddings::embedding::EmbeddingModel, providers::openai,
+    vector_store::request::VectorSearchRequest, vector_store::VectorStoreIndex,
 };
 use rig_lancedb::{LanceDbVectorIndex, SearchParams};
 
@@ -16,6 +17,7 @@ use crate::error::{AppError, AppResult};
 pub(crate) const DOCUMENTS_TABLE: &str = "documents";
 pub(crate) const VECTOR_DOC_ID_COLUMN: &str = "vector_doc_id";
 pub(crate) const VECTOR_COLUMN: &str = "embedding";
+const STARTOOLS_USER_AGENT: &str = concat!("StarTools/", env!("CARGO_PKG_VERSION"));
 
 #[derive(Debug, Clone)]
 pub struct VectorUpsert {
@@ -102,19 +104,26 @@ impl LanceDbVectorStore {
             )));
         }
 
-        Ok(
-            if let Some(base_url) = self
-                .embedding
-                .base_url
-                .as_deref()
-                .map(str::trim)
-                .filter(|base_url| !base_url.is_empty())
-            {
-                openai::Client::from_url(self.embedding.api_key.trim(), base_url)
-            } else {
-                openai::Client::new(self.embedding.api_key.trim())
-            },
-        )
+        let mut builder = openai::Client::builder().api_key(self.embedding.api_key.trim());
+        if let Some(base_url) = self
+            .embedding
+            .base_url
+            .as_deref()
+            .map(str::trim)
+            .filter(|base_url| !base_url.is_empty())
+        {
+            builder = builder.base_url(base_url);
+        }
+
+        let http_client = reqwest::Client::builder()
+            .user_agent(STARTOOLS_USER_AGENT)
+            .build()
+            .map_err(|err| AppError::Search(format!("build embedding HTTP client: {err}")))?;
+
+        builder
+            .http_client(http_client)
+            .build()
+            .map_err(|err| AppError::Search(format!("build OpenAI embedding client: {err}")))
     }
 
     async fn connect(&self) -> AppResult<lancedb::Connection> {
@@ -217,8 +226,18 @@ impl LanceDbVectorStore {
                     ))
                 })?;
 
+        let request = VectorSearchRequest::builder()
+            .query(query)
+            .samples(limit as u64)
+            .build()
+            .map_err(|err| {
+                AppError::Search(format!(
+                    "build LanceDB vector search request for table '{DOCUMENTS_TABLE}': {err}"
+                ))
+            })?;
+
         index
-            .top_n_ids(query, limit)
+            .top_n_ids(request)
             .await
             .map_err(|err| {
                 AppError::Search(format!("search LanceDB table '{DOCUMENTS_TABLE}': {err}"))

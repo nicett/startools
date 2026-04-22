@@ -1,5 +1,6 @@
 use async_trait::async_trait;
 use rig::{
+    client::completion::CompletionClient,
     completion::{AssistantContent, CompletionModel},
     providers::{anthropic, openai},
     OneOrMany,
@@ -16,6 +17,8 @@ use super::{
     parse_repo_analysis, prompts::REPO_ANALYSIS_SYSTEM_PROMPT, AiResponse, RepoAnalysisInput,
     RepoAnalysisOutput, RepoAnalyzer,
 };
+
+const STARTOOLS_USER_AGENT: &str = concat!("StarTools/", env!("CARGO_PKG_VERSION"));
 
 #[derive(Clone)]
 pub struct RigChatConfig {
@@ -125,7 +128,9 @@ pub fn assistant_text(choice: OneOrMany<AssistantContent>) -> AppResult<String> 
         .into_iter()
         .filter_map(|content| match content {
             AssistantContent::Text(text) => Some(text.text),
-            AssistantContent::ToolCall(_) => None,
+            AssistantContent::ToolCall(_)
+            | AssistantContent::Reasoning(_)
+            | AssistantContent::Image(_) => None,
         })
         .collect::<Vec<_>>()
         .join("");
@@ -152,7 +157,7 @@ impl RigRepoAnalyzer {
     pub async fn test_chat(&self) -> AppResult<String> {
         match self.config.provider.trim() {
             "openai" | "openai-compatible" => {
-                let client = openai_client(&self.config)?;
+                let client = openai_completions_client(&self.config)?;
                 let model = client.completion_model(&self.config.model);
                 let response = model
                     .completion_request("Return exactly: ok")
@@ -166,12 +171,13 @@ impl RigRepoAnalyzer {
                 assistant_text(response.choice)
             }
             "anthropic" => {
-                let client = anthropic_client(&self.config);
+                let client = anthropic_client(&self.config)?;
                 let model = client.completion_model(&self.config.model);
                 let response = model
                     .completion_request("Return exactly: ok")
                     .preamble("You are a health check endpoint.".to_string())
                     .temperature(0.0)
+                    .max_tokens(16)
                     .send()
                     .await
                     .map_err(|err| AppError::Ai(format!("Anthropic chat request failed: {err}")))?;
@@ -202,7 +208,7 @@ impl RepoAnalyzer for RigRepoAnalyzer {
 
         match self.config.provider.trim() {
             "openai" | "openai-compatible" => {
-                let client = openai_client(&self.config)?;
+                let client = openai_completions_client(&self.config)?;
                 let model = client.completion_model(&self.config.model);
                 let response = model
                     .completion_request(prompt)
@@ -238,12 +244,13 @@ impl RepoAnalyzer for RigRepoAnalyzer {
                 })
             }
             "anthropic" => {
-                let client = anthropic_client(&self.config);
+                let client = anthropic_client(&self.config)?;
                 let model = client.completion_model(&self.config.model);
                 let response = model
                     .completion_request(prompt)
                     .preamble(REPO_ANALYSIS_SYSTEM_PROMPT.to_string())
                     .temperature(0.0)
+                    .max_tokens(4096)
                     .send()
                     .await
                     .map_err(|err| {
@@ -282,22 +289,7 @@ fn required_setting<'a>(value: Option<&'a str>, label: &str) -> AppResult<&'a st
 fn openai_client(config: &RigChatConfig) -> AppResult<openai::Client> {
     config.validate()?;
 
-    Ok(
-        if let Some(base_url) = config
-            .base_url
-            .as_deref()
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-        {
-            openai::Client::from_url(config.api_key.trim(), base_url)
-        } else {
-            openai::Client::new(config.api_key.trim())
-        },
-    )
-}
-
-fn anthropic_client(config: &RigChatConfig) -> anthropic::Client {
-    let mut builder = anthropic::ClientBuilder::new(config.api_key.trim());
+    let mut builder = openai::Client::builder().api_key(config.api_key.trim());
     if let Some(base_url) = config
         .base_url
         .as_deref()
@@ -306,5 +298,38 @@ fn anthropic_client(config: &RigChatConfig) -> anthropic::Client {
     {
         builder = builder.base_url(base_url);
     }
-    builder.build()
+
+    builder
+        .http_client(rig_http_client()?)
+        .build()
+        .map_err(|err| AppError::Ai(format!("build OpenAI-compatible client: {err}")))
+}
+
+fn openai_completions_client(config: &RigChatConfig) -> AppResult<openai::CompletionsClient> {
+    Ok(openai_client(config)?.completions_api())
+}
+
+fn anthropic_client(config: &RigChatConfig) -> AppResult<anthropic::Client> {
+    config.validate()?;
+
+    let mut builder = anthropic::Client::builder().api_key(config.api_key.trim());
+    if let Some(base_url) = config
+        .base_url
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        builder = builder.base_url(base_url);
+    }
+    builder
+        .http_client(rig_http_client()?)
+        .build()
+        .map_err(|err| AppError::Ai(format!("build Anthropic client: {err}")))
+}
+
+fn rig_http_client() -> AppResult<reqwest::Client> {
+    reqwest::Client::builder()
+        .user_agent(STARTOOLS_USER_AGENT)
+        .build()
+        .map_err(|err| AppError::Ai(format!("build HTTP client for Rig provider: {err}")))
 }

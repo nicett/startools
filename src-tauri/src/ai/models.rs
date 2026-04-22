@@ -1,4 +1,4 @@
-use serde::{Deserialize, Serialize};
+use serde::{de, Deserialize, Deserializer, Serialize};
 
 use crate::error::{AppError, AppResult};
 
@@ -58,23 +58,102 @@ fn prompt_optional(value: Option<&str>) -> &str {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct RepoAnalysisOutput {
     pub summary: String,
+    #[serde(default, deserialize_with = "deserialize_string_list")]
     pub domains: Vec<String>,
+    #[serde(default, deserialize_with = "deserialize_string_list")]
     pub tech_stack: Vec<String>,
+    #[serde(default, deserialize_with = "deserialize_string_list")]
     pub use_cases: Vec<String>,
     pub maturity: String,
     pub maintenance_status: String,
     pub learning_value: String,
+    #[serde(deserialize_with = "deserialize_score")]
     pub quality_score: i64,
+    #[serde(deserialize_with = "deserialize_score")]
     pub activity_score: i64,
     pub risk_level: String,
+    #[serde(default, deserialize_with = "deserialize_string_list")]
     pub risk_notes: Vec<String>,
     pub adoption_suggestion: String,
+    #[serde(default, deserialize_with = "deserialize_string_list")]
     pub alternatives_or_related: Vec<String>,
+    #[serde(default, deserialize_with = "deserialize_string_list")]
     pub recommended_for: Vec<String>,
+    #[serde(default, deserialize_with = "deserialize_string_list")]
     pub not_recommended_for: Vec<String>,
 }
 
 pub fn parse_repo_analysis(value: &str) -> AppResult<RepoAnalysisOutput> {
     serde_json::from_str(value)
         .map_err(|err| AppError::Ai(format!("invalid repository analysis JSON: {err}")))
+}
+
+fn deserialize_score<'de, D>(deserializer: D) -> Result<i64, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let value = serde_json::Value::deserialize(deserializer)?;
+    let score = match value {
+        serde_json::Value::Number(number) => number
+            .as_f64()
+            .ok_or_else(|| de::Error::custom("score number was not finite"))?,
+        serde_json::Value::String(value) => {
+            parse_score_string(&value).map_err(de::Error::custom)?
+        }
+        other => {
+            return Err(de::Error::custom(format!(
+                "score must be a number or numeric string, got {other}"
+            )))
+        }
+    };
+
+    Ok(normalize_score(score))
+}
+
+fn parse_score_string(value: &str) -> Result<f64, String> {
+    let value = value.trim().trim_end_matches('%').trim();
+    value
+        .parse::<f64>()
+        .map_err(|err| format!("invalid numeric score '{value}': {err}"))
+}
+
+fn normalize_score(score: f64) -> i64 {
+    let normalized = if score.is_finite() && score > 0.0 && score <= 10.0 {
+        score * 10.0
+    } else {
+        score
+    };
+
+    normalized.round().clamp(0.0, 100.0) as i64
+}
+
+fn deserialize_string_list<'de, D>(deserializer: D) -> Result<Vec<String>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let value = serde_json::Value::deserialize(deserializer)?;
+    let values = match value {
+        serde_json::Value::Array(items) => items
+            .into_iter()
+            .map(|item| match item {
+                serde_json::Value::String(value) => Ok(value),
+                other => Err(de::Error::custom(format!(
+                    "list item must be a string, got {other}"
+                ))),
+            })
+            .collect::<Result<Vec<_>, D::Error>>()?,
+        serde_json::Value::String(value) => vec![value],
+        serde_json::Value::Null => Vec::new(),
+        other => {
+            return Err(de::Error::custom(format!(
+                "list field must be an array or string, got {other}"
+            )))
+        }
+    };
+
+    Ok(values
+        .into_iter()
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())
+        .collect())
 }
