@@ -290,7 +290,7 @@ describe("App home shell", () => {
     expect(within(status).queryByText(/Open settings when/)).not.toBeInTheDocument();
   });
 
-  it("renders sync center above task center and stretches workspace content", async () => {
+  it("renders sync center above task center, keeps the toolbar stacked, and stretches workspace content", async () => {
     apiMocks.hasTauriRuntime.mockReturnValue(true);
     apiMocks.getSettings.mockResolvedValue(connectedSettings);
     apiMocks.getDashboard.mockResolvedValue(connectedDashboard);
@@ -301,7 +301,14 @@ describe("App home shell", () => {
     await screen.findByRole("heading", { name: "Sync center" });
 
     const toolbar = screen.getByRole("banner", { name: "Workspace toolbar" });
-    expect(toolbar.firstElementChild?.className ?? "").not.toContain("max-w-7xl");
+    expect(toolbar.firstElementChild).toHaveClass("mx-auto", "w-full", "max-w-7xl");
+    expect(toolbar.firstElementChild?.className ?? "").not.toContain("lg:grid-cols");
+
+    const status = within(toolbar).getByRole("region", { name: "Workspace status" });
+    expect(status.firstElementChild?.className ?? "").not.toContain("lg:grid-cols");
+
+    const syncButton = within(status).getByRole("button", { name: "Sync Stars" });
+    expect(syncButton.parentElement?.className ?? "").not.toContain("justify-end");
     const workspace = screen.getByRole("region", { name: "Workspace content" });
     expect(workspace.firstElementChild?.className ?? "").not.toContain("max-w-7xl");
   });
@@ -354,7 +361,9 @@ describe("App home shell", () => {
     await user.click(within(navigation).getByRole("button", { name: "Task Center" }));
 
     await waitFor(() => expect(apiMocks.getTaskCenter).toHaveBeenCalledWith(undefined));
-    expect(await screen.findByRole("heading", { name: "Task Center" })).toBeInTheDocument();
+    const toolbar = screen.getByRole("banner", { name: "Workspace toolbar" });
+    expect(within(toolbar).getByText("Task Center", { selector: "p" })).toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: "Task Center" })).not.toBeInTheDocument();
     expect(screen.getByText("Sync stars")).toBeInTheDocument();
     expect(screen.getByText("tauri-apps/tauri")).toBeInTheDocument();
   });
@@ -374,7 +383,8 @@ describe("App home shell", () => {
     await user.click(within(status).getByRole("button", { name: /Open failed tasks/i }));
 
     await waitFor(() => expect(apiMocks.getTaskCenter).toHaveBeenCalledWith("failed"));
-    expect(await screen.findByRole("heading", { name: "Task Center" })).toBeInTheDocument();
+    expect(within(toolbar).getByText("Task Center", { selector: "p" })).toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: "Task Center" })).not.toBeInTheDocument();
   });
 
   it("opens task center all filter from the toolbar metric", async () => {
@@ -388,7 +398,8 @@ describe("App home shell", () => {
     await user.click(within(status).getByRole("button", { name: /Open Task Center/i }));
 
     await waitFor(() => expect(apiMocks.getTaskCenter).toHaveBeenCalledWith(undefined));
-    expect(await screen.findByRole("heading", { name: "Task Center" })).toBeInTheDocument();
+    expect(within(toolbar).getByText("Task Center", { selector: "p" })).toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: "Task Center" })).not.toBeInTheDocument();
   });
 
   it("shows a desktop runtime unavailable message for task center in browser preview", async () => {
@@ -584,6 +595,7 @@ describe("App home shell", () => {
 
     await waitFor(() => expect(apiMocks.requestGitHubStarSync).toHaveBeenCalledTimes(1));
     expect(apiMocks.startGitHubLogin).not.toHaveBeenCalled();
+    await waitFor(() => expect(status).toHaveTextContent("Sync started"));
   });
 
   it("signs out GitHub from workspace status and returns to the disconnected state", async () => {

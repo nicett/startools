@@ -3,8 +3,8 @@ import {
   ArrowLeft,
   Brain,
   ExternalLink,
+  FolderGit2,
   GitFork,
-  Github,
   Star,
   TriangleAlert,
 } from "lucide-react";
@@ -89,7 +89,7 @@ export function RepositoryDetailPage({
               rel="noreferrer"
               target="_blank"
             >
-              <Github className="h-4 w-4" />
+              <FolderGit2 className="h-4 w-4" />
               <span>{t("detail.actions.openGithub")}</span>
             </a>
             {repository.homepage ? (

@@ -1,7 +1,7 @@
 import {
   AlertTriangle,
   Clock3,
-  Github,
+  FolderGit2,
   ListTodo,
   RefreshCw,
   Star,
@@ -77,11 +77,11 @@ export function WorkspaceToolbarStatus({
       aria-label="Workspace status"
       className="min-w-0 rounded-md border bg-muted/20 px-3 py-2"
     >
-      <div className="grid min-w-0 gap-3 xl:grid-cols-[minmax(0,1fr)_auto] xl:items-center">
+      <div className="grid min-w-0 gap-3">
         <div className="min-w-0">
           <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
             <InlineMetric
-              icon={<Github className="h-3.5 w-3.5" />}
+              icon={<FolderGit2 className="h-3.5 w-3.5" />}
               label={githubIdentityLabel}
             />
             <ConnectionBadge
@@ -107,7 +107,7 @@ export function WorkspaceToolbarStatus({
             </p>
           ) : null}
 
-          <dl className="mt-2 grid shrink-0 grid-cols-2 gap-1.5 sm:grid-cols-3 lg:grid-cols-5">
+          <dl className="mt-2 grid shrink-0 grid-cols-2 gap-1.5 sm:grid-cols-4">
             <ToolbarMetric
               icon={<Star className="h-3.5 w-3.5" />}
               label={t("home.workspace.stars")}
@@ -133,7 +133,7 @@ export function WorkspaceToolbarStatus({
           </dl>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2 xl:justify-end">
+        <div className="flex flex-wrap items-center gap-2">
           <button
             className={actionButtonClassName}
             disabled={githubConfigured ? isSyncing : isSigningIn}
@@ -143,7 +143,7 @@ export function WorkspaceToolbarStatus({
             {githubConfigured && isSyncing ? (
               <RefreshCw className="h-4 w-4 animate-spin" />
             ) : (
-              <Github className="h-4 w-4" />
+              <FolderGit2 className="h-4 w-4" />
             )}
             <span>{primaryActionLabel}</span>
           </button>

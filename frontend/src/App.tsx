@@ -642,38 +642,40 @@ export function App() {
         <section className="flex min-h-0 min-w-0 flex-col">
           <header
             aria-label="Workspace toolbar"
-            className="grid min-h-16 gap-3 border-b bg-background px-4 py-3 lg:px-6 xl:grid-cols-[minmax(160px,240px)_minmax(0,1fr)] xl:items-center"
+            className="border-b bg-background"
           >
-            <div className="min-w-0">
-              <p className="truncate text-lg font-semibold">{workspaceTitle}</p>
-            </div>
+            <div className="mx-auto grid w-full max-w-7xl gap-3 px-4 py-3 lg:px-6">
+              <div className="min-w-0">
+                <p className="truncate text-lg font-semibold">{workspaceTitle}</p>
+              </div>
 
-            <div className="min-w-0">
-              <WorkspaceToolbarStatus
-                currentLocale={currentLocale}
-                currentStage={toolbarCurrentStage}
-                failedRepositoriesCount={dashboard.failed_repositories_count}
-                githubConfigured={settings.github_configured}
-                githubLogin={dashboard.github_login}
-                isSigningIn={isSigningIn}
-                isSyncing={isSyncing}
-                lastSyncedAt={dashboard.last_synced_at}
-                onConnectGitHub={handleGitHubLogin}
-                onDisconnectGitHub={handleDisconnectGitHub}
-                onOpenFailedTasks={() => {
-                  setTaskCenterFilter("failed");
-                  setActiveView("tasks");
-                }}
-                onOpenTaskCenter={() => {
-                  setTaskCenterFilter("all");
-                  setActiveView("tasks");
-                }}
-                onSyncStars={handleSyncStars}
-                pendingRepositoriesCount={dashboard.pending_repositories_count}
-                repositoriesCount={dashboard.repositories_count}
-                runningRepositoriesCount={dashboard.running_repositories_count}
-                statusMessage={toolbarStatusMessage}
-              />
+              <div className="min-w-0">
+                <WorkspaceToolbarStatus
+                  currentLocale={currentLocale}
+                  currentStage={toolbarCurrentStage}
+                  failedRepositoriesCount={dashboard.failed_repositories_count}
+                  githubConfigured={settings.github_configured}
+                  githubLogin={dashboard.github_login}
+                  isSigningIn={isSigningIn}
+                  isSyncing={isSyncing}
+                  lastSyncedAt={dashboard.last_synced_at}
+                  onConnectGitHub={handleGitHubLogin}
+                  onDisconnectGitHub={handleDisconnectGitHub}
+                  onOpenFailedTasks={() => {
+                    setTaskCenterFilter("failed");
+                    setActiveView("tasks");
+                  }}
+                  onOpenTaskCenter={() => {
+                    setTaskCenterFilter("all");
+                    setActiveView("tasks");
+                  }}
+                  onSyncStars={handleSyncStars}
+                  pendingRepositoriesCount={dashboard.pending_repositories_count}
+                  repositoriesCount={dashboard.repositories_count}
+                  runningRepositoriesCount={dashboard.running_repositories_count}
+                  statusMessage={toolbarStatusMessage}
+                />
+              </div>
             </div>
           </header>
 

@@ -23,6 +23,8 @@ export const resources = {
         githubSyncComplete: "GitHub star sync complete",
         githubSyncQueued:
           "Upserted {{repositoriesUpserted}} repositories and queued {{analysisTasksEnqueued}} analysis tasks.",
+        githubSyncQueuedNeedsAi:
+          "Upserted {{repositoriesUpserted}} repositories and added {{analysisTasksEnqueued}} analysis tasks. Configure AI to run them automatically.",
         githubSyncFailed: "GitHub star sync failed",
         savingAiSettings: "Saving AI settings",
         aiSettingsSaved: "AI settings saved",
@@ -844,6 +846,12 @@ zhTasksObject["runtimeUnavailable"] = "\u4efb\u52a1\u4e2d\u5fc3\u4ec5\u5728 Taur
 zhTasksObject["task"] = "任务";
 zhTasksObject["type"] = "任务类型";
 zhTasksObject["details"] = "详情";
+const enApp = resources.en.translation.app as Record<string, unknown>;
+enApp["githubSyncQueuedNeedsAi"] =
+  "Upserted {{repositoriesUpserted}} repositories and added {{analysisTasksEnqueued}} analysis tasks. Configure AI to run them automatically.";
+const zhApp = resources["zh-CN"].translation.app as Record<string, unknown>;
+zhApp["githubSyncQueuedNeedsAi"] =
+  "\u5df2\u5199\u5165 {{repositoriesUpserted}} \u4e2a\u4ed3\u5e93\uff0c\u5e76\u52a0\u5165 {{analysisTasksEnqueued}} \u4e2a\u5f85\u5206\u6790\u4efb\u52a1\u3002\u914d\u7f6e AI \u540e\u4f1a\u81ea\u52a8\u6267\u884c\u3002";
 const enSync = resources.en.translation as Record<string, unknown>;
 enSync["sync"] = {
   title: "Sync center",

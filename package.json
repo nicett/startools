@@ -4,7 +4,7 @@
     "build": "npm --prefix frontend exec tauri -- build --config src-tauri/tauri.conf.json",
     "frontend:dev": "npm --prefix frontend run dev",
     "frontend:build": "npm --prefix frontend run build",
-    "frontend:test": "npm --prefix frontend run test -- --run",
+    "frontend:test": "npm --prefix frontend run test",
     "smoke": "node scripts/e2e-smoke.mjs",
     "tauri:check": "cargo check --manifest-path src-tauri/Cargo.toml",
     "tauri:test": "cargo test --manifest-path src-tauri/Cargo.toml",

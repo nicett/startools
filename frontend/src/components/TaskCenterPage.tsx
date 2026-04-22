@@ -31,17 +31,15 @@ export function TaskCenterPage({
   return (
     <section className="grid gap-4">
       <header className="grid gap-3">
-        <div className="flex flex-wrap items-end justify-between gap-3">
-          <h2 className="text-xl font-semibold">{t("tasks.title")}</h2>
-          {payload ? (
+        {payload ? (
+          <div className="flex flex-wrap items-center justify-between gap-3">
             <p className="text-sm text-muted-foreground">
               {t("tasks.activeStage", {
                 value: formatActiveStageLabel(payload.overview.active_stage_label, t),
               })}
             </p>
-          ) : null}
-        </div>
-
+          </div>
+        ) : null}
         {payload ? (
           <dl className="grid gap-3 md:grid-cols-4">
             <Metric label={t("tasks.overview.running")} value={payload.overview.running_count} />

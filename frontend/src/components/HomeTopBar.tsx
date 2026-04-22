@@ -1,4 +1,4 @@
-import { Github, RefreshCw, Settings2 } from "lucide-react";
+import { FolderGit2, RefreshCw, Settings2 } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
 import type { AppLocale } from "../i18n/locale";
@@ -46,7 +46,7 @@ export function HomeTopBar({
           {isGitHubActionPending ? (
             <RefreshCw className="h-4 w-4 animate-spin" />
           ) : (
-            <Github className="h-4 w-4" />
+            <FolderGit2 className="h-4 w-4" />
           )}
           <span>{gitHubActionLabel}</span>
         </button>

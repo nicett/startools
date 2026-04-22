@@ -88,6 +88,7 @@ test("renders task center overview and task rows", () => {
   expect(screen.getByText("Build index for: rust-lang/cargo")).toBeInTheDocument();
   expect(screen.getByText("Task failed after retry limit.")).toBeInTheDocument();
   expect(screen.queryByText("No repository")).not.toBeInTheDocument();
+  expect(screen.queryByRole("heading", { name: "Task Center" })).not.toBeInTheDocument();
 });
 
 test("renders idle empty state when payload has no items", () => {
@@ -189,6 +190,7 @@ test("renders zh-CN copy for overview and filters", async () => {
   expect(screen.getByRole("button", { name: "运行中" })).toBeInTheDocument();
   expect(screen.getByRole("button", { name: "失败" })).toBeInTheDocument();
   expect(screen.getByText("最近完成", { selector: "dt" })).toBeInTheDocument();
+  expect(screen.queryByRole("heading", { name: "任务中心" })).not.toBeInTheDocument();
 });
 
 test("renders zh-CN idle empty state copy", async () => {
