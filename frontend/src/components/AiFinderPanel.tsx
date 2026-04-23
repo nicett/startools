@@ -2,6 +2,7 @@ import { ArrowUpRight, Search } from "lucide-react";
 import { FormEvent, useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 
+import { normalizeLocale } from "../i18n/locale";
 import type {
   AiFinderCandidate,
   AiFinderInput,
@@ -24,12 +25,12 @@ export function AiFinderPanel({
   onRunFinder,
   onSelectCandidate,
 }: AiFinderPanelProps) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const [query, setQuery] = useState("");
   const [candidates, setCandidates] = useState<AiFinderCandidate[]>([]);
   const [selectedCandidateId, setSelectedCandidateId] = useState<number | null>(null);
   const [searchMode, setSearchMode] = useState<string | null>(null);
-  const [queryExpansionUsed, setQueryExpansionUsed] = useState(false);
+  const [showFallbackExpansionNote, setShowFallbackExpansionNote] = useState(false);
   const [hasSearched, setHasSearched] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
@@ -73,12 +74,17 @@ export function AiFinderPanel({
     setHasSearched(true);
     setIsLoading(true);
     setErrorMessage(null);
-    setQueryExpansionUsed(false);
+    setShowFallbackExpansionNote(false);
 
     try {
-      const payload = await onRunFinder({ query: trimmedQuery });
+      const payload = await onRunFinder({
+        query: trimmedQuery,
+        locale: normalizeLocale(i18n.language),
+      });
       setSearchMode(payload.search_mode);
-      setQueryExpansionUsed(Boolean(payload.query_expansion_used));
+      setShowFallbackExpansionNote(
+        Boolean(payload.query_expansion_used) && payload.primary_path_locale === "zh-CN",
+      );
       setCandidates(payload.candidates);
     } catch (error) {
       setCandidates([]);
@@ -158,7 +164,7 @@ export function AiFinderPanel({
         </section>
       ) : selectedCandidate ? (
         <section className="grid gap-4">
-          {queryExpansionUsed ? (
+          {showFallbackExpansionNote ? (
             <p className="rounded-md border bg-muted/30 px-3 py-2 text-sm text-muted-foreground">
               {t("finder.fallbackExpansionUsed")}
             </p>

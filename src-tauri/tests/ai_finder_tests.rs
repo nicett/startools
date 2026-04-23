@@ -204,12 +204,14 @@ async fn ai_finder_returns_ranked_candidates_without_clarification_round() {
         AiFinderInput {
             query: "react ui library".to_string(),
             clarification_answer: None,
+            locale: None,
         },
     )
     .await
     .unwrap();
 
     assert_eq!(payload.search_mode, "basic");
+    assert_eq!(payload.primary_path_locale.as_deref(), Some("en"));
     assert!(!payload.candidates.is_empty());
     assert_eq!(payload.candidates[0].full_name, "octo/react-components");
     assert!(!payload.candidates[0].primary_reason.is_empty());
@@ -225,6 +227,7 @@ async fn ai_finder_groups_match_reasons_for_ranked_candidates() {
         AiFinderInput {
             query: "react ui library".to_string(),
             clarification_answer: None,
+            locale: None,
         },
     )
     .await
@@ -237,7 +240,10 @@ async fn ai_finder_groups_match_reasons_for_ranked_candidates() {
     assert!(first.score > 0);
     assert!(!first.primary_reason.is_empty());
     assert!(!first.reason_groups.is_empty());
-    assert!(first.reason_groups.iter().any(|group| !group.reasons.is_empty()));
+    assert!(first
+        .reason_groups
+        .iter()
+        .any(|group| !group.reasons.is_empty()));
     assert!(first
         .reason_groups
         .iter()
@@ -258,6 +264,7 @@ async fn ai_finder_ignores_clarification_answer_and_keeps_returning_results() {
         AiFinderInput {
             query: "ui library".to_string(),
             clarification_answer: Some("framework-agnostic".to_string()),
+            locale: None,
         },
     )
     .await
@@ -276,6 +283,7 @@ async fn ai_finder_ignores_noisy_low_signal_tokens() {
         AiFinderInput {
             query: "I don't know".to_string(),
             clarification_answer: None,
+            locale: None,
         },
     )
     .await
@@ -311,8 +319,9 @@ async fn ai_finder_can_return_semantic_matches_without_indexing_during_query() {
     let payload = run_ai_finder_payload_with_vector_store(
         &db,
         AiFinderInput {
-            query: "无样式组件原语".to_string(),
+            query: "\u{65e0}\u{6837}\u{5f0f}\u{7ec4}\u{4ef6}\u{539f}\u{8bed}".to_string(),
             clarification_answer: None,
+            locale: None,
         },
         Some(&vector_store),
     )
@@ -320,6 +329,7 @@ async fn ai_finder_can_return_semantic_matches_without_indexing_during_query() {
     .unwrap();
 
     assert_eq!(payload.search_mode, "semantic");
+    assert_eq!(payload.primary_path_locale.as_deref(), Some("zh-CN"));
     assert_eq!(payload.candidates.len(), 1);
     assert_eq!(payload.candidates[0].full_name, "octo/frameworkless-ui");
     assert!(payload.candidates[0].primary_reason.contains("Semantic"));
@@ -357,7 +367,9 @@ async fn chinese_ai_finder_uses_english_expansion_when_direct_results_are_empty(
     hits_by_query.insert(
         expanded_query.to_string(),
         vec![VectorSearchHit {
-            vector_doc_id: format!("repository:{frameworkless_repository_id}:repo_analysis_summary"),
+            vector_doc_id: format!(
+                "repository:{frameworkless_repository_id}:repo_analysis_summary"
+            ),
             score: Some(0.91),
         }],
     );
@@ -369,8 +381,9 @@ async fn chinese_ai_finder_uses_english_expansion_when_direct_results_are_empty(
     let payload = run_ai_finder_payload_with_vector_store(
         &db,
         AiFinderInput {
-            query: "无框架界面组件".to_string(),
+            query: "\u{65e0}\u{6846}\u{67b6}UI\u{7ec4}\u{4ef6}".to_string(),
             clarification_answer: None,
+            locale: Some("en-US".to_string()),
         },
         Some(&vector_store),
     )
@@ -378,10 +391,191 @@ async fn chinese_ai_finder_uses_english_expansion_when_direct_results_are_empty(
     .unwrap();
 
     assert_eq!(payload.candidates[0].full_name, "octo/frameworkless-ui");
+    assert_eq!(payload.primary_path_locale.as_deref(), Some("zh-CN"));
     assert!(payload.query_expansion_used);
     assert_eq!(payload.expanded_query.as_deref(), Some(expanded_query));
 
     let queries = vector_store.queries.lock().unwrap();
-    assert_eq!(queries[0], "无框架界面组件");
+    assert_eq!(queries[0], "\u{65e0}\u{6846}\u{67b6}UI\u{7ec4}\u{4ef6}");
     assert_eq!(queries[1], expanded_query);
+}
+
+#[tokio::test]
+async fn chinese_ai_finder_uses_english_expansion_without_vector_store_when_basic_results_are_empty(
+) {
+    let db = seeded_db().await;
+
+    let payload = run_ai_finder_payload(
+        &db,
+        AiFinderInput {
+            query: "\u{6846}\u{67b6}\u{65e0}\u{5173}\u{7684}UI\u{539f}\u{8bed}".to_string(),
+            clarification_answer: None,
+            locale: None,
+        },
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(payload.search_mode, "basic");
+    assert_eq!(payload.primary_path_locale.as_deref(), Some("zh-CN"));
+    assert!(payload.query_expansion_used);
+    assert_eq!(
+        payload.expanded_query.as_deref(),
+        Some("framework agnostic ui primitives")
+    );
+    assert!(!payload.candidates.is_empty());
+    assert_eq!(payload.candidates[0].full_name, "octo/frameworkless-ui");
+}
+
+#[tokio::test]
+async fn ai_finder_uses_detected_english_query_over_chinese_locale_for_primary_path_metadata() {
+    let db = seeded_db().await;
+
+    let payload = run_ai_finder_payload(
+        &db,
+        AiFinderInput {
+            query: "tauri desktop app".to_string(),
+            clarification_answer: None,
+            locale: Some("zh-CN".to_string()),
+        },
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(payload.primary_path_locale.as_deref(), Some("en"));
+}
+
+#[tokio::test]
+async fn chinese_ai_finder_merges_primary_and_expansion_candidates() {
+    let db = seeded_db().await;
+    let account = db.current_account().await.unwrap().unwrap();
+    let repositories = db
+        .list_repositories(account.id, &RepositoryListInput::default())
+        .await
+        .unwrap();
+    let react_repository_id = repositories
+        .iter()
+        .find(|repository| repository.full_name == "octo/react-components")
+        .map(|repository| repository.id)
+        .unwrap();
+    let frameworkless_repository_id = repositories
+        .iter()
+        .find(|repository| repository.full_name == "octo/frameworkless-ui")
+        .map(|repository| repository.id)
+        .unwrap();
+
+    let direct_query = "\u{65e0}\u{6846}\u{67b6}\u{7ec4}\u{4ef6}";
+    let expanded_query = "framework agnostic primitives components";
+    let mut hits_by_query = std::collections::HashMap::new();
+    hits_by_query.insert(
+        direct_query.to_string(),
+        vec![VectorSearchHit {
+            vector_doc_id: format!("repository:{react_repository_id}:repo_analysis_summary"),
+            score: Some(0.20),
+        }],
+    );
+    hits_by_query.insert(
+        expanded_query.to_string(),
+        vec![VectorSearchHit {
+            vector_doc_id: format!(
+                "repository:{frameworkless_repository_id}:repo_analysis_summary"
+            ),
+            score: Some(0.91),
+        }],
+    );
+    let vector_store = QueryCapturingVectorStore {
+        queries: Arc::new(Mutex::new(Vec::new())),
+        hits_by_query,
+    };
+
+    let payload = run_ai_finder_payload_with_vector_store(
+        &db,
+        AiFinderInput {
+            query: direct_query.to_string(),
+            clarification_answer: None,
+            locale: Some("en-US".to_string()),
+        },
+        Some(&vector_store),
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(payload.primary_path_locale.as_deref(), Some("zh-CN"));
+    assert!(payload.query_expansion_used);
+    assert_eq!(payload.expanded_query.as_deref(), Some(expanded_query));
+    assert_eq!(
+        payload
+            .candidates
+            .iter()
+            .map(|candidate| candidate.full_name.as_str())
+            .collect::<Vec<_>>(),
+        vec!["octo/frameworkless-ui", "octo/react-components"]
+    );
+
+    let queries = vector_store.queries.lock().unwrap();
+    assert_eq!(queries.as_slice(), [direct_query, expanded_query]);
+}
+
+#[tokio::test]
+async fn chinese_ai_finder_promotes_duplicate_repository_from_expansion_merge() {
+    let db = seeded_db().await;
+    let account = db.current_account().await.unwrap().unwrap();
+    let repositories = db
+        .list_repositories(account.id, &RepositoryListInput::default())
+        .await
+        .unwrap();
+    let frameworkless_repository_id = repositories
+        .iter()
+        .find(|repository| repository.full_name == "octo/frameworkless-ui")
+        .map(|repository| repository.id)
+        .unwrap();
+
+    let direct_query = "\u{65e0}\u{6846}\u{67b6}rust";
+    let expanded_query = "framework agnostic rust";
+    let mut hits_by_query = std::collections::HashMap::new();
+    hits_by_query.insert(
+        expanded_query.to_string(),
+        vec![VectorSearchHit {
+            vector_doc_id: format!(
+                "repository:{frameworkless_repository_id}:repo_analysis_summary"
+            ),
+            score: Some(0.95),
+        }],
+    );
+    let vector_store = QueryCapturingVectorStore {
+        queries: Arc::new(Mutex::new(Vec::new())),
+        hits_by_query,
+    };
+
+    let payload = run_ai_finder_payload_with_vector_store(
+        &db,
+        AiFinderInput {
+            query: direct_query.to_string(),
+            clarification_answer: None,
+            locale: Some("zh-TW".to_string()),
+        },
+        Some(&vector_store),
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(payload.primary_path_locale.as_deref(), Some("zh-CN"));
+    assert!(payload.query_expansion_used);
+    assert_eq!(payload.expanded_query.as_deref(), Some(expanded_query));
+    let candidate = payload
+        .candidates
+        .iter()
+        .find(|candidate| candidate.full_name == "octo/frameworkless-ui")
+        .unwrap();
+    assert_eq!(candidate.full_name, "octo/frameworkless-ui");
+    assert!(candidate.score >= 38);
+    assert!(candidate.primary_reason.contains("Semantic"));
+    assert!(candidate
+        .reason_groups
+        .iter()
+        .any(|group| group.kind == "semantic"));
+    assert!(candidate
+        .reason_groups
+        .iter()
+        .any(|group| group.kind == "metadata"));
 }

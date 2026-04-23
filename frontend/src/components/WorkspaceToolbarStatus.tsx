@@ -10,6 +10,7 @@ import type { ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 
 import type { AppLocale } from "../i18n/locale";
+import { formatUnixTimestamp } from "../lib/formatters";
 
 interface WorkspaceToolbarStatusProps {
   currentLocale: AppLocale;
@@ -19,7 +20,7 @@ interface WorkspaceToolbarStatusProps {
   githubLogin: string | null;
   isSigningIn: boolean;
   isSyncing: boolean;
-  lastSyncedAt: string | null;
+  lastSyncedAt: number | null;
   onOpenFailedTasks: () => void;
   onOpenTaskCenter: () => void;
   onConnectGitHub: () => void;
@@ -248,21 +249,15 @@ function ToolbarMetricButton({
 function formatSyncSummary(
   t: (key: string, values?: Record<string, string>) => string,
   locale: AppLocale,
-  lastSyncedAt: string | null,
+  lastSyncedAt: number | null,
 ): string {
-  if (!lastSyncedAt) {
+  if (lastSyncedAt === null) {
     return t("home.workspace.neverSynced");
   }
 
-  const date = new Date(lastSyncedAt);
-  const formattedDate = Number.isNaN(date.getTime())
-    ? lastSyncedAt
-    : new Intl.DateTimeFormat(locale === "zh-CN" ? "zh-CN" : "en-US", {
-        dateStyle: "medium",
-        timeStyle: "short",
-      }).format(date);
-
-  return t("home.workspace.lastSynced", { date: formattedDate });
+  return t("home.workspace.lastSynced", {
+    date: formatUnixTimestamp(lastSyncedAt, locale, String(lastSyncedAt)),
+  });
 }
 
 function formatCompactNumber(value: number, locale: AppLocale): string {

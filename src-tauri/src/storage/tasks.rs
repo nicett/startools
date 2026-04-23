@@ -54,7 +54,7 @@ pub struct TaskCenterRow {
     pub repository_id: Option<i64>,
     pub repository_full_name: Option<String>,
     pub status: String,
-    pub updated_at: String,
+    pub updated_at_ts: i64,
     pub last_error: Option<String>,
 }
 
@@ -210,18 +210,17 @@ impl Db {
     }
 
     pub async fn task_center_overview_counts(&self) -> AppResult<TaskCenterOverviewCounts> {
-        let (running_count, pending_count, failed_count) =
-            sqlx::query_as::<_, (i64, i64, i64)>(
-                r#"SELECT
+        let (running_count, pending_count, failed_count) = sqlx::query_as::<_, (i64, i64, i64)>(
+            r#"SELECT
                     COALESCE(SUM(CASE WHEN status = 'running' THEN 1 ELSE 0 END), 0),
                     COALESCE(SUM(CASE WHEN status = 'pending' THEN 1 ELSE 0 END), 0),
                     COALESCE(SUM(CASE WHEN status = 'failed' THEN 1 ELSE 0 END), 0)
                 FROM tasks
                 WHERE kind IN ('analyze_repo', 'build_repo_vector_index')"#,
-            )
-            .fetch_one(self.pool())
-            .await
-            .map_err(|err| AppError::Storage(format!("load task center overview counts: {err}")))?;
+        )
+        .fetch_one(self.pool())
+        .await
+        .map_err(|err| AppError::Storage(format!("load task center overview counts: {err}")))?;
 
         let completed_recent_count = sqlx::query_scalar::<_, i64>(
             r#"SELECT COUNT(*)
@@ -260,7 +259,7 @@ impl Db {
                 t.id,
                 t.kind,
                 t.status,
-                strftime('%Y-%m-%dT%H:%M:%SZ', t.updated_at),
+                COALESCE(t.updated_at_ts, unixepoch(t.updated_at)),
                 t.last_error,
                 t.payload_json,
                 CASE
@@ -278,45 +277,70 @@ impl Db {
             ORDER BY t.updated_at DESC, t.id DESC"#,
         );
 
-        let rows = sqlx::query_as::<_, (i64, String, String, String, Option<String>, String, Option<i64>, Option<String>)>(&sql)
-            .fetch_all(self.pool())
-            .await
-            .map_err(|err| AppError::Storage(format!("load task center rows: {err}")))?;
+        let rows = sqlx::query_as::<
+            _,
+            (
+                i64,
+                String,
+                String,
+                i64,
+                Option<String>,
+                String,
+                Option<i64>,
+                Option<String>,
+            ),
+        >(&sql)
+        .fetch_all(self.pool())
+        .await
+        .map_err(|err| AppError::Storage(format!("load task center rows: {err}")))?;
 
         Ok(rows
             .into_iter()
-            .map(|(task_id, task_kind, status, updated_at, last_error, payload_json, repository_id, repository_full_name)| {
-                let mut payload: Value = serde_json::from_str(&payload_json).unwrap_or(Value::Null);
-                if let (Some(repository_full_name), Value::Object(payload_map)) =
-                    (repository_full_name.as_deref(), &mut payload)
-                {
-                    payload_map.insert(
-                        "repository_full_name".to_string(),
-                        Value::String(repository_full_name.to_string()),
-                    );
-                }
-                let task_detail = task_detail_from_db_value(&task_kind, &payload);
-                TaskCenterRow {
+            .map(
+                |(
                     task_id,
-                    task_label: task_label_from_db_value(&task_kind),
                     task_kind,
-                    task_detail,
+                    status,
+                    updated_at_ts,
+                    last_error,
+                    payload_json,
                     repository_id,
                     repository_full_name,
-                    status,
-                    updated_at,
-                    last_error,
-                }
-            })
+                )| {
+                    let mut payload: Value =
+                        serde_json::from_str(&payload_json).unwrap_or(Value::Null);
+                    if let (Some(repository_full_name), Value::Object(payload_map)) =
+                        (repository_full_name.as_deref(), &mut payload)
+                    {
+                        payload_map.insert(
+                            "repository_full_name".to_string(),
+                            Value::String(repository_full_name.to_string()),
+                        );
+                    }
+                    let task_detail = task_detail_from_db_value(&task_kind, &payload);
+                    TaskCenterRow {
+                        task_id,
+                        task_label: task_label_from_db_value(&task_kind),
+                        task_kind,
+                        task_detail,
+                        repository_id,
+                        repository_full_name,
+                        status,
+                        updated_at_ts,
+                        last_error,
+                    }
+                },
+            )
             .collect())
     }
 
     pub async fn enqueue_task(&self, input: NewTask) -> AppResult<i64> {
         let kind = task_kind_to_db_value(input.kind);
-        let payload =
-            serde_json::to_string(&input.payload).map_err(|err| AppError::Storage(err.to_string()))?;
+        let payload = serde_json::to_string(&input.payload)
+            .map_err(|err| AppError::Storage(err.to_string()))?;
         let result = sqlx::query(
-            "INSERT INTO tasks (kind, status, payload_json) VALUES (?1, 'pending', ?2)",
+            r#"INSERT INTO tasks (kind, status, payload_json, updated_at_ts)
+            VALUES (?1, 'pending', ?2, unixepoch())"#,
         )
         .bind(kind)
         .bind(payload)
@@ -329,7 +353,10 @@ impl Db {
     pub async fn claim_next_task(&self) -> AppResult<Option<StoredTask>> {
         let row: Option<(i64, String, String, String, i64, Option<String>)> = sqlx::query_as(
             r#"UPDATE tasks
-            SET status = 'running', started_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP
+            SET status = 'running',
+                started_at = CURRENT_TIMESTAMP,
+                updated_at = CURRENT_TIMESTAMP,
+                updated_at_ts = unixepoch()
             WHERE id = (
               SELECT id FROM tasks WHERE status = 'pending' ORDER BY id LIMIT 1
             )
@@ -369,7 +396,10 @@ impl Db {
             .join(", ");
         let sql = format!(
             r#"UPDATE tasks
-            SET status = 'running', started_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP
+            SET status = 'running',
+                started_at = CURRENT_TIMESTAMP,
+                updated_at = CURRENT_TIMESTAMP,
+                updated_at_ts = unixepoch()
             WHERE id = (
               SELECT id FROM tasks
               WHERE status = 'pending'
@@ -380,11 +410,10 @@ impl Db {
             AND status = 'pending'
             RETURNING id, kind, status, payload_json, retry_count, last_error"#
         );
-        let row: Option<(i64, String, String, String, i64, Option<String>)> =
-            sqlx::query_as(&sql)
-                .fetch_optional(self.pool())
-                .await
-                .map_err(|err| AppError::Storage(err.to_string()))?;
+        let row: Option<(i64, String, String, String, i64, Option<String>)> = sqlx::query_as(&sql)
+            .fetch_optional(self.pool())
+            .await
+            .map_err(|err| AppError::Storage(err.to_string()))?;
 
         row.map(
             |(id, kind, status, payload_json, retry_count, last_error)| {
@@ -397,7 +426,10 @@ impl Db {
     pub async fn claim_task(&self, id: i64) -> AppResult<Option<StoredTask>> {
         let row: Option<(i64, String, String, String, i64, Option<String>)> = sqlx::query_as(
             r#"UPDATE tasks
-            SET status = 'running', started_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP
+            SET status = 'running',
+                started_at = CURRENT_TIMESTAMP,
+                updated_at = CURRENT_TIMESTAMP,
+                updated_at_ts = unixepoch()
             WHERE id = ?1 AND status = 'pending'
             RETURNING id, kind, status, payload_json, retry_count, last_error"#,
         )
@@ -416,7 +448,11 @@ impl Db {
 
     pub async fn recover_interrupted_tasks(&self) -> AppResult<u64> {
         let result = sqlx::query(
-            "UPDATE tasks SET status = 'pending', updated_at = CURRENT_TIMESTAMP WHERE status = 'running'",
+            r#"UPDATE tasks
+            SET status = 'pending',
+                updated_at = CURRENT_TIMESTAMP,
+                updated_at_ts = unixepoch()
+            WHERE status = 'running'"#,
         )
         .execute(self.pool())
         .await
@@ -458,16 +494,23 @@ impl Db {
         .bind(repository_id)
         .fetch_optional(self.pool())
         .await
-        .map_err(|err| AppError::Storage(format!(
-            "check active task for repository {repository_id}: {err}"
-        )))?;
+        .map_err(|err| {
+            AppError::Storage(format!(
+                "check active task for repository {repository_id}: {err}"
+            ))
+        })?;
 
         Ok(row.is_some())
     }
 
     pub async fn mark_task_succeeded(&self, id: i64) -> AppResult<()> {
         let result = sqlx::query(
-            "UPDATE tasks SET status = 'succeeded', completed_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP WHERE id = ?1 AND status = 'running'",
+            r#"UPDATE tasks
+            SET status = 'succeeded',
+                completed_at = CURRENT_TIMESTAMP,
+                updated_at = CURRENT_TIMESTAMP,
+                updated_at_ts = unixepoch()
+            WHERE id = ?1 AND status = 'running'"#,
         )
         .bind(id)
         .execute(self.pool())
@@ -481,7 +524,13 @@ impl Db {
 
     pub async fn mark_task_failed(&self, id: i64, error: &str) -> AppResult<()> {
         let result = sqlx::query(
-            "UPDATE tasks SET status = 'failed', retry_count = retry_count + 1, last_error = ?2, updated_at = CURRENT_TIMESTAMP WHERE id = ?1 AND status = 'running'",
+            r#"UPDATE tasks
+            SET status = 'failed',
+                retry_count = retry_count + 1,
+                last_error = ?2,
+                updated_at = CURRENT_TIMESTAMP,
+                updated_at_ts = unixepoch()
+            WHERE id = ?1 AND status = 'running'"#,
         )
         .bind(id)
         .bind(error)

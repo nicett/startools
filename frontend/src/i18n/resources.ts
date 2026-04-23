@@ -235,6 +235,7 @@ export const resources = {
           analysis: "Analysis: {{value}}",
           language: "Language: {{value}}",
           topic: "Topic: {{value}}",
+          intent: "Intent: {{value}}",
           starredFrom: "Starred from: {{value}}",
           starredTo: "Starred to: {{value}}",
           pushedAfter: "Active since: {{value}}",
@@ -243,6 +244,7 @@ export const resources = {
           removeAnalysis: "Remove analysis status",
           removeLanguage: "Remove language {{value}}",
           removeTopic: "Remove topic {{value}}",
+          removeIntent: "Remove intent {{value}}",
           removeStarredFrom: "Remove starred from filter",
           removeStarredTo: "Remove starred to filter",
           removePushedAfter: "Remove active since filter",
@@ -700,9 +702,11 @@ const zhBrowseActiveFilters = resources["zh-CN"].translation.browse.activeFilter
 zhBrowseActiveFilters["starredFrom"] = "\u6807\u661f\u81ea\uff1a{{value}}";
 zhBrowseActiveFilters["starredTo"] = "\u6807\u661f\u81f3\uff1a{{value}}";
 zhBrowseActiveFilters["pushedAfter"] = "\u6d3b\u8dc3\u81ea\uff1a{{value}}";
+zhBrowseActiveFilters["intent"] = "\u610f\u56fe\uff1a{{value}}";
 zhBrowseActiveFilters["removeStarredFrom"] = "\u79fb\u9664\u6807\u661f\u81ea\u7b5b\u9009";
 zhBrowseActiveFilters["removeStarredTo"] = "\u79fb\u9664\u6807\u661f\u81f3\u7b5b\u9009";
 zhBrowseActiveFilters["removePushedAfter"] = "\u79fb\u9664\u6d3b\u8dc3\u81ea\u7b5b\u9009";
+zhBrowseActiveFilters["removeIntent"] = "\u79fb\u9664\u610f\u56fe {{value}}";
 
 const zhFinder = resources["zh-CN"].translation.finder as Record<string, unknown>;
 zhFinder["runtimeUnavailable"] = "AI \u627e\u9879\u76ee\u529f\u80fd\u4ec5\u5728 Tauri \u684c\u9762\u5e94\u7528\u4e2d\u53ef\u7528\u3002";
@@ -989,3 +993,77 @@ enFinderHints["fallbackExpansionUsed"] = "English query expansion improved this 
 
 const zhFinderHints = (resources["zh-CN"].translation as Record<string, unknown>)["finder"] as Record<string, unknown>;
 zhFinderHints["fallbackExpansionUsed"] = "英文查询扩展提升了这次中文搜索的召回效果。";
+const enTaskOverrides = (resources.en.translation as Record<string, unknown>)["tasks"] as Record<
+  string,
+  unknown
+>;
+enTaskOverrides["title"] = "Analysis Tasks";
+enTaskOverrides["openCenter"] = "Open Analysis Tasks";
+enTaskOverrides["runtimeUnavailable"] = "Analysis tasks are available in the Tauri desktop app.";
+
+const zhTaskOverrides = (
+  resources["zh-CN"].translation as Record<string, unknown>
+)["tasks"] as Record<string, unknown>;
+zhTaskOverrides["title"] = "\u5206\u6790\u4efb\u52a1";
+zhTaskOverrides["openCenter"] = "\u6253\u5f00\u5206\u6790\u4efb\u52a1";
+zhTaskOverrides["runtimeUnavailable"] =
+  "\u5206\u6790\u4efb\u52a1\u4ec5\u5728 Tauri \u684c\u9762\u5e94\u7528\u4e2d\u53ef\u7528\u3002";
+
+const enSettings = resources.en.translation.settings as Record<string, unknown>;
+enSettings["storageSection"] = "Local storage usage";
+enSettings["storageSQLite"] = "SQLite database";
+enSettings["storageVector"] = "Vector search index";
+enSettings["storageTotal"] = "Total local storage";
+enSettings["storageUpdated"] = "Updated {{date}}";
+
+const zhSettings = resources["zh-CN"].translation.settings as Record<string, unknown>;
+zhSettings["storageSection"] = "\u672c\u5730\u5b58\u50a8\u5360\u7528";
+zhSettings["storageSQLite"] = "SQLite \u6570\u636e\u5e93";
+zhSettings["storageVector"] = "\u5411\u91cf\u68c0\u7d22\u7d22\u5f15";
+zhSettings["storageTotal"] = "\u672c\u5730\u603b\u5b58\u50a8";
+zhSettings["storageUpdated"] = "\u66f4\u65b0\u4e8e {{date}}";
+
+const enBrowseFilterOverrides = (
+  (resources.en.translation as Record<string, unknown>)["browse"] as Record<string, unknown>
+)["filters"] as Record<string, unknown>;
+enBrowseFilterOverrides["suggestedTopics"] = "Suggested topics";
+enBrowseFilterOverrides["recommendedFilters"] = "Recommended filters";
+enBrowseFilterOverrides["helpfulMatches"] = "Helpful matches";
+enBrowseFilterOverrides["topicSearchPlaceholder"] = "Type in English or Chinese to find topics";
+
+const zhBrowseFilterOverrides = (
+  (resources["zh-CN"].translation as Record<string, unknown>)["browse"] as Record<string, unknown>
+)["filters"] as Record<string, unknown>;
+zhBrowseFilterOverrides["suggestedTopics"] = "\u5efa\u8bae\u4e3b\u9898";
+zhBrowseFilterOverrides["recommendedFilters"] = "\u63a8\u8350\u7b5b\u9009";
+zhBrowseFilterOverrides["helpfulMatches"] = "\u8f85\u52a9\u5339\u914d";
+zhBrowseFilterOverrides["topicSearchPlaceholder"] =
+  "\u8f93\u5165\u82f1\u6587\u6216\u4e2d\u6587\u67e5\u627e topic";
+
+const enBrowseOverrides = (resources.en.translation as Record<string, unknown>)["browse"] as Record<
+  string,
+  unknown
+>;
+enBrowseOverrides["topicIntents"] = {
+  desktopApps: "Desktop apps",
+  uiComponents: "UI and components",
+};
+
+const zhBrowseOverrides = (
+  resources["zh-CN"].translation as Record<string, unknown>
+)["browse"] as Record<string, unknown>;
+zhBrowseOverrides["topicIntents"] = {
+  desktopApps: "\u684c\u9762\u5e94\u7528",
+  uiComponents: "UI \u4e0e\u7ec4\u4ef6",
+};
+
+const enSyncOverrides = (resources.en.translation as Record<string, unknown>)["sync"] as Record<
+  string,
+  unknown
+>;
+enSyncOverrides["navTitle"] = "Sync Tasks";
+
+const zhSyncOverrides = (
+  resources["zh-CN"].translation as Record<string, unknown>
+)["sync"] as Record<string, unknown>;
+zhSyncOverrides["navTitle"] = "\u540c\u6b65\u4efb\u52a1";

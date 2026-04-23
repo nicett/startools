@@ -14,7 +14,7 @@ use crate::analysis::analyze_repository as run_repository_analysis;
 use crate::app_state::AppState;
 use crate::error::{AppError, AppResult, CommandError};
 use crate::github::{
-    create_login_session, GitHubClient, GitHubOAuthClient, SyncSupervisor, SyncRequestResult,
+    create_login_session, GitHubClient, GitHubOAuthClient, SyncRequestResult, SyncSupervisor,
 };
 pub use crate::search::ai_finder::{
     AiFinderCandidatePayload, AiFinderInput, AiFinderPayload, AiFinderReasonGroupPayload,
@@ -31,6 +31,7 @@ use crate::storage::repositories::RepositoryBrowseRow;
 pub use crate::storage::repositories::RepositoryListInput;
 use crate::storage::tasks::{TaskCenterFilter, TaskCenterOverviewCounts, TaskCenterRow};
 use crate::storage::{AppSettings, Db, SettingsInput};
+use crate::system::storage_usage::{calculate_storage_usage, StorageUsageSnapshot};
 
 const GITHUB_CALLBACK_ADDR: &str = "127.0.0.1:38081";
 const GITHUB_CALLBACK_URL: &str = "http://127.0.0.1:38081/github/oauth/callback";
@@ -55,7 +56,7 @@ pub struct DashboardPayload {
     pub total_tokens: i64,
     pub estimated_cost_usd: f64,
     pub github_login: Option<String>,
-    pub last_synced_at: Option<String>,
+    pub last_synced_at_ts: Option<i64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -72,6 +73,15 @@ pub struct SettingsPayload {
     pub input_price_per_million: Option<f64>,
     pub output_price_per_million: Option<f64>,
     pub local_credentials_notice: String,
+    pub storage_usage: StorageUsagePayload,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StorageUsagePayload {
+    pub sqlite_bytes: u64,
+    pub vector_bytes: u64,
+    pub total_bytes: u64,
+    pub calculated_at: i64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -152,7 +162,7 @@ pub struct TaskCenterItemPayload {
     pub repository_id: Option<i64>,
     pub repository_full_name: Option<String>,
     pub status: String,
-    pub updated_at: String,
+    pub updated_at_ts: i64,
     pub last_error: Option<String>,
 }
 
@@ -240,6 +250,30 @@ impl SettingsPayload {
             input_price_per_million: None,
             output_price_per_million: None,
             local_credentials_notice: "Credentials are stored locally on this machine and are not uploaded to an application backend.".to_string(),
+            storage_usage: StorageUsagePayload::empty(),
+        }
+    }
+}
+
+impl StorageUsagePayload {
+    pub fn empty() -> Self {
+        StorageUsageSnapshot {
+            sqlite_bytes: 0,
+            vector_bytes: 0,
+            total_bytes: 0,
+            calculated_at: chrono::Utc::now().timestamp(),
+        }
+        .into()
+    }
+}
+
+impl From<StorageUsageSnapshot> for StorageUsagePayload {
+    fn from(value: StorageUsageSnapshot) -> Self {
+        Self {
+            sqlite_bytes: value.sqlite_bytes,
+            vector_bytes: value.vector_bytes,
+            total_bytes: value.total_bytes,
+            calculated_at: value.calculated_at,
         }
     }
 }
@@ -259,7 +293,7 @@ pub async fn load_dashboard_payload(db: &Db) -> AppResult<DashboardPayload> {
     let progress_counts = db
         .dashboard_progress_counts(current_account.as_ref().map(|account| account.id))
         .await?;
-    let (github_login, repositories_count, last_synced_at) = match current_account {
+    let (github_login, repositories_count, last_synced_at_ts) = match current_account {
         Some(account) => {
             let repositories_count = sqlx::query_scalar::<_, i64>(
                 "SELECT COUNT(*) FROM repositories WHERE account_id = ?1 AND is_starred = 1",
@@ -277,7 +311,7 @@ pub async fn load_dashboard_payload(db: &Db) -> AppResult<DashboardPayload> {
             (
                 Some(account.github_login),
                 repositories_count,
-                account.last_synced_at,
+                account.last_synced_at_ts,
             )
         }
         None => (None, 0, None),
@@ -294,13 +328,30 @@ pub async fn load_dashboard_payload(db: &Db) -> AppResult<DashboardPayload> {
         total_tokens: usage.total_tokens,
         estimated_cost_usd: usage.estimated_cost_usd,
         github_login,
-        last_synced_at,
+        last_synced_at_ts,
     })
 }
 
 pub async fn load_settings_payload(db: &Db) -> AppResult<SettingsPayload> {
-    let settings = db.get_settings().await?;
+    build_settings_payload(db.get_settings().await?, StorageUsagePayload::empty())
+}
 
+pub async fn load_settings_payload_with_storage_paths(
+    db: &Db,
+    sqlite_db_path: &str,
+    vector_db_path: &str,
+) -> AppResult<SettingsPayload> {
+    let settings = db.get_settings().await?;
+    let storage_usage = calculate_storage_usage(sqlite_db_path, vector_db_path)
+        .map(StorageUsagePayload::from)
+        .unwrap_or_else(|_| StorageUsagePayload::empty());
+    build_settings_payload(settings, storage_usage)
+}
+
+fn build_settings_payload(
+    settings: Option<AppSettings>,
+    storage_usage: StorageUsagePayload,
+) -> AppResult<SettingsPayload> {
     Ok(match settings {
         Some(settings) => {
             let github_configured = settings
@@ -358,9 +409,13 @@ pub async fn load_settings_payload(db: &Db) -> AppResult<SettingsPayload> {
                 input_price_per_million: settings.input_price_per_million,
                 output_price_per_million: settings.output_price_per_million,
                 local_credentials_notice: SettingsPayload::empty().local_credentials_notice,
+                storage_usage,
             }
         }
-        None => SettingsPayload::empty(),
+        None => SettingsPayload {
+            storage_usage,
+            ..SettingsPayload::empty()
+        },
     })
 }
 
@@ -429,10 +484,15 @@ pub async fn semantic_search_payloads(query: &str) -> AppResult<Vec<SearchResult
     Ok(vec![])
 }
 
-async fn save_settings_payload(db: &Db, input: SettingsInput) -> AppResult<SettingsPayload> {
+async fn save_settings_payload_with_storage_paths(
+    db: &Db,
+    sqlite_db_path: &str,
+    vector_db_path: &str,
+    input: SettingsInput,
+) -> AppResult<SettingsPayload> {
     let merged = merge_settings(db.get_settings().await?, input);
     db.upsert_settings(merged).await?;
-    load_settings_payload(db).await
+    load_settings_payload_with_storage_paths(db, sqlite_db_path, vector_db_path).await
 }
 
 async fn chat_config_from_db(db: &Db) -> AppResult<RigChatConfig> {
@@ -697,7 +757,14 @@ async fn github_login_payload(app: &AppHandle, state: &AppState) -> AppResult<Gi
 
     let (mut stream, callback) = accept_github_callback(listener).await?;
     let accept_language = callback.accept_language.clone();
-    let outcome = finish_github_login(&state.db, &state.sync_supervisor, &oauth_client, &session, callback).await;
+    let outcome = finish_github_login(
+        &state.db,
+        &state.sync_supervisor,
+        &oauth_client,
+        &session,
+        callback,
+    )
+    .await;
 
     let (status_code, body) = match &outcome {
         Ok(_) => (200, github_callback_html(true, accept_language.as_deref())),
@@ -975,7 +1042,7 @@ pub async fn get_task_center_payload(
                      repository_id,
                      repository_full_name,
                      status,
-                     updated_at,
+                     updated_at_ts,
                      last_error,
                  }| TaskCenterItemPayload {
                     task_id,
@@ -985,7 +1052,7 @@ pub async fn get_task_center_payload(
                     repository_id,
                     repository_full_name,
                     status,
-                    updated_at,
+                    updated_at_ts,
                     last_error,
                 },
             )
@@ -1030,9 +1097,13 @@ pub async fn get_sync_center(
 
 #[tauri::command]
 pub async fn get_settings(state: State<'_, AppState>) -> Result<SettingsPayload, CommandError> {
-    load_settings_payload(&state.db)
-        .await
-        .map_err(|error| sanitize_command_error(error, "Failed to load settings"))
+    load_settings_payload_with_storage_paths(
+        &state.db,
+        &state.sqlite_db_path,
+        &state.vector_db_path,
+    )
+    .await
+    .map_err(|error| sanitize_command_error(error, "Failed to load settings"))
 }
 
 #[tauri::command]
@@ -1040,9 +1111,14 @@ pub async fn save_settings(
     state: State<'_, AppState>,
     input: SettingsInput,
 ) -> Result<SettingsPayload, CommandError> {
-    save_settings_payload(&state.db, input)
-        .await
-        .map_err(|error| sanitize_command_error(error, "Failed to save settings"))
+    save_settings_payload_with_storage_paths(
+        &state.db,
+        &state.sqlite_db_path,
+        &state.vector_db_path,
+        input,
+    )
+    .await
+    .map_err(|error| sanitize_command_error(error, "Failed to save settings"))
 }
 
 #[tauri::command]
@@ -1059,18 +1135,24 @@ pub async fn start_github_login(
 pub async fn sync_github_stars(
     state: State<'_, AppState>,
 ) -> Result<SyncRequestPayload, CommandError> {
-    request_sync_payload(&state.sync_supervisor, crate::storage::SyncTriggerSource::Manual)
-        .await
-        .map_err(|error| sanitize_command_error(error, "Failed to sync GitHub stars"))
+    request_sync_payload(
+        &state.sync_supervisor,
+        crate::storage::SyncTriggerSource::Manual,
+    )
+    .await
+    .map_err(|error| sanitize_command_error(error, "Failed to sync GitHub stars"))
 }
 
 #[tauri::command]
 pub async fn request_github_star_sync(
     state: State<'_, AppState>,
 ) -> Result<SyncRequestPayload, CommandError> {
-    request_sync_payload(&state.sync_supervisor, crate::storage::SyncTriggerSource::Manual)
-        .await
-        .map_err(|error| sanitize_command_error(error, "Failed to request GitHub sync"))
+    request_sync_payload(
+        &state.sync_supervisor,
+        crate::storage::SyncTriggerSource::Manual,
+    )
+    .await
+    .map_err(|error| sanitize_command_error(error, "Failed to request GitHub sync"))
 }
 
 #[tauri::command]

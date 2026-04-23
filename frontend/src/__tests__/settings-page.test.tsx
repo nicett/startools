@@ -20,6 +20,12 @@ const configuredSettings: SettingsPayload = {
   output_price_per_million: 0.6,
   local_credentials_notice:
     "Credentials are stored locally on this machine and are not uploaded to an application backend.",
+  storage_usage: {
+    sqlite_bytes: 1536,
+    vector_bytes: 4096,
+    total_bytes: 5632,
+    calculated_at: 1745411696,
+  },
 };
 
 function renderSettings(
@@ -47,6 +53,13 @@ function renderSettings(
       onAnalyzeFirstStar={vi.fn()}
     />,
   );
+}
+
+function expectedLocalTime(timestamp: number) {
+  return new Intl.DateTimeFormat("en-US", {
+    dateStyle: "medium",
+    timeStyle: "short",
+  }).format(new Date(timestamp * 1000));
 }
 
 beforeEach(async () => {
@@ -362,4 +375,39 @@ test("does not send unchanged empty api key fields when saving ai settings", asy
   );
   expect(onSaveAiSettings.mock.calls[0][0]).not.toHaveProperty("chat_api_key");
   expect(onSaveAiSettings.mock.calls[0][0]).not.toHaveProperty("embedding_api_key");
+});
+
+test("renders a storage usage section with sqlite, vector, and total sizes", async () => {
+  await i18n.changeLanguage("en");
+
+  renderSettings({}, "en");
+
+  expect(screen.getByText("Local storage usage")).toBeInTheDocument();
+  expect(screen.getByText("SQLite database")).toBeInTheDocument();
+  expect(screen.getByText("1.5 KB")).toBeInTheDocument();
+  expect(screen.getByText("Vector search index")).toBeInTheDocument();
+  expect(screen.getByText("4 KB")).toBeInTheDocument();
+  expect(screen.getByText("Total local storage")).toBeInTheDocument();
+  expect(screen.getByText("5.5 KB")).toBeInTheDocument();
+  expect(
+    screen.getByText(`Updated ${expectedLocalTime(configuredSettings.storage_usage.calculated_at)}`),
+  ).toBeInTheDocument();
+});
+
+test("renders zero-byte storage telemetry without failing", async () => {
+  await i18n.changeLanguage("en");
+
+  renderSettings(
+    {
+      storage_usage: {
+        sqlite_bytes: 0,
+        vector_bytes: 0,
+        total_bytes: 0,
+        calculated_at: 1745366400,
+      },
+    } as Partial<SettingsPayload>,
+    "en",
+  );
+
+  expect(screen.getAllByText("0 B")).toHaveLength(3);
 });

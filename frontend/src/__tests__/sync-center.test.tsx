@@ -6,6 +6,13 @@ import { SyncCenter } from "../components/SyncCenter";
 import i18n from "../i18n";
 import type { SyncCenterPayload } from "../types";
 
+function expectedLocalTime(timestamp: number) {
+  return new Intl.DateTimeFormat("en-US", {
+    dateStyle: "medium",
+    timeStyle: "short",
+  }).format(new Date(timestamp * 1000));
+}
+
 const payload: SyncCenterPayload = {
   current: {
     id: 21,
@@ -20,8 +27,8 @@ const payload: SyncCenterPayload = {
     analysis_tasks_enqueued: 5,
     starred_added: 4,
     error_message: null,
-    started_at: "2026-04-22T01:00:00Z",
-    finished_at: null,
+    started_at_ts: 1_776_819_600,
+    finished_at_ts: null,
     changes: [
       {
         repository_id: 101,
@@ -45,8 +52,8 @@ const payload: SyncCenterPayload = {
     analysis_tasks_enqueued: 9,
     starred_added: 7,
     error_message: null,
-    started_at: "2026-04-21T18:30:00Z",
-    finished_at: "2026-04-21T18:45:00Z",
+    started_at_ts: 1_776_796_200,
+    finished_at_ts: 1_776_797_100,
     changes: [
       {
         repository_id: 202,
@@ -78,8 +85,8 @@ const payload: SyncCenterPayload = {
       analysis_tasks_enqueued: 1,
       starred_added: 1,
       error_message: "GitHub rate limit exceeded.",
-      started_at: "2026-04-21T09:00:00Z",
-      finished_at: "2026-04-21T09:04:00Z",
+      started_at_ts: 1_776_762_000,
+      finished_at_ts: 1_776_762_240,
       changes: [
         {
           repository_id: 404,
@@ -134,8 +141,8 @@ test("renders running state and disables sync button when current run is active"
           analysis_tasks_enqueued: payload.current!.analysis_tasks_enqueued,
           starred_added: payload.current!.starred_added,
           error_message: payload.current!.error_message,
-          started_at: payload.current!.started_at,
-          finished_at: payload.current!.finished_at,
+          started_at_ts: payload.current!.started_at_ts,
+          finished_at_ts: payload.current!.finished_at_ts,
           changes: payload.current!.changes,
         },
       }}
@@ -161,12 +168,17 @@ test("expands latest and history details to show repository changes", async () =
   );
 
   await user.click(screen.getByText("Latest run"));
+  expect(screen.getAllByText(expectedLocalTime(1_776_796_200))[0]).toBeInTheDocument();
+  expect(screen.getByText(expectedLocalTime(1_776_797_100))).toBeInTheDocument();
+  expect(screen.queryByText("2026-04-21T18:30:00Z")).not.toBeInTheDocument();
   expect(screen.getByText("rust-lang/cargo")).toBeInTheDocument();
   expect(screen.getByText("Added to starred repositories after sync.")).toBeInTheDocument();
   expect(screen.getByText("zed-industries/zed")).toBeInTheDocument();
   expect(screen.getByText("Updated description and activity summary.")).toBeInTheDocument();
 
   await user.click(screen.getByText("History run 19"));
+  expect(screen.getByText(expectedLocalTime(1_776_762_000))).toBeInTheDocument();
+  expect(screen.getByText(expectedLocalTime(1_776_762_240))).toBeInTheDocument();
   expect(screen.getByText("openai/codex")).toBeInTheDocument();
   expect(screen.getByText("Removed from starred repositories after unstar.")).toBeInTheDocument();
 });

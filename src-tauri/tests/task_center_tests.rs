@@ -258,10 +258,16 @@ async fn task_center_failed_filter_returns_failed_items_and_labels() {
         Some("octo/startools")
     );
     assert_eq!(repo_item.status, "failed");
-    assert_eq!(repo_item.last_error.as_deref(), Some("repo analysis failed"));
-    assert!(!repo_item.updated_at.is_empty());
+    assert_eq!(
+        repo_item.last_error.as_deref(),
+        Some("repo analysis failed")
+    );
+    assert!(repo_item.updated_at_ts > 0);
 
-    assert!(payload.items.iter().all(|item| item.task_kind != "sync_stars"));
+    assert!(payload
+        .items
+        .iter()
+        .all(|item| item.task_kind != "sync_stars"));
 }
 
 #[tokio::test]
@@ -280,11 +286,11 @@ async fn task_center_labels_non_core_task_kinds_without_leaking_internal_names()
 
     let task_id = db
         .enqueue_task(NewTask {
-        kind: TaskKind::BuildRepoVectorIndex,
-        payload: json!({ "repository_id": repository_id }),
-    })
-    .await
-    .unwrap();
+            kind: TaskKind::BuildRepoVectorIndex,
+            payload: json!({ "repository_id": repository_id }),
+        })
+        .await
+        .unwrap();
 
     let payload = get_task_center_payload(
         &db,

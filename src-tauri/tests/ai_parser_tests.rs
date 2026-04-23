@@ -87,6 +87,41 @@ fn repo_analysis_json_accepts_string_for_list_fields() {
 }
 
 #[test]
+fn repo_analysis_json_coerces_numeric_scalars_and_list_items_to_strings() {
+    let json = r#"{
+      "summary": "A repository with noisy AI output.",
+      "domains": [85, "frontend"],
+      "tech_stack": true,
+      "use_cases": ["Build interfaces", 90],
+      "maturity": 80,
+      "maintenance_status": false,
+      "learning_value": 75,
+      "quality_score": 95,
+      "activity_score": 88,
+      "risk_level": 20,
+      "risk_notes": [82, "Needs verification"],
+      "adoption_suggestion": 70,
+      "alternatives_or_related": ["Radix UI", 64],
+      "recommended_for": 91,
+      "not_recommended_for": null
+    }"#;
+
+    let parsed = parse_repo_analysis(json).unwrap();
+    assert_eq!(parsed.domains, vec!["85", "frontend"]);
+    assert_eq!(parsed.tech_stack, vec!["true"]);
+    assert_eq!(parsed.use_cases, vec!["Build interfaces", "90"]);
+    assert_eq!(parsed.maturity, "80");
+    assert_eq!(parsed.maintenance_status, "false");
+    assert_eq!(parsed.learning_value, "75");
+    assert_eq!(parsed.risk_level, "20");
+    assert_eq!(parsed.risk_notes, vec!["82", "Needs verification"]);
+    assert_eq!(parsed.adoption_suggestion, "70");
+    assert_eq!(parsed.alternatives_or_related, vec!["Radix UI", "64"]);
+    assert_eq!(parsed.recommended_for, vec!["91"]);
+    assert!(parsed.not_recommended_for.is_empty());
+}
+
+#[test]
 fn prompt_marks_missing_context_explicitly() {
     let input = RepoAnalysisInput {
         owner: "owner".to_string(),

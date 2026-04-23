@@ -1,6 +1,6 @@
 import { type ReactNode, useCallback, useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { FolderKanban, ListTodo, Settings2, Sparkles } from "lucide-react";
+import { FolderKanban, ListTodo, RefreshCw, Settings2, Sparkles } from "lucide-react";
 
 import { AiFinderPanel } from "./components/AiFinderPanel";
 import { RepositoryBrowser } from "./components/RepositoryBrowser";
@@ -44,7 +44,7 @@ type MessageDescriptor = {
 };
 
 type HomeMode = "ai" | "browse";
-type AppView = "home" | "settings" | "tasks";
+type AppView = "home" | "settings" | "tasks" | "sync";
 
 const emptyDashboard: DashboardPayload = {
   collections_count: 0,
@@ -57,7 +57,7 @@ const emptyDashboard: DashboardPayload = {
   total_tokens: 0,
   estimated_cost_usd: 0,
   github_login: null,
-  last_synced_at: null,
+  last_synced_at_ts: null,
 };
 
 const defaultBrowseInput: RepositoryListInput = {
@@ -83,6 +83,12 @@ const demoSettings: SettingsPayload = {
   output_price_per_million: null,
   local_credentials_notice:
     "Credentials are stored locally on this machine and are not uploaded to an application backend.",
+  storage_usage: {
+    sqlite_bytes: 0,
+    vector_bytes: 0,
+    total_bytes: 0,
+    calculated_at: 1_745_366_400,
+  },
 };
 
 export function App() {
@@ -580,8 +586,11 @@ export function App() {
 
   const isSettingsOpen = activeView === "settings";
   const isTaskCenterOpen = activeView === "tasks";
+  const isSyncCenterOpen = activeView === "sync";
   const workspaceTitle = isTaskCenterOpen
     ? t("tasks.title")
+    : isSyncCenterOpen
+    ? t("sync.navTitle")
     : isSettingsOpen
     ? t("settings.title")
     : isDetailOpen && detailRepository
@@ -623,6 +632,12 @@ export function App() {
               onClick={() => switchToHomeMode("browse")}
             />
             <ShellNavButton
+              active={isSyncCenterOpen}
+              icon={<RefreshCw className="h-4 w-4" />}
+              label={t("sync.navTitle")}
+              onClick={() => setActiveView("sync")}
+            />
+            <ShellNavButton
               active={isTaskCenterOpen}
               icon={<ListTodo className="h-4 w-4" />}
               label={t("tasks.title")}
@@ -658,7 +673,7 @@ export function App() {
                   githubLogin={dashboard.github_login}
                   isSigningIn={isSigningIn}
                   isSyncing={isSyncing}
-                  lastSyncedAt={dashboard.last_synced_at}
+                  lastSyncedAt={dashboard.last_synced_at_ts}
                   onConnectGitHub={handleGitHubLogin}
                   onDisconnectGitHub={handleDisconnectGitHub}
                   onOpenFailedTasks={() => {
@@ -684,14 +699,6 @@ export function App() {
             className="min-h-0 flex-1 overflow-y-auto px-4 py-4 lg:px-6"
           >
             <div className="grid w-full gap-6">
-              {tauriRuntime ? (
-                <SyncCenter
-                  errorMessage={syncCenterErrorMessage}
-                  isLoading={isSyncCenterLoading}
-                  onRequestSync={handleSyncStars}
-                  payload={syncCenterPayload}
-                />
-              ) : null}
               {isSettingsOpen ? (
                 <section className="grid min-w-0 gap-4" id="settings-panel">
                   <SettingsPage
@@ -709,6 +716,15 @@ export function App() {
                     onSaveAiSettings={handleSaveAiSettings}
                     onTestChatConnection={handleTestChatConnection}
                     onAnalyzeFirstStar={handleAnalyzeFirstStar}
+                  />
+                </section>
+              ) : isSyncCenterOpen ? (
+                <section className="min-h-[520px]">
+                  <SyncCenter
+                    errorMessage={syncCenterErrorMessage}
+                    isLoading={isSyncCenterLoading}
+                    onRequestSync={handleSyncStars}
+                    payload={syncCenterPayload}
                   />
                 </section>
               ) : isTaskCenterOpen ? (

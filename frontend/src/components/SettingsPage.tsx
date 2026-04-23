@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 
 import type { AppLocale } from "../i18n/locale";
+import { formatBytes, formatUnixTimestamp } from "../lib/formatters";
 import type { SaveSettingsInput, SettingsPayload } from "../types";
 
 interface SettingsPageProps {
@@ -128,6 +129,30 @@ export function SettingsPage({
     [embeddingProvider],
   );
   const embeddingIsLocal = isLocalEmbeddingProvider(embeddingProvider);
+  const storageUsageItems = useMemo(
+    () => [
+      {
+        label: t("settings.storageSQLite"),
+        value: formatBytes(settings.storage_usage.sqlite_bytes, currentLocale),
+      },
+      {
+        label: t("settings.storageVector"),
+        value: formatBytes(settings.storage_usage.vector_bytes, currentLocale),
+      },
+      {
+        label: t("settings.storageTotal"),
+        value: formatBytes(settings.storage_usage.total_bytes, currentLocale),
+      },
+    ],
+    [currentLocale, settings.storage_usage, t],
+  );
+  const storageUpdatedLabel = t("settings.storageUpdated", {
+    date: formatUnixTimestamp(
+      settings.storage_usage.calculated_at,
+      currentLocale,
+      String(settings.storage_usage.calculated_at),
+    ),
+  });
 
   function handleEmbeddingProviderChange(value: string) {
     setEmbeddingProvider(value);
@@ -200,6 +225,22 @@ export function SettingsPage({
       </dl>
 
       <div className="mt-6 space-y-4">
+        <div className="space-y-3 border-t pt-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h3 className="text-sm font-semibold">{t("settings.storageSection")}</h3>
+            <p className="text-xs text-muted-foreground">{storageUpdatedLabel}</p>
+          </div>
+
+          <dl className="grid gap-3 md:grid-cols-3">
+            {storageUsageItems.map((item) => (
+              <div key={item.label} className="rounded-md border p-3">
+                <dt className="text-sm text-muted-foreground">{item.label}</dt>
+                <dd className="mt-1 text-lg font-semibold">{item.value}</dd>
+              </div>
+            ))}
+          </dl>
+        </div>
+
         <div className="space-y-3 border-t pt-4">
           <h3 className="text-sm font-semibold">{t("settings.aiSection")}</h3>
 

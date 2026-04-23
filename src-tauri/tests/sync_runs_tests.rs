@@ -14,18 +14,9 @@ async fn sync_run_lifecycle_records_summary_and_changes() {
         .await
         .unwrap();
 
-    db.update_sync_run_progress(
-        run_id,
-        SyncRunStage::FetchingStars,
-        2,
-        150,
-        140,
-        0,
-        0,
-        0,
-    )
-    .await
-    .unwrap();
+    db.update_sync_run_progress(run_id, SyncRunStage::FetchingStars, 2, 150, 140, 0, 0, 0)
+        .await
+        .unwrap();
 
     db.insert_sync_run_change(NewSyncRunChange {
         sync_run_id: run_id,
@@ -48,6 +39,13 @@ async fn sync_run_lifecycle_records_summary_and_changes() {
     assert_eq!(payload.current, None);
     assert_eq!(payload.latest.as_ref().unwrap().status, "succeeded");
     assert_eq!(payload.latest.as_ref().unwrap().starred_added, 1);
+    assert!(payload.latest.as_ref().unwrap().started_at_ts.is_positive());
+    assert!(payload
+        .latest
+        .as_ref()
+        .unwrap()
+        .finished_at_ts
+        .is_some_and(|value| value > 0));
     assert_eq!(payload.history.len(), 1);
     assert_eq!(payload.history[0].changes.len(), 1);
     assert_eq!(payload.history[0].changes[0].change_kind, "starred_added");

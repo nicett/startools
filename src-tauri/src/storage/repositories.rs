@@ -50,7 +50,7 @@ pub struct RepositoryInput {
 pub struct AccountRow {
     pub id: i64,
     pub github_login: String,
-    pub last_synced_at: Option<String>,
+    pub last_synced_at_ts: Option<i64>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -243,11 +243,11 @@ impl Db {
     }
 
     pub async fn current_account(&self) -> AppResult<Option<AccountRow>> {
-        let row = sqlx::query_as::<_, (i64, String, Option<String>)>(
+        let row = sqlx::query_as::<_, (i64, String, Option<i64>)>(
             r#"SELECT
                 id,
                 github_login,
-                strftime('%Y-%m-%dT%H:%M:%SZ', last_synced_at)
+                COALESCE(last_synced_at_ts, unixepoch(last_synced_at))
             FROM accounts
             ORDER BY updated_at DESC, id DESC
             LIMIT 1"#,
@@ -256,10 +256,10 @@ impl Db {
         .await
         .map_err(|err| AppError::Storage(format!("load current GitHub account: {err}")))?;
 
-        Ok(row.map(|(id, github_login, last_synced_at)| AccountRow {
+        Ok(row.map(|(id, github_login, last_synced_at_ts)| AccountRow {
             id,
             github_login,
-            last_synced_at,
+            last_synced_at_ts,
         }))
     }
 
@@ -267,6 +267,7 @@ impl Db {
         sqlx::query(
             r#"UPDATE accounts
             SET last_synced_at = CURRENT_TIMESTAMP,
+                last_synced_at_ts = unixepoch(),
                 updated_at = CURRENT_TIMESTAMP
             WHERE id = ?1"#,
         )
@@ -1081,6 +1082,7 @@ pub(crate) async fn mark_account_synced_with_connection(
     sqlx::query(
         r#"UPDATE accounts
         SET last_synced_at = CURRENT_TIMESTAMP,
+            last_synced_at_ts = unixepoch(),
             updated_at = CURRENT_TIMESTAMP
         WHERE id = ?1"#,
     )

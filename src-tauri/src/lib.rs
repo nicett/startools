@@ -7,13 +7,14 @@ pub mod error;
 pub mod github;
 pub mod search;
 pub mod storage;
+pub mod system;
 pub mod tasks;
 
 use std::fs;
 
 use app_state::AppState;
-use tauri::Manager;
 use tasks::runner::spawn_repository_task_worker;
+use tauri::Manager;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -29,12 +30,17 @@ pub fn run() {
 
             let state = AppState::new(
                 db,
+                db_path.to_string_lossy().into_owned(),
                 vector_db_path.to_string_lossy().into_owned(),
             );
             spawn_repository_task_worker(state.clone());
             let startup_state = state.clone();
             tauri::async_runtime::spawn(async move {
-                if let Err(error) = startup_state.sync_supervisor.recover_interrupted_runs().await {
+                if let Err(error) = startup_state
+                    .sync_supervisor
+                    .recover_interrupted_runs()
+                    .await
+                {
                     eprintln!("recover sync runs failed: {error}");
                 }
                 if let Err(error) = startup_state

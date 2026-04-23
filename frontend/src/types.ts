@@ -31,7 +31,7 @@ export interface DashboardPayload {
   total_tokens: number;
   estimated_cost_usd: number;
   github_login: string | null;
-  last_synced_at: string | null;
+  last_synced_at_ts: number | null;
 }
 
 export type TaskCenterFilter = "all" | "running" | "failed";
@@ -52,7 +52,7 @@ export interface TaskCenterItem {
   repository_id: number | null;
   repository_full_name: string | null;
   status: "pending" | "running" | "failed" | "succeeded" | "paused";
-  updated_at: string;
+  updated_at_ts: number;
   last_error: string | null;
 }
 
@@ -74,6 +74,14 @@ export interface SettingsPayload {
   input_price_per_million: number | null;
   output_price_per_million: number | null;
   local_credentials_notice: string;
+  storage_usage: StorageUsagePayload;
+}
+
+export interface StorageUsagePayload {
+  sqlite_bytes: number;
+  vector_bytes: number;
+  total_bytes: number;
+  calculated_at: number;
 }
 
 export interface SaveSettingsInput {
@@ -180,6 +188,7 @@ export interface RepositoryDetailPayload {
 
 export interface AiFinderInput {
   query: string;
+  locale?: import("./i18n/locale").AppLocale;
 }
 
 export interface AiFinderReasonGroup {
@@ -196,6 +205,7 @@ export interface AiFinderCandidate extends RepositoryListItem {
 export interface AiFinderPayload {
   search_mode: string;
   candidates: AiFinderCandidate[];
+  primary_path_locale?: import("./i18n/locale").AppLocale | null;
   query_expansion_used?: boolean;
   expanded_query?: string | null;
 }
@@ -252,8 +262,8 @@ export interface SyncRun {
   analysis_tasks_enqueued: number;
   starred_added: number;
   error_message: string | null;
-  started_at: string;
-  finished_at: string | null;
+  started_at_ts: number;
+  finished_at_ts: number | null;
   changes: SyncRunChange[];
 }
 

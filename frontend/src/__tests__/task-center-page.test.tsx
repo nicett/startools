@@ -6,6 +6,13 @@ import { TaskCenterPage } from "../components/TaskCenterPage";
 import i18n from "../i18n";
 import type { TaskCenterPayload } from "../types";
 
+function expectedLocalTime(timestamp: number) {
+  return new Intl.DateTimeFormat("en-US", {
+    dateStyle: "medium",
+    timeStyle: "short",
+  }).format(new Date(timestamp * 1000));
+}
+
 const payload: TaskCenterPayload = {
   overview: {
     running_count: 3,
@@ -23,7 +30,7 @@ const payload: TaskCenterPayload = {
       repository_id: 101,
       repository_full_name: "tauri-apps/tauri",
       status: "running",
-      updated_at: "2026-04-20T01:30:00Z",
+      updated_at_ts: 1_776_648_600,
       last_error: null,
     },
     {
@@ -34,7 +41,7 @@ const payload: TaskCenterPayload = {
       repository_id: 102,
       repository_full_name: "rust-lang/cargo",
       status: "failed",
-      updated_at: "2026-04-20T01:10:00Z",
+      updated_at_ts: 1_776_647_400,
       last_error: "Task failed after retry limit.",
     },
   ],
@@ -86,6 +93,9 @@ test("renders task center overview and task rows", () => {
   expect(screen.getByText("tauri-apps/tauri")).toBeInTheDocument();
   expect(screen.getByText("Analyze repository: tauri-apps/tauri")).toBeInTheDocument();
   expect(screen.getByText("Build index for: rust-lang/cargo")).toBeInTheDocument();
+  expect(screen.getByText(expectedLocalTime(1_776_648_600))).toBeInTheDocument();
+  expect(screen.getByText(expectedLocalTime(1_776_647_400))).toBeInTheDocument();
+  expect(screen.queryByText("2026-04-20T01:30:00Z")).not.toBeInTheDocument();
   expect(screen.getByText("Task failed after retry limit.")).toBeInTheDocument();
   expect(screen.queryByText("No repository")).not.toBeInTheDocument();
   expect(screen.queryByRole("heading", { name: "Task Center" })).not.toBeInTheDocument();

@@ -57,6 +57,7 @@ fn prompt_optional(value: Option<&str>) -> &str {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct RepoAnalysisOutput {
+    #[serde(deserialize_with = "deserialize_string_scalar")]
     pub summary: String,
     #[serde(default, deserialize_with = "deserialize_string_list")]
     pub domains: Vec<String>,
@@ -64,16 +65,21 @@ pub struct RepoAnalysisOutput {
     pub tech_stack: Vec<String>,
     #[serde(default, deserialize_with = "deserialize_string_list")]
     pub use_cases: Vec<String>,
+    #[serde(deserialize_with = "deserialize_string_scalar")]
     pub maturity: String,
+    #[serde(deserialize_with = "deserialize_string_scalar")]
     pub maintenance_status: String,
+    #[serde(deserialize_with = "deserialize_string_scalar")]
     pub learning_value: String,
     #[serde(deserialize_with = "deserialize_score")]
     pub quality_score: i64,
     #[serde(deserialize_with = "deserialize_score")]
     pub activity_score: i64,
+    #[serde(deserialize_with = "deserialize_string_scalar")]
     pub risk_level: String,
     #[serde(default, deserialize_with = "deserialize_string_list")]
     pub risk_notes: Vec<String>,
+    #[serde(deserialize_with = "deserialize_string_scalar")]
     pub adoption_suggestion: String,
     #[serde(default, deserialize_with = "deserialize_string_list")]
     pub alternatives_or_related: Vec<String>,
@@ -135,20 +141,10 @@ where
     let values = match value {
         serde_json::Value::Array(items) => items
             .into_iter()
-            .map(|item| match item {
-                serde_json::Value::String(value) => Ok(value),
-                other => Err(de::Error::custom(format!(
-                    "list item must be a string, got {other}"
-                ))),
-            })
+            .filter_map(value_to_string_scalar)
+            .map(Ok)
             .collect::<Result<Vec<_>, D::Error>>()?,
-        serde_json::Value::String(value) => vec![value],
-        serde_json::Value::Null => Vec::new(),
-        other => {
-            return Err(de::Error::custom(format!(
-                "list field must be an array or string, got {other}"
-            )))
-        }
+        scalar => value_to_string_scalar(scalar).into_iter().collect(),
     };
 
     Ok(values
@@ -156,4 +152,25 @@ where
         .map(|value| value.trim().to_string())
         .filter(|value| !value.is_empty())
         .collect())
+}
+
+fn deserialize_string_scalar<'de, D>(deserializer: D) -> Result<String, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let value = serde_json::Value::deserialize(deserializer)?;
+    value_to_string_scalar(value)
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| de::Error::custom("string field must be a string, number, or boolean"))
+}
+
+fn value_to_string_scalar(value: serde_json::Value) -> Option<String> {
+    match value {
+        serde_json::Value::String(value) => Some(value),
+        serde_json::Value::Number(value) => Some(value.to_string()),
+        serde_json::Value::Bool(value) => Some(value.to_string()),
+        serde_json::Value::Null => None,
+        _ => None,
+    }
 }

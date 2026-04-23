@@ -16,12 +16,16 @@ pub struct AiFinderInput {
     pub query: String,
     #[serde(alias = "clarificationAnswer")]
     pub clarification_answer: Option<String>,
+    #[serde(default)]
+    pub locale: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AiFinderPayload {
     pub search_mode: String,
     pub candidates: Vec<AiFinderCandidatePayload>,
+    #[serde(default)]
+    pub primary_path_locale: Option<String>,
     #[serde(default)]
     pub query_expansion_used: bool,
     #[serde(default)]
@@ -107,6 +111,7 @@ pub async fn run_ai_finder_payload_with_vector_store(
     vector_store: Option<&dyn VectorStore>,
 ) -> AppResult<AiFinderPayload> {
     let query = input.query.trim();
+    let primary_path_locale = effective_primary_locale(query, input.locale.as_deref());
     let search_mode = if vector_store.is_some() {
         "semantic"
     } else {
@@ -116,6 +121,7 @@ pub async fn run_ai_finder_payload_with_vector_store(
         return Ok(AiFinderPayload {
             search_mode: search_mode.to_string(),
             candidates: vec![],
+            primary_path_locale,
             query_expansion_used: false,
             expanded_query: None,
         });
@@ -125,6 +131,7 @@ pub async fn run_ai_finder_payload_with_vector_store(
         return Ok(AiFinderPayload {
             search_mode: search_mode.to_string(),
             candidates: vec![],
+            primary_path_locale,
             query_expansion_used: false,
             expanded_query: None,
         });
@@ -141,14 +148,18 @@ pub async fn run_ai_finder_payload_with_vector_store(
     let mut expanded_query = None;
     let mut candidates = rank_candidates(&rows, query, &semantic_matches);
 
-    if candidates.is_empty() {
-        if let (Some(vector_store), Some(expansion)) = (vector_store, english_expansion_for_query(query)) {
-            let fallback_matches = load_semantic_matches(&rows, vector_store, &expansion).await?;
+    if should_try_query_expansion(query, &candidates) {
+        if let Some(expansion) = english_expansion_for_query(query) {
+            let fallback_matches = if let Some(vector_store) = vector_store {
+                load_semantic_matches(&rows, vector_store, &expansion).await?
+            } else {
+                HashMap::new()
+            };
             let fallback_candidates = rank_candidates(&rows, &expansion, &fallback_matches);
             if !fallback_candidates.is_empty() {
                 query_expansion_used = true;
                 expanded_query = Some(expansion);
-                candidates = fallback_candidates;
+                candidates = merge_candidates(candidates, fallback_candidates);
             }
         }
     }
@@ -156,15 +167,65 @@ pub async fn run_ai_finder_payload_with_vector_store(
     Ok(AiFinderPayload {
         search_mode: search_mode.to_string(),
         candidates,
+        primary_path_locale,
         query_expansion_used,
         expanded_query,
     })
+}
+
+fn effective_primary_locale(query: &str, locale: Option<&str>) -> Option<String> {
+    if query.trim().is_empty() {
+        return None;
+    }
+
+    if contains_cjk(query) {
+        return Some("zh-CN".to_string());
+    }
+
+    if is_obvious_english_query(query) {
+        return Some("en".to_string());
+    }
+
+    let locale = locale.unwrap_or_default().trim();
+    if !locale.is_empty() {
+        Some(locale.to_string())
+    } else {
+        Some("en".to_string())
+    }
+}
+
+fn should_try_query_expansion(query: &str, candidates: &[AiFinderCandidatePayload]) -> bool {
+    if !contains_cjk(query) {
+        return false;
+    }
+
+    let query_profile = profile_text(query);
+    let top_score = candidates
+        .first()
+        .map(|candidate| candidate.score)
+        .unwrap_or(0);
+
+    candidates.is_empty() || top_score < 18 || (query_profile.terms.len() <= 1 && top_score < 30)
 }
 
 fn contains_cjk(value: &str) -> bool {
     value.chars().any(|ch| {
         ('\u{4e00}'..='\u{9fff}').contains(&ch) || ('\u{3400}'..='\u{4dbf}').contains(&ch)
     })
+}
+
+fn is_obvious_english_query(value: &str) -> bool {
+    let mut has_ascii_letter = false;
+
+    for ch in value.chars() {
+        if ch.is_ascii_alphabetic() {
+            has_ascii_letter = true;
+        } else if ch.is_alphabetic() {
+            return false;
+        }
+    }
+
+    has_ascii_letter
 }
 
 fn english_expansion_for_query(query: &str) -> Option<String> {
@@ -175,22 +236,25 @@ fn english_expansion_for_query(query: &str) -> Option<String> {
     let lowered = query.to_lowercase();
     let mut terms = Vec::<&str>::new();
 
-    if query.contains("无框架") || query.contains("框架无关") {
+    if query.contains("\u{65e0}\u{6846}\u{67b6}")
+        || query.contains("\u{6846}\u{67b6}\u{65e0}\u{5173}")
+    {
         terms.push("framework");
         terms.push("agnostic");
-    } else if query.contains("框架") {
+    } else if query.contains("\u{6846}\u{67b6}") {
         terms.push("framework");
     }
-    if lowered.contains("ui") || query.contains("界面") {
+    if lowered.contains("ui") || query.contains("\u{754c}\u{9762}") {
         terms.push("ui");
     }
-    if query.contains("原语") || query.contains("组件") {
+    if query.contains("\u{539f}\u{8bed}") {
         terms.push("primitives");
     }
-    if query.contains("组件") {
+    if query.contains("\u{7ec4}\u{4ef6}") {
+        terms.push("primitives");
         terms.push("components");
     }
-    if query.contains("桌面") {
+    if query.contains("\u{684c}\u{9762}") {
         terms.push("desktop");
         terms.push("application");
     }
@@ -243,6 +307,62 @@ fn rank_candidates(
         })
         .collect::<Vec<_>>();
 
+    sort_candidates(&mut candidates);
+
+    candidates
+}
+
+fn merge_candidates(
+    primary_candidates: Vec<AiFinderCandidatePayload>,
+    enhancement_candidates: Vec<AiFinderCandidatePayload>,
+) -> Vec<AiFinderCandidatePayload> {
+    let mut merged = Vec::with_capacity(primary_candidates.len() + enhancement_candidates.len());
+    let mut index_by_id = HashMap::new();
+
+    for candidate in primary_candidates
+        .into_iter()
+        .chain(enhancement_candidates.into_iter())
+    {
+        if let Some(existing_index) = index_by_id.get(&candidate.id).copied() {
+            let existing = &mut merged[existing_index];
+            merge_candidate(existing, candidate);
+        } else {
+            index_by_id.insert(candidate.id, merged.len());
+            merged.push(candidate);
+        }
+    }
+
+    sort_candidates(&mut merged);
+
+    merged
+}
+
+fn merge_candidate(existing: &mut AiFinderCandidatePayload, incoming: AiFinderCandidatePayload) {
+    let incoming_is_stronger = incoming.score > existing.score;
+
+    if incoming_is_stronger {
+        existing.primary_reason = incoming.primary_reason.clone();
+    }
+    existing.score = existing.score.max(incoming.score);
+
+    for group in incoming.reason_groups {
+        if let Some(existing_group) = existing
+            .reason_groups
+            .iter_mut()
+            .find(|existing_group| existing_group.kind == group.kind)
+        {
+            for reason in group.reasons {
+                if !existing_group.reasons.contains(&reason) {
+                    existing_group.reasons.push(reason);
+                }
+            }
+        } else {
+            existing.reason_groups.push(group);
+        }
+    }
+}
+
+fn sort_candidates(candidates: &mut [AiFinderCandidatePayload]) {
     candidates.sort_by(|left, right| {
         right
             .score
@@ -252,8 +372,6 @@ fn rank_candidates(
             .then_with(|| left.full_name.cmp(&right.full_name))
             .then_with(|| left.id.cmp(&right.id))
     });
-
-    candidates
 }
 
 fn score_candidate(
@@ -327,7 +445,10 @@ fn score_candidate(
     }
 
     if query.contains_any(&["active", "maintained", "updated", "recent"])
-        && row.pushed_at.as_deref().is_some_and(|value| !value.is_empty())
+        && row
+            .pushed_at
+            .as_deref()
+            .is_some_and(|value| !value.is_empty())
     {
         score += 4;
         reasons.push(ReasonFact {
@@ -393,7 +514,8 @@ fn score_topic_match(
 
 fn dedupe_reasons(reasons: &mut Vec<ReasonFact>) {
     let mut seen = BTreeSet::new();
-    reasons.retain(|reason| seen.insert((reason.kind.as_str().to_string(), reason.message.clone())));
+    reasons
+        .retain(|reason| seen.insert((reason.kind.as_str().to_string(), reason.message.clone())));
 }
 
 #[derive(Debug, Clone)]
@@ -535,7 +657,9 @@ fn primary_reason(reasons: &[ReasonFact]) -> String {
                 .then_with(|| left.kind.cmp(&right.kind))
         })
         .map(|reason| format!("{}: {}", reason.kind.label(), reason.message))
-        .unwrap_or_else(|| "Metadata match: repository metadata looks related to your query".to_string())
+        .unwrap_or_else(|| {
+            "Metadata match: repository metadata looks related to your query".to_string()
+        })
 }
 
 fn build_reason_groups(reasons: &[ReasonFact]) -> Vec<AiFinderReasonGroupPayload> {
@@ -589,7 +713,6 @@ fn semantic_matches_from_hits(hits: &[VectorSearchHit]) -> HashMap<i64, Semantic
 
     matches
 }
-
 
 fn semantic_hit_score(score: Option<f32>) -> i64 {
     match score {

@@ -79,8 +79,8 @@ pub struct SyncRunPayload {
     pub analysis_tasks_enqueued: i64,
     pub starred_added: i64,
     pub error_message: Option<String>,
-    pub started_at: String,
-    pub finished_at: Option<String>,
+    pub started_at_ts: i64,
+    pub finished_at_ts: Option<i64>,
     pub changes: Vec<SyncRunChangePayload>,
 }
 
@@ -106,8 +106,8 @@ struct SyncRunRow {
     repositories_metadata_updated: i64,
     analysis_tasks_enqueued: i64,
     error_message: Option<String>,
-    started_at: String,
-    finished_at: Option<String>,
+    started_at_ts: i64,
+    finished_at_ts: Option<i64>,
 }
 
 pub fn sync_trigger_source_to_db_value(value: SyncTriggerSource) -> &'static str {
@@ -121,7 +121,9 @@ fn sync_trigger_source_from_db_value(value: &str) -> AppResult<SyncTriggerSource
     match value {
         "startup" => Ok(SyncTriggerSource::Startup),
         "manual" => Ok(SyncTriggerSource::Manual),
-        other => Err(AppError::Storage(format!("unknown sync trigger source: {other}"))),
+        other => Err(AppError::Storage(format!(
+            "unknown sync trigger source: {other}"
+        ))),
     }
 }
 
@@ -162,7 +164,9 @@ fn sync_run_status_from_db_value(value: &str) -> AppResult<SyncRunStatus> {
         "succeeded" => Ok(SyncRunStatus::Succeeded),
         "failed" => Ok(SyncRunStatus::Failed),
         "interrupted" => Ok(SyncRunStatus::Interrupted),
-        other => Err(AppError::Storage(format!("unknown sync run status: {other}"))),
+        other => Err(AppError::Storage(format!(
+            "unknown sync run status: {other}"
+        ))),
     }
 }
 
@@ -175,7 +179,9 @@ fn sync_run_stage_from_db_value(value: &str) -> AppResult<SyncRunStage> {
         "queueing_analysis" => Ok(SyncRunStage::QueueingAnalysis),
         "completed" => Ok(SyncRunStage::Completed),
         "failed" => Ok(SyncRunStage::Failed),
-        other => Err(AppError::Storage(format!("unknown sync run stage: {other}"))),
+        other => Err(AppError::Storage(format!(
+            "unknown sync run stage: {other}"
+        ))),
     }
 }
 
@@ -188,7 +194,9 @@ fn transition_error(action: &str, id: i64) -> AppError {
 impl Db {
     pub async fn create_sync_run(&self, input: NewSyncRun) -> AppResult<i64> {
         let result = sqlx::query(
-            "INSERT INTO sync_runs (trigger_source, status, stage) VALUES (?1, 'running', 'preparing')",
+            r#"INSERT INTO sync_runs (
+                trigger_source, status, stage, started_at_ts, updated_at_ts
+            ) VALUES (?1, 'running', 'preparing', unixepoch(), unixepoch())"#,
         )
         .bind(sync_trigger_source_to_db_value(input.trigger_source))
         .execute(self.pool())
@@ -217,7 +225,8 @@ impl Db {
                 repositories_unstarred = ?6,
                 repositories_metadata_updated = ?7,
                 analysis_tasks_enqueued = ?8,
-                updated_at = CURRENT_TIMESTAMP
+                updated_at = CURRENT_TIMESTAMP,
+                updated_at_ts = unixepoch()
             WHERE id = ?1 AND status = 'running'"#,
         )
         .bind(run_id)
@@ -268,7 +277,9 @@ impl Db {
         repositories_metadata_updated: i64,
         analysis_tasks_enqueued: i64,
     ) -> AppResult<()> {
-        let starred_added = self.count_sync_changes(run_id, SyncChangeKind::StarredAdded).await?;
+        let starred_added = self
+            .count_sync_changes(run_id, SyncChangeKind::StarredAdded)
+            .await?;
         let summary = json!({
             "pages_fetched": pages_fetched,
             "starred_seen": starred_seen,
@@ -290,7 +301,9 @@ impl Db {
                 analysis_tasks_enqueued = ?7,
                 summary_json = ?8,
                 finished_at = CURRENT_TIMESTAMP,
-                updated_at = CURRENT_TIMESTAMP
+                finished_at_ts = unixepoch(),
+                updated_at = CURRENT_TIMESTAMP,
+                updated_at_ts = unixepoch()
             WHERE id = ?1 AND status = 'running'"#,
         )
         .bind(run_id)
@@ -317,7 +330,9 @@ impl Db {
                 stage = 'failed',
                 error_message = ?2,
                 finished_at = CURRENT_TIMESTAMP,
-                updated_at = CURRENT_TIMESTAMP
+                finished_at_ts = unixepoch(),
+                updated_at = CURRENT_TIMESTAMP,
+                updated_at_ts = unixepoch()
             WHERE id = ?1 AND status = 'running'"#,
         )
         .bind(run_id)
@@ -339,7 +354,9 @@ impl Db {
                 stage = 'failed',
                 error_message = 'Application stopped before sync completed',
                 finished_at = CURRENT_TIMESTAMP,
-                updated_at = CURRENT_TIMESTAMP
+                finished_at_ts = unixepoch(),
+                updated_at = CURRENT_TIMESTAMP,
+                updated_at_ts = unixepoch()
             WHERE status = 'running'"#,
         )
         .execute(self.pool())
@@ -442,8 +459,8 @@ impl Db {
                 analysis_tasks_enqueued: row.analysis_tasks_enqueued,
                 starred_added: starred_added_counts.get(&row.id).copied().unwrap_or(0),
                 error_message: row.error_message,
-                started_at: row.started_at,
-                finished_at: row.finished_at,
+                started_at_ts: row.started_at_ts,
+                finished_at_ts: row.finished_at_ts,
                 changes: changes_by_run_id.get(&row.id).cloned().unwrap_or_default(),
             })
             .collect::<Vec<_>>();
@@ -457,29 +474,31 @@ impl Db {
             history,
         })
     }
-
 }
 async fn load_sync_run_rows(db: &Db, limit: i64) -> AppResult<Vec<SyncRunRow>> {
-    let rows = sqlx::query_as::<_, (
-        i64,
-        String,
-        String,
-        String,
-        i64,
-        i64,
-        i64,
-        i64,
-        i64,
-        i64,
-        Option<String>,
-        String,
-        Option<String>,
-    )>(
+    let rows = sqlx::query_as::<
+        _,
+        (
+            i64,
+            String,
+            String,
+            String,
+            i64,
+            i64,
+            i64,
+            i64,
+            i64,
+            i64,
+            Option<String>,
+            i64,
+            Option<i64>,
+        ),
+    >(
         r#"SELECT id, trigger_source, status, stage, pages_fetched, starred_seen,
             repositories_upserted, repositories_unstarred, repositories_metadata_updated,
             analysis_tasks_enqueued, error_message,
-            strftime('%Y-%m-%dT%H:%M:%SZ', started_at),
-            strftime('%Y-%m-%dT%H:%M:%SZ', finished_at)
+            COALESCE(started_at_ts, unixepoch(started_at)),
+            COALESCE(finished_at_ts, unixepoch(finished_at))
         FROM sync_runs
         ORDER BY id DESC
         LIMIT ?1"#,
@@ -503,8 +522,8 @@ async fn load_sync_run_rows(db: &Db, limit: i64) -> AppResult<Vec<SyncRunRow>> {
                 repositories_metadata_updated,
                 analysis_tasks_enqueued,
                 error_message,
-                started_at,
-                finished_at,
+                started_at_ts,
+                finished_at_ts,
             )| {
                 Ok(SyncRunRow {
                     id,
@@ -518,18 +537,15 @@ async fn load_sync_run_rows(db: &Db, limit: i64) -> AppResult<Vec<SyncRunRow>> {
                     repositories_metadata_updated,
                     analysis_tasks_enqueued,
                     error_message,
-                    started_at,
-                    finished_at,
+                    started_at_ts,
+                    finished_at_ts,
                 })
             },
         )
         .collect()
 }
 
-async fn load_starred_added_counts(
-    db: &Db,
-    run_ids: &[i64],
-) -> AppResult<HashMap<i64, i64>> {
+async fn load_starred_added_counts(db: &Db, run_ids: &[i64]) -> AppResult<HashMap<i64, i64>> {
     if run_ids.is_empty() {
         return Ok(HashMap::new());
     }

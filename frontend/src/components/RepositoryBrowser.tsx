@@ -12,6 +12,14 @@ import { RepositoryFilters } from "./RepositoryFilters";
 import { RepositoryResults, type RepositoryResultView } from "./RepositoryResults";
 
 type AnalysisStatusFilter = RepositoryAnalysisStatus | "all";
+type TopicIntentId = "desktopApps" | "uiComponents";
+
+interface TopicIntentRecommendation {
+  id: TopicIntentId;
+  label: string;
+  topics: string[];
+  selected: boolean;
+}
 
 interface RepositoryBrowserProps {
   repositories: RepositoryListItem[];
@@ -24,6 +32,19 @@ interface RepositoryBrowserProps {
 
 const activeChipClassName =
   "inline-flex min-h-8 items-center gap-1 rounded-md border bg-muted/40 px-2.5 text-xs font-medium transition-colors hover:bg-muted";
+
+const TOPIC_INTENT_BUNDLES: Array<{ id: TopicIntentId; labelKey: string; topics: string[] }> = [
+  {
+    id: "desktopApps",
+    labelKey: "browse.topicIntents.desktopApps",
+    topics: ["desktop", "tauri", "gui"],
+  },
+  {
+    id: "uiComponents",
+    labelKey: "browse.topicIntents.uiComponents",
+    topics: ["ui", "component-library", "design-system"],
+  },
+];
 
 export function RepositoryBrowser({
   repositories,
@@ -38,12 +59,14 @@ export function RepositoryBrowser({
   const [analysisStatus, setAnalysisStatus] = useState<AnalysisStatusFilter>("all");
   const [selectedLanguages, setSelectedLanguages] = useState<string[]>([]);
   const [selectedTopics, setSelectedTopics] = useState<string[]>([]);
+  const [selectedTopicIntentIds, setSelectedTopicIntentIds] = useState<TopicIntentId[]>([]);
   const [starredFrom, setStarredFrom] = useState("");
   const [starredTo, setStarredTo] = useState("");
   const [pushedAfter, setPushedAfter] = useState("");
   const [archivedOnly, setArchivedOnly] = useState(false);
   const [sort, setSort] = useState<RepositorySort>("default");
   const [view, setView] = useState<RepositoryResultView>("table");
+  const [topicSearchResetKey, setTopicSearchResetKey] = useState(0);
   const [knownLanguages, setKnownLanguages] = useState<string[]>(() =>
     collectLanguages(repositories),
   );
@@ -67,12 +90,18 @@ export function RepositoryBrowser({
     () => mergeSortedUnique(knownTopics, collectTopics(repositories), selectedTopics),
     [knownTopics, repositories, selectedTopics],
   );
+  const topicIntentRecommendations = useMemo(
+    () => collectTopicIntentRecommendations(availableTopics, selectedTopicIntentIds, t),
+    [availableTopics, selectedTopicIntentIds, t],
+  );
+  const topicCounts = useMemo(() => collectTopicCounts(repositories), [repositories]);
 
   function emitInput(next: {
     query?: string;
     analysisStatus?: AnalysisStatusFilter;
     selectedLanguages?: string[];
     selectedTopics?: string[];
+    selectedTopicIntentIds?: TopicIntentId[];
     starredFrom?: string;
     starredTo?: string;
     pushedAfter?: string;
@@ -83,17 +112,22 @@ export function RepositoryBrowser({
     const nextAnalysisStatus = next.analysisStatus ?? analysisStatus;
     const nextSelectedLanguages = next.selectedLanguages ?? selectedLanguages;
     const nextSelectedTopics = next.selectedTopics ?? selectedTopics;
+    const nextSelectedTopicIntentIds = next.selectedTopicIntentIds ?? selectedTopicIntentIds;
     const nextStarredFrom = next.starredFrom ?? starredFrom;
     const nextStarredTo = next.starredTo ?? starredTo;
     const nextPushedAfter = next.pushedAfter ?? pushedAfter;
     const nextArchivedOnly = next.archivedOnly ?? archivedOnly;
     const nextSort = next.sort ?? sort;
+    const emittedTopics = mergeUniquePreserveOrder(
+      nextSelectedTopics,
+      collectTopicIntentTopics(availableTopics, nextSelectedTopicIntentIds),
+    );
 
     onInputChange({
       query: nextQuery.trim() || null,
       analysis_status: nextAnalysisStatus,
       languages: nextSelectedLanguages,
-      topics: nextSelectedTopics,
+      topics: emittedTopics,
       starred_from: startOfDayIso(nextStarredFrom),
       starred_to: endOfDayIso(nextStarredTo),
       pushed_after: startOfDayIso(nextPushedAfter),
@@ -128,6 +162,27 @@ export function RepositoryBrowser({
     emitInput({ selectedTopics: nextTopics });
   }
 
+  function handleToggleTopicIntent(intentId: string) {
+    if (!isTopicIntentId(intentId)) {
+      return;
+    }
+
+    const isSelected = selectedTopicIntentIds.includes(intentId);
+    const recommendation = topicIntentRecommendations.find(
+      (candidate) => candidate.id === intentId,
+    );
+    if (!isSelected && (!recommendation || recommendation.topics.length === 0)) {
+      return;
+    }
+
+    const nextIntentIds = isSelected
+      ? selectedTopicIntentIds.filter((selectedIntentId) => selectedIntentId !== intentId)
+      : [...selectedTopicIntentIds, intentId];
+
+    setSelectedTopicIntentIds(nextIntentIds);
+    emitInput({ selectedTopicIntentIds: nextIntentIds });
+  }
+
   function handleArchivedOnlyChange(nextArchivedOnly: boolean) {
     setArchivedOnly(nextArchivedOnly);
     emitInput({ archivedOnly: nextArchivedOnly });
@@ -158,16 +213,19 @@ export function RepositoryBrowser({
     setAnalysisStatus("all");
     setSelectedLanguages([]);
     setSelectedTopics([]);
+    setSelectedTopicIntentIds([]);
     setStarredFrom("");
     setStarredTo("");
     setPushedAfter("");
     setArchivedOnly(false);
     setSort("default");
+    setTopicSearchResetKey((currentValue) => currentValue + 1);
     emitInput({
       query: "",
       analysisStatus: "all",
       selectedLanguages: [],
       selectedTopics: [],
+      selectedTopicIntentIds: [],
       starredFrom: "",
       starredTo: "",
       pushedAfter: "",
@@ -181,6 +239,7 @@ export function RepositoryBrowser({
     analysisStatus !== "all" ||
     selectedLanguages.length > 0 ||
     selectedTopics.length > 0 ||
+    selectedTopicIntentIds.length > 0 ||
     starredFrom.length > 0 ||
     starredTo.length > 0 ||
     pushedAfter.length > 0 ||
@@ -210,14 +269,18 @@ export function RepositoryBrowser({
         archivedOnly={archivedOnly}
         availableLanguages={availableLanguages}
         availableTopics={availableTopics}
+        intentRecommendations={topicIntentRecommendations}
         selectedLanguages={selectedLanguages}
         selectedTopics={selectedTopics}
+        topicCounts={topicCounts}
         starredFrom={starredFrom}
         starredTo={starredTo}
         pushedAfter={pushedAfter}
+        topicSearchResetKey={topicSearchResetKey}
         onAnalysisStatusChange={handleAnalysisStatusChange}
         onArchivedOnlyChange={handleArchivedOnlyChange}
         onToggleLanguage={handleToggleLanguage}
+        onToggleTopicIntent={handleToggleTopicIntent}
         onToggleTopic={handleToggleTopic}
         onStarredFromChange={handleStarredFromChange}
         onStarredToChange={handleStarredToChange}
@@ -251,6 +314,17 @@ export function RepositoryBrowser({
               onRemove={() => handleToggleLanguage(language)}
             />
           ))}
+          {selectedTopicIntentIds.map((intentId) => {
+            const label = topicIntentLabel(intentId, t);
+            return (
+              <ActiveChip
+                key={intentId}
+                label={t("browse.activeFilters.intent", { value: label })}
+                removeLabel={t("browse.activeFilters.removeIntent", { value: label })}
+                onRemove={() => handleToggleTopicIntent(intentId)}
+              />
+            );
+          })}
           {selectedTopics.map((topic) => (
             <ActiveChip
               key={topic}
@@ -340,8 +414,66 @@ function collectTopics(repositories: RepositoryListItem[]): string[] {
   return repositories.flatMap((repository) => repository.topics);
 }
 
+function collectTopicCounts(repositories: RepositoryListItem[]): Record<string, number> {
+  return repositories.reduce<Record<string, number>>((counts, repository) => {
+    for (const topic of repository.topics) {
+      counts[topic] = (counts[topic] ?? 0) + 1;
+    }
+
+    return counts;
+  }, {});
+}
+
+function collectTopicIntentRecommendations(
+  availableTopics: string[],
+  selectedTopicIntentIds: TopicIntentId[],
+  t: (key: string) => string,
+): TopicIntentRecommendation[] {
+  const availableTopicSet = new Set(availableTopics);
+
+  return TOPIC_INTENT_BUNDLES
+    .map((bundle) => {
+      const topics = bundle.topics.filter((topic) => availableTopicSet.has(topic));
+
+      return {
+        id: bundle.id,
+        label: t(bundle.labelKey),
+        topics,
+        selected: selectedTopicIntentIds.includes(bundle.id),
+      };
+    })
+    .filter((bundle) => bundle.topics.length > 0);
+}
+
+function collectTopicIntentTopics(
+  availableTopics: string[],
+  selectedTopicIntentIds: TopicIntentId[],
+): string[] {
+  const availableTopicSet = new Set(availableTopics);
+  const selectedIntentSet = new Set(selectedTopicIntentIds);
+
+  return TOPIC_INTENT_BUNDLES.flatMap((bundle) =>
+    selectedIntentSet.has(bundle.id)
+      ? bundle.topics.filter((topic) => availableTopicSet.has(topic))
+      : [],
+  );
+}
+
+function topicIntentLabel(intentId: TopicIntentId, t: (key: string) => string): string {
+  const bundle = TOPIC_INTENT_BUNDLES.find((candidate) => candidate.id === intentId);
+  return bundle ? t(bundle.labelKey) : intentId;
+}
+
+function isTopicIntentId(value: string): value is TopicIntentId {
+  return TOPIC_INTENT_BUNDLES.some((bundle) => bundle.id === value);
+}
+
 function mergeSortedUnique(...groups: string[][]): string[] {
   return Array.from(new Set(groups.flat())).sort((left, right) => left.localeCompare(right));
+}
+
+function mergeUniquePreserveOrder(...groups: string[][]): string[] {
+  return Array.from(new Set(groups.flat()));
 }
 
 function startOfDayIso(value: string): string | null {

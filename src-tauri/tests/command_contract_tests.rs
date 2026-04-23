@@ -1,15 +1,20 @@
 use startools_lib::commands::{
     analyze_repository_payload, get_repository_detail_payload, get_task_center_payload,
     list_repositories_payload, load_dashboard_payload, load_settings_payload,
-    AiFinderCandidatePayload, AiFinderInput, AiFinderPayload, AiFinderReasonGroupPayload,
-    AnalyzeRepositoryPayload, ChatTestPayload, DashboardPayload, RepositoryDetailPayload,
-    RepositoryListInput, RepositoryListItemPayload, RepositoryListPayload, SettingsPayload,
-    SyncCenterPayload, SyncRequestPayload, TaskCenterInput, TaskCenterItemPayload,
-    TaskCenterOverviewPayload, TaskCenterPayload,
+    load_settings_payload_with_storage_paths, AiFinderCandidatePayload, AiFinderInput,
+    AiFinderPayload, AiFinderReasonGroupPayload, AnalyzeRepositoryPayload, ChatTestPayload,
+    DashboardPayload, RepositoryDetailPayload, RepositoryListInput, RepositoryListItemPayload,
+    RepositoryListPayload, SettingsPayload, SyncCenterPayload, SyncRequestPayload, TaskCenterInput,
+    TaskCenterItemPayload, TaskCenterOverviewPayload, TaskCenterPayload,
 };
 use startools_lib::domain::TaskKind;
 use startools_lib::search::ai_finder::run_ai_finder_payload;
-use startools_lib::storage::{Db, NewTask, RepositoryInput, SettingsInput, UsageInput};
+use startools_lib::storage::{
+    sync_runs::{SyncRunChangePayload, SyncRunPayload},
+    Db, NewTask, RepositoryInput, SettingsInput, UsageInput,
+};
+use std::{fs, path::PathBuf};
+use uuid::Uuid;
 
 fn sample_repository_input(
     account_id: i64,
@@ -52,6 +57,13 @@ fn sample_repository_input(
     }
 }
 
+fn unique_temp_path(label: &str) -> PathBuf {
+    std::env::temp_dir().join(format!(
+        "startools-task4-contract-{label}-{}",
+        Uuid::new_v4()
+    ))
+}
+
 fn sample_output(summary: &str, quality_score: i64) -> startools_lib::ai::RepoAnalysisOutput {
     startools_lib::ai::RepoAnalysisOutput {
         summary: summary.to_string(),
@@ -85,7 +97,7 @@ fn dashboard_payload_serializes_with_all_frontend_keys() {
         total_tokens: 1500,
         estimated_cost_usd: 0.006,
         github_login: Some("octo".to_string()),
-        last_synced_at: Some("2026-04-18T10:00:00Z".to_string()),
+        last_synced_at_ts: Some(1_776_506_400),
     };
 
     let json = serde_json::to_value(payload).unwrap();
@@ -102,7 +114,7 @@ fn dashboard_payload_serializes_with_all_frontend_keys() {
             "github_login",
             "pending_repositories_count",
             "recent_completed_tasks_count",
-            "last_synced_at",
+            "last_synced_at_ts",
             "running_repositories_count",
             "total_tokens",
             "estimated_cost_usd",
@@ -118,7 +130,7 @@ fn dashboard_payload_serializes_with_all_frontend_keys() {
     assert_eq!(json["total_tokens"], 1500);
     assert_eq!(json["estimated_cost_usd"], 0.006);
     assert_eq!(json["github_login"], "octo");
-    assert_eq!(json["last_synced_at"], "2026-04-18T10:00:00Z");
+    assert_eq!(json["last_synced_at_ts"], 1_776_506_400);
 }
 
 #[test]
@@ -139,7 +151,7 @@ fn task_center_payload_serializes_expected_keys() {
             repository_id: Some(7),
             repository_full_name: Some("octo/startools".to_string()),
             status: "failed".to_string(),
-            updated_at: "2026-04-20T10:00:00Z".to_string(),
+            updated_at_ts: 1_776_679_200,
             last_error: Some("boom".to_string()),
         }],
     };
@@ -178,11 +190,12 @@ fn task_center_payload_serializes_expected_keys() {
             "task_id",
             "task_kind",
             "task_label",
-            "updated_at",
+            "updated_at_ts",
         ])
     );
     assert_eq!(json["overview"]["active_stage_label"], "Running");
     assert_eq!(json["items"][0]["task_label"], "Analyze Repository");
+    assert_eq!(json["items"][0]["updated_at_ts"], 1_776_679_200);
 }
 
 #[tokio::test]
@@ -255,28 +268,81 @@ async fn task_center_excludes_sync_tasks_and_includes_details() {
             "task_id",
             "task_kind",
             "task_label",
-            "updated_at",
+            "updated_at_ts",
         ])
     );
     assert_eq!(json["task_detail"], "Analyze repository: octo/startools");
+    assert!(json["updated_at_ts"]
+        .as_i64()
+        .is_some_and(|value| value > 0));
 }
 
 #[test]
 fn sync_center_payload_serializes_expected_keys() {
     let payload = SyncCenterPayload {
-        current: None,
+        current: Some(SyncRunPayload {
+            id: 42,
+            trigger_source: "manual".to_string(),
+            status: "succeeded".to_string(),
+            stage: "completed".to_string(),
+            pages_fetched: 2,
+            starred_seen: 100,
+            repositories_upserted: 90,
+            repositories_unstarred: 1,
+            repositories_metadata_updated: 3,
+            analysis_tasks_enqueued: 8,
+            starred_added: 5,
+            error_message: None,
+            started_at_ts: 1_776_796_200,
+            finished_at_ts: Some(1_776_797_100),
+            changes: vec![SyncRunChangePayload {
+                repository_id: Some(7),
+                github_id: 101,
+                repository_full_name: "octo/startools".to_string(),
+                change_kind: "starred_added".to_string(),
+                change_summary: "Newly starred repository".to_string(),
+            }],
+        }),
         latest: None,
         history: vec![],
     };
 
     let json = serde_json::to_value(payload).unwrap();
-    let keys: std::collections::BTreeSet<_> =
-        json.as_object().unwrap().keys().map(String::as_str).collect();
+    let keys: std::collections::BTreeSet<_> = json
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect();
 
     assert_eq!(
         keys,
         std::collections::BTreeSet::from(["current", "history", "latest"])
     );
+    let current = json["current"].as_object().unwrap();
+    let current_keys: std::collections::BTreeSet<_> = current.keys().map(String::as_str).collect();
+    assert_eq!(
+        current_keys,
+        std::collections::BTreeSet::from([
+            "analysis_tasks_enqueued",
+            "changes",
+            "error_message",
+            "finished_at_ts",
+            "id",
+            "pages_fetched",
+            "repositories_metadata_updated",
+            "repositories_unstarred",
+            "repositories_upserted",
+            "stage",
+            "starred_added",
+            "starred_seen",
+            "started_at_ts",
+            "status",
+            "trigger_source",
+        ])
+    );
+    assert_eq!(json["current"]["started_at_ts"], 1_776_796_200);
+    assert_eq!(json["current"]["finished_at_ts"], 1_776_797_100);
 }
 
 #[test]
@@ -316,6 +382,7 @@ fn empty_settings_payload_serializes_with_all_frontend_keys() {
             "input_price_per_million",
             "local_credentials_notice",
             "output_price_per_million",
+            "storage_usage",
         ])
     );
     assert_eq!(json["github_configured"], false);
@@ -333,6 +400,10 @@ fn empty_settings_payload_serializes_with_all_frontend_keys() {
         .as_str()
         .unwrap()
         .contains("stored locally"));
+    assert_eq!(json["storage_usage"]["sqlite_bytes"], 0);
+    assert_eq!(json["storage_usage"]["vector_bytes"], 0);
+    assert_eq!(json["storage_usage"]["total_bytes"], 0);
+    assert!(json["storage_usage"]["calculated_at"].is_number());
 }
 
 #[test]
@@ -350,6 +421,12 @@ fn settings_payload_serializes_ai_status_without_secrets() {
         input_price_per_million: Some(0.15),
         output_price_per_million: Some(0.60),
         local_credentials_notice: "Credentials are stored locally on this machine.".to_string(),
+        storage_usage: startools_lib::commands::StorageUsagePayload {
+            sqlite_bytes: 128,
+            vector_bytes: 256,
+            total_bytes: 384,
+            calculated_at: 1_745_413_696,
+        },
     };
 
     let json = serde_json::to_value(payload).unwrap();
@@ -369,6 +446,7 @@ fn settings_payload_serializes_ai_status_without_secrets() {
         json["local_credentials_notice"],
         "Credentials are stored locally on this machine."
     );
+    assert_eq!(json["storage_usage"]["total_bytes"], 384);
     assert!(object.get("chat_api_key").is_none());
     assert!(object.get("embedding_api_key").is_none());
 }
@@ -407,7 +485,7 @@ fn analyze_repository_payload_serializes_no_work_state() {
             total_tokens: 0,
             estimated_cost_usd: 0.0,
             github_login: None,
-            last_synced_at: None,
+            last_synced_at_ts: None,
         },
         message: "No unanalyzed starred repositories.".to_string(),
     };
@@ -475,7 +553,8 @@ fn repository_list_payload_serializes_expected_keys() {
 fn ai_finder_input_deserializes_frontend_payload_shape() {
     let input: AiFinderInput = serde_json::from_value(serde_json::json!({
         "query": "ui library",
-        "clarificationAnswer": "framework-agnostic"
+        "clarificationAnswer": "framework-agnostic",
+        "locale": "zh-HK"
     }))
     .unwrap();
 
@@ -484,12 +563,14 @@ fn ai_finder_input_deserializes_frontend_payload_shape() {
         input.clarification_answer.as_deref(),
         Some("framework-agnostic")
     );
+    assert_eq!(input.locale.as_deref(), Some("zh-HK"));
 }
 
 #[test]
 fn ai_finder_payload_serializes_expected_keys() {
     let payload = AiFinderPayload {
         search_mode: "basic".to_string(),
+        primary_path_locale: Some("zh-CN".to_string()),
         query_expansion_used: true,
         expanded_query: Some("framework agnostic ui primitives components".to_string()),
         candidates: vec![AiFinderCandidatePayload {
@@ -526,10 +607,12 @@ fn ai_finder_payload_serializes_expected_keys() {
         std::collections::BTreeSet::from([
             "candidates",
             "expanded_query",
+            "primary_path_locale",
             "query_expansion_used",
             "search_mode",
         ])
     );
+    assert_eq!(json["primary_path_locale"], "zh-CN");
     assert_eq!(
         candidate_keys,
         std::collections::BTreeSet::from([
@@ -566,6 +649,21 @@ fn ai_finder_payload_serializes_expected_keys() {
         "metadata"
     );
     assert_eq!(json["candidates"][0]["score"], 17);
+}
+
+#[test]
+fn ai_finder_payload_deserializes_missing_optional_fields_with_defaults() {
+    let payload: AiFinderPayload = serde_json::from_value(serde_json::json!({
+        "search_mode": "basic",
+        "candidates": []
+    }))
+    .unwrap();
+
+    assert_eq!(payload.search_mode, "basic");
+    assert!(payload.candidates.is_empty());
+    assert_eq!(payload.primary_path_locale, None);
+    assert!(!payload.query_expansion_used);
+    assert_eq!(payload.expanded_query, None);
 }
 
 #[test]
@@ -753,10 +851,7 @@ async fn dashboard_helper_returns_usage_totals_from_storage() {
     assert_eq!(payload.total_tokens, 1500);
     assert_eq!(payload.estimated_cost_usd, 0.006);
     assert_eq!(payload.github_login.as_deref(), Some("octo"));
-    assert_eq!(
-        payload.last_synced_at.as_deref(),
-        Some("2026-04-18T12:34:56Z")
-    );
+    assert_eq!(payload.last_synced_at_ts, Some(1_776_515_696));
 }
 
 #[tokio::test]
@@ -840,10 +935,7 @@ async fn dashboard_helper_scopes_account_fields_to_current_account() {
 
     assert_eq!(payload.github_login.as_deref(), Some("second"));
     assert_eq!(payload.repositories_count, 2);
-    assert_eq!(
-        payload.last_synced_at.as_deref(),
-        Some("2026-04-18T12:34:56Z")
-    );
+    assert_eq!(payload.last_synced_at_ts, Some(1_776_515_696));
 }
 
 #[tokio::test]
@@ -871,10 +963,7 @@ async fn dashboard_reports_last_sync_even_when_current_account_has_zero_stars() 
 
     assert_eq!(payload.github_login.as_deref(), Some("octo"));
     assert_eq!(payload.repositories_count, 0);
-    assert_eq!(
-        payload.last_synced_at.as_deref(),
-        Some("2026-04-19T08:09:10Z")
-    );
+    assert_eq!(payload.last_synced_at_ts, Some(1_776_586_150));
 }
 
 #[tokio::test]
@@ -931,6 +1020,7 @@ async fn repository_browse_detail_and_finder_scope_to_current_account() {
         AiFinderInput {
             query: "react component".to_string(),
             clarification_answer: None,
+            locale: None,
         },
     )
     .await
@@ -1100,4 +1190,98 @@ async fn settings_helper_does_not_mark_unsupported_local_fastembed_model_as_conf
     );
     assert_eq!(payload.embedding_model.as_deref(), Some("not-a-real-model"));
     assert!(!payload.embedding_configured);
+}
+
+#[tokio::test]
+async fn settings_helper_includes_runtime_storage_usage_telemetry() {
+    let sqlite_path = unique_temp_path("sqlite");
+    let vector_path = unique_temp_path("vector");
+    let nested_vector_path = vector_path.join("nested");
+    let db = Db::in_memory().await.unwrap();
+    db.upsert_settings(SettingsInput {
+        github_client_id: None,
+        github_client_secret: None,
+        github_token: None,
+        chat_provider: Some("openai-compatible".to_string()),
+        chat_base_url: None,
+        chat_api_key: Some("chat-key".to_string()),
+        chat_model: Some("gpt-4.1-mini".to_string()),
+        embedding_provider: Some("local-fastembed".to_string()),
+        embedding_base_url: None,
+        embedding_api_key: None,
+        embedding_model: Some("intfloat/multilingual-e5-small".to_string()),
+        input_price_per_million: None,
+        output_price_per_million: None,
+    })
+    .await
+    .unwrap();
+    fs::create_dir_all(&nested_vector_path).unwrap();
+    fs::write(&sqlite_path, vec![1_u8; 11]).unwrap();
+    fs::write(vector_path.join("root.bin"), vec![2_u8; 5]).unwrap();
+    fs::write(nested_vector_path.join("segment.bin"), vec![3_u8; 7]).unwrap();
+
+    let payload = load_settings_payload_with_storage_paths(
+        &db,
+        &sqlite_path.to_string_lossy(),
+        &vector_path.to_string_lossy(),
+    )
+    .await
+    .unwrap();
+    let json = serde_json::to_value(payload).unwrap();
+
+    assert_eq!(json["chat_model"], "gpt-4.1-mini");
+    assert_eq!(json["embedding_model"], "intfloat/multilingual-e5-small");
+    assert_eq!(json["storage_usage"]["sqlite_bytes"], 11);
+    assert_eq!(json["storage_usage"]["vector_bytes"], 12);
+    assert_eq!(json["storage_usage"]["total_bytes"], 23);
+    assert!(json["storage_usage"]["calculated_at"]
+        .as_i64()
+        .is_some_and(|value| value > 0));
+
+    fs::remove_file(sqlite_path).unwrap();
+    fs::remove_dir_all(vector_path).unwrap();
+}
+
+#[tokio::test]
+async fn settings_helper_preserves_sqlite_storage_usage_when_vector_usage_fails() {
+    let sqlite_path = unique_temp_path("sqlite");
+    let db = Db::in_memory().await.unwrap();
+    db.upsert_settings(SettingsInput {
+        github_client_id: None,
+        github_client_secret: None,
+        github_token: None,
+        chat_provider: Some("openai-compatible".to_string()),
+        chat_base_url: None,
+        chat_api_key: Some("chat-key".to_string()),
+        chat_model: Some("gpt-4.1-mini".to_string()),
+        embedding_provider: Some("local-fastembed".to_string()),
+        embedding_base_url: None,
+        embedding_api_key: None,
+        embedding_model: Some("intfloat/multilingual-e5-small".to_string()),
+        input_price_per_million: None,
+        output_price_per_million: None,
+    })
+    .await
+    .unwrap();
+    fs::write(&sqlite_path, vec![1_u8; 11]).unwrap();
+
+    let payload = load_settings_payload_with_storage_paths(
+        &db,
+        &sqlite_path.to_string_lossy(),
+        "invalid\0vector-path",
+    )
+    .await
+    .unwrap();
+    let json = serde_json::to_value(payload).unwrap();
+
+    assert_eq!(json["chat_model"], "gpt-4.1-mini");
+    assert_eq!(json["embedding_model"], "intfloat/multilingual-e5-small");
+    assert_eq!(json["storage_usage"]["sqlite_bytes"], 11);
+    assert_eq!(json["storage_usage"]["vector_bytes"], 0);
+    assert_eq!(json["storage_usage"]["total_bytes"], 11);
+    assert!(json["storage_usage"]["calculated_at"]
+        .as_i64()
+        .is_some_and(|value| value > 0));
+
+    fs::remove_file(sqlite_path).unwrap();
 }

@@ -1,23 +1,34 @@
 import { Archive, CheckCircle2, CircleDashed, X } from "lucide-react";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 
 import type { RepositoryAnalysisStatus } from "../types";
 
 type AnalysisStatusFilter = RepositoryAnalysisStatus | "all";
 
+interface TopicIntentRecommendation {
+  id: string;
+  label: string;
+  topics: string[];
+  selected: boolean;
+}
+
 interface RepositoryFiltersProps {
   analysisStatus: AnalysisStatusFilter;
   availableLanguages: string[];
   availableTopics: string[];
+  intentRecommendations: TopicIntentRecommendation[];
   selectedLanguages: string[];
   selectedTopics: string[];
+  topicCounts: Record<string, number>;
   starredFrom: string;
   starredTo: string;
   pushedAfter: string;
   archivedOnly: boolean;
+  topicSearchResetKey: number;
   onAnalysisStatusChange: (status: AnalysisStatusFilter) => void;
   onToggleLanguage: (language: string) => void;
+  onToggleTopicIntent: (intentId: string) => void;
   onToggleTopic: (topic: string) => void;
   onStarredFromChange: (value: string) => void;
   onStarredToChange: (value: string) => void;
@@ -33,14 +44,18 @@ export function RepositoryFilters({
   analysisStatus,
   availableLanguages,
   availableTopics,
+  intentRecommendations,
   selectedLanguages,
   selectedTopics,
+  topicCounts,
   starredFrom,
   starredTo,
   pushedAfter,
   archivedOnly,
+  topicSearchResetKey,
   onAnalysisStatusChange,
   onToggleLanguage,
+  onToggleTopicIntent,
   onToggleTopic,
   onStarredFromChange,
   onStarredToChange,
@@ -110,9 +125,13 @@ export function RepositoryFilters({
 
       <SearchableTopicFilter
         emptyLabel={t("browse.filters.noTopics")}
+        intentRecommendations={intentRecommendations}
         label={t("browse.filters.topics")}
         options={availableTopics}
         selectedOptions={selectedTopics}
+        topicCounts={topicCounts}
+        resetKey={topicSearchResetKey}
+        onToggleIntent={onToggleTopicIntent}
         onToggle={onToggleTopic}
       />
     </section>
@@ -196,21 +215,34 @@ function FilterChipGroup({
 
 function SearchableTopicFilter({
   emptyLabel,
+  intentRecommendations,
   label,
   options,
+  resetKey,
   selectedOptions,
+  topicCounts,
+  onToggleIntent,
   onToggle,
 }: {
   emptyLabel: string;
+  intentRecommendations: TopicIntentRecommendation[];
   label: string;
   options: string[];
+  resetKey: number;
   selectedOptions: string[];
+  topicCounts: Record<string, number>;
+  onToggleIntent: (intentId: string) => void;
   onToggle: (value: string) => void;
 }) {
   const { t } = useTranslation();
   const [query, setQuery] = useState("");
   const normalizedQuery = query.trim().toLowerCase();
-  const matches = useMemo(() => {
+
+  useEffect(() => {
+    setQuery("");
+  }, [resetKey]);
+
+  const directMatches = useMemo(() => {
     if (!normalizedQuery) {
       return [];
     }
@@ -219,10 +251,39 @@ function SearchableTopicFilter({
       .filter((option) => option.toLowerCase().includes(normalizedQuery))
       .slice(0, 20);
   }, [normalizedQuery, options]);
+  const assistedMatches = useMemo(
+    () => collectAssistedTopicMatches(normalizedQuery, options),
+    [normalizedQuery, options],
+  );
 
   return (
     <div className="grid gap-2">
       <p className="text-sm text-muted-foreground">{label}</p>
+      {!normalizedQuery && intentRecommendations.length > 0 ? (
+        <div className="grid gap-2">
+          <p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+            {t("browse.filters.recommendedFilters")}
+          </p>
+          <div className="flex flex-wrap gap-2">
+            {intentRecommendations.map((recommendation) => (
+              <button
+                aria-pressed={recommendation.selected}
+                className={`${chipClassName} ${recommendation.selected ? activeChipClassName : ""}`}
+                key={recommendation.id}
+                onClick={() => onToggleIntent(recommendation.id)}
+                type="button"
+              >
+                {recommendation.selected ? (
+                  <CheckCircle2 className="mr-1 h-3.5 w-3.5" />
+                ) : (
+                  <CircleDashed className="mr-1 h-3.5 w-3.5" />
+                )}
+                <span>{recommendation.label}</span>
+              </button>
+            ))}
+          </div>
+        </div>
+      ) : null}
       <input
         aria-label={t("browse.filters.topicSearch")}
         className="min-h-10 rounded-md border bg-background px-3 text-sm"
@@ -250,27 +311,61 @@ function SearchableTopicFilter({
         </div>
       ) : null}
       {normalizedQuery ? (
-        matches.length > 0 ? (
-          <div aria-label={t("browse.filters.topicMatches")} className="flex flex-wrap gap-2">
-            {matches.map((option) => {
-              const selected = selectedOptions.includes(option);
-              return (
-                <button
-                  aria-pressed={selected}
-                  className={`${chipClassName} ${selected ? activeChipClassName : ""}`}
-                  key={option}
-                  onClick={() => onToggle(option)}
-                  type="button"
-                >
-                  {selected ? (
-                    <CheckCircle2 className="mr-1 h-3.5 w-3.5" />
-                  ) : (
-                    <CircleDashed className="mr-1 h-3.5 w-3.5" />
-                  )}
-                  <span>{option}</span>
-                </button>
-              );
-            })}
+        directMatches.length > 0 || assistedMatches.length > 0 ? (
+          <div className="grid gap-2">
+            {assistedMatches.length > 0 ? (
+              <div className="grid gap-2">
+                <p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+                  {t("browse.filters.helpfulMatches")}
+                </p>
+                <div className="flex flex-wrap gap-2">
+                  {assistedMatches.map((option) => {
+                    const selected = selectedOptions.includes(option);
+                    return (
+                      <button
+                        aria-pressed={selected}
+                        className={`${chipClassName} ${selected ? activeChipClassName : ""}`}
+                        key={`assisted-${option}`}
+                        onClick={() => onToggle(option)}
+                        type="button"
+                      >
+                        {selected ? (
+                          <CheckCircle2 className="mr-1 h-3.5 w-3.5" />
+                        ) : (
+                          <CircleDashed className="mr-1 h-3.5 w-3.5" />
+                        )}
+                        <span>{option}</span>
+                        <TopicCountBadge count={topicCounts[option]} />
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            ) : null}
+            {directMatches.length > 0 ? (
+              <div aria-label={t("browse.filters.topicMatches")} className="flex flex-wrap gap-2">
+                {directMatches.map((option) => {
+                  const selected = selectedOptions.includes(option);
+                  return (
+                    <button
+                      aria-pressed={selected}
+                      className={`${chipClassName} ${selected ? activeChipClassName : ""}`}
+                      key={option}
+                      onClick={() => onToggle(option)}
+                      type="button"
+                    >
+                      {selected ? (
+                        <CheckCircle2 className="mr-1 h-3.5 w-3.5" />
+                      ) : (
+                        <CircleDashed className="mr-1 h-3.5 w-3.5" />
+                      )}
+                      <span>{option}</span>
+                      <TopicCountBadge count={topicCounts[option]} />
+                    </button>
+                  );
+                })}
+              </div>
+            ) : null}
           </div>
         ) : (
           <p className="text-sm text-muted-foreground">{emptyLabel}</p>
@@ -279,3 +374,48 @@ function SearchableTopicFilter({
     </div>
   );
 }
+
+function TopicCountBadge({ count }: { count?: number }) {
+  if (typeof count !== "number") {
+    return null;
+  }
+
+  return (
+    <span
+      aria-hidden="true"
+      className="ml-1 rounded-full bg-muted px-1.5 py-0.5 text-[10px] leading-none text-muted-foreground"
+    >
+      {count}
+    </span>
+  );
+}
+
+function collectAssistedTopicMatches(query: string, options: string[]): string[] {
+  if (!query) {
+    return [];
+  }
+
+  const normalizedOptions = new Map(options.map((option) => [option.toLowerCase(), option]));
+  const hintMatches = TOPIC_HINTS.flatMap((hint) =>
+    hint.inputs.some((input) => query.includes(input)) ? hint.topics : [],
+  );
+
+  return Array.from(
+    new Set(
+      hintMatches
+        .map((topic) => normalizedOptions.get(topic))
+        .filter((topic): topic is string => Boolean(topic)),
+    ),
+  );
+}
+
+const TOPIC_HINTS: Array<{ inputs: string[]; topics: string[] }> = [
+  {
+    inputs: ["桌面"],
+    topics: ["desktop", "tauri", "gui"],
+  },
+  {
+    inputs: ["组件", "元件"],
+    topics: ["ui", "component-library", "design-system"],
+  },
+];

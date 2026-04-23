@@ -1,5 +1,7 @@
 import { useTranslation } from "react-i18next";
 
+import { normalizeLocale } from "../i18n/locale";
+import { formatUnixTimestamp } from "../lib/formatters";
 import type { SyncCenterPayload, SyncRun } from "../types";
 
 interface SyncCenterProps {
@@ -15,7 +17,8 @@ export function SyncCenter({
   errorMessage,
   onRequestSync,
 }: SyncCenterProps) {
-  const { t } = useTranslation();
+  const { i18n, t } = useTranslation();
+  const currentLocale = normalizeLocale(i18n.language);
   const currentRun = payload?.current ?? null;
   const latestRun = payload?.latest ?? null;
   const historyRuns = payload?.history ?? [];
@@ -45,8 +48,8 @@ export function SyncCenter({
         {errorMessage ? <p className="text-sm text-destructive">{errorMessage}</p> : null}
 
         <div className="grid gap-3 md:grid-cols-2">
-          <RunCard title={t("sync.current.title")} run={currentRun} t={t} current />
-          <RunDetails title={t("sync.latest.title")} run={latestRun} t={t} />
+          <RunCard title={t("sync.current.title")} run={currentRun} t={t} locale={currentLocale} current />
+          <RunDetails title={t("sync.latest.title")} run={latestRun} t={t} locale={currentLocale} />
         </div>
       </header>
 
@@ -63,7 +66,13 @@ export function SyncCenter({
         {historyRuns.length > 0 ? (
           <div className="grid gap-2">
             {historyRuns.map((run) => (
-              <RunDetails key={run.id} title={t("sync.history.runLabel", { id: run.id })} run={run} t={t} />
+              <RunDetails
+                key={run.id}
+                title={t("sync.history.runLabel", { id: run.id })}
+                run={run}
+                t={t}
+                locale={currentLocale}
+              />
             ))}
           </div>
         ) : (
@@ -78,11 +87,13 @@ function RunCard({
   title,
   run,
   t,
+  locale,
   current = false,
 }: {
   title: string;
   run: SyncRun | null;
   t: (key: string, values?: Record<string, number | string>) => string;
+  locale: ReturnType<typeof normalizeLocale>;
   current?: boolean;
 }) {
   return (
@@ -94,7 +105,10 @@ function RunCard({
       {run ? (
         <dl className="grid gap-2 text-sm">
           <DetailRow label={t("sync.run.stage")} value={t(`sync.stages.${run.stage}`)} />
-          <DetailRow label={t("sync.run.startedAt")} value={run.started_at} />
+          <DetailRow
+            label={t("sync.run.startedAt")}
+            value={formatUnixTimestamp(run.started_at_ts, locale)}
+          />
           <DetailRow
             label={t("sync.run.changes")}
             value={t("sync.run.changeCount", { count: run.changes.length })}
@@ -121,10 +135,12 @@ function RunDetails({
   title,
   run,
   t,
+  locale,
 }: {
   title: string;
   run: SyncRun | null;
   t: (key: string, values?: Record<string, number | string>) => string;
+  locale: ReturnType<typeof normalizeLocale>;
 }) {
   if (!run) {
     return (
@@ -147,8 +163,14 @@ function RunDetails({
 
       <div className="mt-3 grid gap-3">
         <dl className="grid gap-2 text-sm md:grid-cols-3">
-          <DetailRow label={t("sync.run.startedAt")} value={run.started_at} />
-          <DetailRow label={t("sync.run.finishedAt")} value={run.finished_at ?? t("sync.run.open")} />
+          <DetailRow
+            label={t("sync.run.startedAt")}
+            value={formatUnixTimestamp(run.started_at_ts, locale)}
+          />
+          <DetailRow
+            label={t("sync.run.finishedAt")}
+            value={formatUnixTimestamp(run.finished_at_ts, locale, t("sync.run.open"))}
+          />
           <DetailRow
             label={t("sync.run.error")}
             value={run.error_message ?? t("sync.run.noError")}

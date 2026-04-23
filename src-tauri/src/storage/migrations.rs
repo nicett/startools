@@ -9,6 +9,7 @@ pub async fn run(pool: &SqlitePool) -> AppResult<()> {
             github_login TEXT NOT NULL UNIQUE,
             github_token TEXT NOT NULL,
             last_synced_at TEXT,
+            last_synced_at_ts INTEGER,
             created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
             updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
         )"#,
@@ -172,8 +173,11 @@ pub async fn run(pool: &SqlitePool) -> AppResult<()> {
             summary_json TEXT,
             error_message TEXT,
             started_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            started_at_ts INTEGER,
             finished_at TEXT,
-            updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+            finished_at_ts INTEGER,
+            updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            updated_at_ts INTEGER
         )"#,
         r#"CREATE TABLE IF NOT EXISTS sync_run_changes (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -219,6 +223,7 @@ pub async fn run(pool: &SqlitePool) -> AppResult<()> {
             last_error TEXT,
             created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
             updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            updated_at_ts INTEGER,
             started_at TEXT,
             completed_at TEXT
         )"#,
@@ -233,6 +238,7 @@ pub async fn run(pool: &SqlitePool) -> AppResult<()> {
     }
 
     ensure_column(pool, "accounts", "last_synced_at", "TEXT").await?;
+    ensure_column(pool, "accounts", "last_synced_at_ts", "INTEGER").await?;
     ensure_column(
         pool,
         "repositories",
@@ -284,8 +290,42 @@ pub async fn run(pool: &SqlitePool) -> AppResult<()> {
     ensure_column(pool, "repositories", "has_pages", "INTEGER").await?;
     ensure_column(pool, "app_settings", "github_client_id", "TEXT").await?;
     ensure_column(pool, "app_settings", "github_client_secret", "TEXT").await?;
+    ensure_column(pool, "sync_runs", "started_at_ts", "INTEGER").await?;
+    ensure_column(pool, "sync_runs", "finished_at_ts", "INTEGER").await?;
+    ensure_column(pool, "sync_runs", "updated_at_ts", "INTEGER").await?;
+    ensure_column(pool, "tasks", "updated_at_ts", "INTEGER").await?;
     ensure_task_kind_constraint(pool).await?;
     backfill_repository_metadata(pool).await?;
+    backfill_internal_timestamp_columns(pool).await?;
+
+    Ok(())
+}
+
+async fn backfill_internal_timestamp_columns(pool: &SqlitePool) -> AppResult<()> {
+    let statements = [
+        r#"UPDATE accounts
+        SET last_synced_at_ts = unixepoch(last_synced_at)
+        WHERE last_synced_at_ts IS NULL
+          AND last_synced_at IS NOT NULL"#,
+        r#"UPDATE sync_runs
+        SET started_at_ts = COALESCE(started_at_ts, unixepoch(started_at)),
+            finished_at_ts = COALESCE(finished_at_ts, unixepoch(finished_at)),
+            updated_at_ts = COALESCE(updated_at_ts, unixepoch(updated_at))
+        WHERE started_at_ts IS NULL
+           OR (finished_at IS NOT NULL AND finished_at_ts IS NULL)
+           OR updated_at_ts IS NULL"#,
+        r#"UPDATE tasks
+        SET updated_at_ts = unixepoch(updated_at)
+        WHERE updated_at_ts IS NULL
+          AND updated_at IS NOT NULL"#,
+    ];
+
+    for statement in statements {
+        sqlx::query(statement)
+            .execute(pool)
+            .await
+            .map_err(|err| AppError::Storage(format!("backfill internal timestamps: {err}")))?;
+    }
 
     Ok(())
 }
@@ -432,6 +472,7 @@ async fn ensure_task_kind_constraint(pool: &SqlitePool) -> AppResult<()> {
             last_error TEXT,
             created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
             updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            updated_at_ts INTEGER,
             started_at TEXT,
             completed_at TEXT
         )"#,
@@ -450,6 +491,7 @@ async fn ensure_task_kind_constraint(pool: &SqlitePool) -> AppResult<()> {
             last_error,
             created_at,
             updated_at,
+            updated_at_ts,
             started_at,
             completed_at
         )
@@ -462,6 +504,7 @@ async fn ensure_task_kind_constraint(pool: &SqlitePool) -> AppResult<()> {
             last_error,
             created_at,
             updated_at,
+            updated_at_ts,
             started_at,
             completed_at
         FROM tasks"#,
@@ -491,4 +534,3 @@ async fn ensure_task_kind_constraint(pool: &SqlitePool) -> AppResult<()> {
 
     Ok(())
 }
-

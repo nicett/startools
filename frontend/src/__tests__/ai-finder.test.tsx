@@ -70,6 +70,7 @@ test("renders compact reasons and a selected candidate evidence panel", async ()
 
   expect(runFinder).toHaveBeenCalledWith({
     query: "rust desktop framework",
+    locale: "en",
   });
   expect(await screen.findByText("Semantic match: Rust desktop framework")).toBeInTheDocument();
   expect(screen.getAllByText("Semantic retrieval mode").length).toBeGreaterThan(0);
@@ -77,6 +78,45 @@ test("renders compact reasons and a selected candidate evidence panel", async ()
   expect(screen.getByText("description mentions 'desktop'")).toBeInTheDocument();
   expect(screen.getByText("Strong fit for desktop application research.")).toBeInTheDocument();
   expect(screen.getByText("Score 92%")).toBeInTheDocument();
+});
+
+test("normalizes the submitted locale to the supported app locale boundary", async () => {
+  const user = userEvent.setup();
+  await i18n.changeLanguage("en");
+  const originalLanguage = i18n.language;
+  const runFinder = vi
+    .fn<(input: AiFinderInput) => Promise<AiFinderPayload>>()
+    .mockResolvedValue(semanticCandidatesPayload);
+
+  Object.defineProperty(i18n, "language", {
+    configurable: true,
+    value: "zh",
+  });
+
+  try {
+    render(
+      <AiFinderPanel
+        embeddingConfigured
+        isRuntimeAvailable
+        onRunFinder={runFinder}
+        onSelectCandidate={vi.fn()}
+        repositoryCount={12}
+      />,
+    );
+
+    await user.type(screen.getByRole("textbox"), "desktop framework");
+    await user.click(screen.getByRole("button", { name: "Find project" }));
+
+    expect(runFinder).toHaveBeenCalledWith({
+      query: "desktop framework",
+      locale: "zh-CN",
+    });
+  } finally {
+    Object.defineProperty(i18n, "language", {
+      configurable: true,
+      value: originalLanguage,
+    });
+  }
 });
 
 test("opening repository details from the evidence panel passes its repository id to the caller", async () => {
@@ -123,14 +163,17 @@ test("shows the no-stars empty state without treating it as a failed search", as
   ).toBeInTheDocument();
 });
 
-test("shows Chinese fallback note when query expansion was used", async () => {
+test("shows the minimal fallback note only when query expansion was used", async () => {
   const user = userEvent.setup();
+  await i18n.changeLanguage("zh-CN");
+  const query = "\u65e0\u6846\u67b6 AI \u7ec4\u4ef6";
   const runFinder = vi
     .fn<(input: AiFinderInput) => Promise<AiFinderPayload>>()
     .mockResolvedValue({
       search_mode: "semantic",
       query_expansion_used: true,
       expanded_query: "framework agnostic ui primitives components",
+      primary_path_locale: "zh-CN",
       candidates: semanticCandidatesPayload.candidates,
     });
 
@@ -144,12 +187,76 @@ test("shows Chinese fallback note when query expansion was used", async () => {
     />,
   );
 
-  await user.type(screen.getByRole("textbox"), "无框架界面组件");
-  await user.click(screen.getByRole("button", { name: /find project/i }));
+  await user.type(screen.getByRole("textbox"), query);
+  await user.click(
+    screen.getByRole("button", { name: "\u67e5\u627e\u9879\u76ee" }),
+  );
 
+  expect(runFinder).toHaveBeenCalledWith({
+    query,
+    locale: "zh-CN",
+  });
   expect(
-    await screen.findByText("English query expansion improved this Chinese search."),
+    await screen.findByText("\u82f1\u6587\u67e5\u8be2\u6269\u5c55\u63d0\u5347\u4e86\u8fd9\u6b21\u4e2d\u6587\u641c\u7d22\u7684\u53ec\u56de\u6548\u679c\u3002"),
   ).toBeInTheDocument();
+});
+
+test("hides the fallback note when semantic search returns direct matches", async () => {
+  const user = userEvent.setup();
+  const runFinder = vi
+    .fn<(input: AiFinderInput) => Promise<AiFinderPayload>>()
+    .mockResolvedValue({
+      search_mode: "semantic",
+      query_expansion_used: false,
+      expanded_query: null,
+      primary_path_locale: "en",
+      candidates: semanticCandidatesPayload.candidates,
+    });
+
+  render(
+    <AiFinderPanel
+      embeddingConfigured
+      isRuntimeAvailable
+      onRunFinder={runFinder}
+      onSelectCandidate={vi.fn()}
+      repositoryCount={12}
+    />,
+  );
+
+  await user.type(screen.getByRole("textbox"), "desktop framework");
+  await user.click(screen.getByRole("button", { name: "Find project" }));
+
+  expect(await screen.findByText("Semantic match: Rust desktop framework")).toBeInTheDocument();
+  expect(screen.queryByText("English query expansion improved this Chinese search.")).toBeNull();
+});
+
+test("hides the fallback note when fallback ran on a non-Chinese primary path", async () => {
+  const user = userEvent.setup();
+  const runFinder = vi
+    .fn<(input: AiFinderInput) => Promise<AiFinderPayload>>()
+    .mockResolvedValue({
+      search_mode: "semantic",
+      query_expansion_used: true,
+      expanded_query: "framework agnostic ui primitives components",
+      primary_path_locale: "en",
+      candidates: semanticCandidatesPayload.candidates,
+    });
+
+  render(
+    <AiFinderPanel
+      embeddingConfigured
+      isRuntimeAvailable
+      onRunFinder={runFinder}
+      onSelectCandidate={vi.fn()}
+      repositoryCount={12}
+    />,
+  );
+
+  await user.type(screen.getByRole("textbox"), "ui primitives");
+  await user.click(screen.getByRole("button", { name: "Find project" }));
+
+  expect(await screen.findByText("Semantic match: Rust desktop framework")).toBeInTheDocument();
+  expect(screen.queryByText("English query expansion improved this Chinese search.")).toBeNull();
 });
 
 test("renders zh-CN finder copy for desktop-only preview", async () => {

@@ -1,6 +1,8 @@
-﻿import type { ReactNode } from "react";
+import type { ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 
+import { normalizeLocale } from "../i18n/locale";
+import { formatUnixTimestamp } from "../lib/formatters";
 import type { TaskCenterFilter, TaskCenterPayload } from "../types";
 
 interface TaskCenterPageProps {
@@ -21,7 +23,8 @@ export function TaskCenterPage({
   payload,
   onFilterChange,
 }: TaskCenterPageProps) {
-  const { t } = useTranslation();
+  const { i18n, t } = useTranslation();
+  const currentLocale = normalizeLocale(i18n.language);
   const filterOptions: Array<{ value: TaskCenterFilter; label: string }> = [
     { value: "all", label: t("tasks.filters.all") },
     { value: "running", label: t("tasks.filters.running") },
@@ -103,7 +106,9 @@ export function TaskCenterPage({
                         </div>
                       </div>
                     </Td>
-                    <Td className="min-w-[180px]">{item.updated_at}</Td>
+                    <Td className="min-w-[180px]">
+                      {formatUnixTimestamp(item.updated_at_ts, currentLocale)}
+                    </Td>
                     <Td className="min-w-[320px]">
                       <span className={item.last_error ? "text-destructive" : "text-muted-foreground"}>
                         {item.last_error ?? t("tasks.noError")}
