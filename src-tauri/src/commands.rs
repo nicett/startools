@@ -33,13 +33,13 @@ use crate::search::{
         run_ai_finder_payload_with_vector_store,
     },
     build_vector_store_from_settings,
-    repository_indexer::enqueue_repository_vector_index_for_model,
+    embedding_index_job::start_or_resume_embedding_index_job,
     VectorStore,
 };
 use crate::storage::repositories::AccountRow;
 pub use crate::storage::repositories::RepositoryListInput;
 use crate::storage::repositories::{ensure_account_storage_initialized, RepositoryBrowseRow};
-use crate::storage::search::{VectorIndexStateInput, VectorIndexStatus, VectorIndexStatusRow};
+use crate::storage::search::{EmbeddingIndexJobStatus, VectorIndexStatus, VectorIndexStatusRow};
 use crate::storage::tasks::{TaskCenterFilter, TaskCenterOverviewCounts, TaskCenterRow};
 use crate::storage::{AppSettings, Db, NewTask, SettingsInput};
 use crate::system::storage_usage::{calculate_storage_usage, StorageUsageSnapshot};
@@ -945,6 +945,24 @@ pub async fn purge_current_account_and_sign_out_payload(
     load_settings_payload_for_state(state).await
 }
 
+pub async fn start_embedding_index_build_payload(state: &AppState) -> AppResult<SettingsPayload> {
+    let _ = current_account_required_from_controller(state).await?;
+    let account_db = account_db_required(state)?;
+    let settings = state
+        .controller_db
+        .get_settings()
+        .await?
+        .ok_or_else(|| AppError::Config("Embedding model is not configured".to_string()))?;
+    let Some((provider, model)) = embedding_key_from_settings(Some(&settings)) else {
+        return Err(AppError::Config(
+            "Embedding model is not configured".to_string(),
+        ));
+    };
+
+    start_or_resume_embedding_index_job(&account_db, &provider, &model, None).await?;
+    load_settings_payload_for_state(state).await
+}
+
 pub async fn save_settings_payload_for_state(
     state: &AppState,
     input: SettingsInput,
@@ -960,22 +978,11 @@ pub async fn save_settings_payload_for_state(
     let mounted = mounted_account(state);
     let target_embedding = embedding_key_from_input(&merged);
 
-    if embedding_changed {
-        if let Some(account) = mounted.as_ref() {
-            if account.db.has_rebuilding_vector_index().await? {
-                return Err(AppError::Config(
-                    "Cannot change embedding model while vector index rebuild is running"
-                        .to_string(),
-                ));
-            }
-        }
-    }
-
     state.controller_db.upsert_settings(merged).await?;
 
     if embedding_changed {
         if let (Some(account), Some((provider, model))) = (mounted.as_ref(), target_embedding) {
-            start_vector_index_rebuild(&account.db, &provider, &model).await?;
+            start_or_promote_embedding_index_job(state, &account.db, &provider, &model).await?;
         }
     }
 
@@ -1006,60 +1013,25 @@ fn embedding_key_from_input(input: &SettingsInput) -> Option<(String, String)> {
     Some((provider.to_string(), model.to_string()))
 }
 
-async fn start_vector_index_rebuild(
+async fn start_or_promote_embedding_index_job(
+    state: &AppState,
     db: &Db,
     embedding_provider: &str,
     embedding_model: &str,
 ) -> AppResult<()> {
-    let repository_ids = analyzed_repository_ids(db).await?;
-    db.delete_vector_documents_for_model(embedding_provider, embedding_model)
-        .await?;
-
-    if repository_ids.is_empty() {
-        db.upsert_vector_index_state(VectorIndexStateInput {
-            embedding_provider: embedding_provider.to_string(),
-            embedding_model: embedding_model.to_string(),
-            status: VectorIndexStatus::Ready,
-            total_repositories: 0,
-            indexed_repositories: 0,
-            last_error: None,
-        })
-        .await?;
+    if db
+        .embedding_index_job_for_model(embedding_provider, embedding_model)
+        .await?
+        .is_some_and(|job| job.status == EmbeddingIndexJobStatus::Completed)
+    {
+        state
+            .controller_db
+            .set_active_embedding_model(embedding_provider, embedding_model)
+            .await?;
         return Ok(());
     }
 
-    db.upsert_vector_index_state(VectorIndexStateInput {
-        embedding_provider: embedding_provider.to_string(),
-        embedding_model: embedding_model.to_string(),
-        status: VectorIndexStatus::Rebuilding,
-        total_repositories: repository_ids.len() as i64,
-        indexed_repositories: 0,
-        last_error: None,
-    })
-    .await?;
-
-    for repository_id in repository_ids {
-        enqueue_repository_vector_index_for_model(
-            db,
-            repository_id,
-            embedding_provider,
-            embedding_model,
-            true,
-        )
-        .await?;
-    }
-
-    Ok(())
-}
-
-async fn analyzed_repository_ids(db: &Db) -> AppResult<Vec<i64>> {
-    sqlx::query_as::<_, (i64,)>(
-        "SELECT repository_id FROM repo_analyses ORDER BY repository_id ASC",
-    )
-    .fetch_all(db.pool())
-    .await
-    .map_err(|err| AppError::Storage(format!("list analyzed repositories: {err}")))
-    .map(|rows| rows.into_iter().map(|(id,)| id).collect())
+    start_or_resume_embedding_index_job(db, embedding_provider, embedding_model, None).await
 }
 
 async fn list_repositories_payload_for_state(
@@ -2094,6 +2066,15 @@ pub async fn save_settings(
     save_settings_payload_for_state(&state, input)
         .await
         .map_err(|error| sanitize_command_error(error, "Failed to save settings"))
+}
+
+#[tauri::command]
+pub async fn start_embedding_index_build(
+    state: State<'_, AppState>,
+) -> Result<SettingsPayload, CommandError> {
+    start_embedding_index_build_payload(&state)
+        .await
+        .map_err(|error| sanitize_command_error(error, "Failed to start embedding index build"))
 }
 
 #[tauri::command]

@@ -18,7 +18,9 @@ use startools_lib::domain::TaskKind;
 use startools_lib::search::ai_finder::run_ai_finder_payload;
 use startools_lib::search::local_embedding_runtime::local_embedding_cache_dir_from_data_dir;
 use startools_lib::storage::repositories::ensure_account_storage_initialized;
-use startools_lib::storage::search::{VectorIndexStateInput, VectorIndexStatus};
+use startools_lib::storage::search::{
+    EmbeddingIndexJobInput, EmbeddingIndexJobStatus, VectorIndexStateInput, VectorIndexStatus,
+};
 use startools_lib::storage::{
     sync_runs::{NewSyncRun, SyncRunChangePayload, SyncRunPayload, SyncTriggerSource},
     Db, NewTask, RepositoryInput, SettingsInput, UsageInput,
@@ -81,6 +83,18 @@ fn write_runtime_catalog(app_data_dir: &std::path::Path, catalog_fixture: &str) 
         catalog_fixture,
     )
     .unwrap();
+}
+
+async fn pending_vector_task_count(db: &Db) -> i64 {
+    sqlx::query_scalar::<_, i64>(
+        r#"SELECT COUNT(*)
+        FROM tasks
+        WHERE kind = 'build_repo_vector_index'
+          AND status = 'pending'"#,
+    )
+    .fetch_one(db.pool())
+    .await
+    .unwrap()
 }
 
 fn seed_installed_local_model(app_data_dir: &std::path::Path, model_id: &str) {
@@ -2221,7 +2235,7 @@ async fn save_settings_accepts_installed_local_embedding_model() {
 }
 
 #[tokio::test]
-async fn saving_different_local_embedding_model_starts_vector_rebuild() {
+async fn saving_different_local_embedding_model_starts_embedding_index_job() {
     let root = unique_temp_path("save-local-rebuild");
     let local_embedding_data_dir = root.join("startools-data");
     write_runtime_catalog(
@@ -2306,12 +2320,22 @@ async fn saving_different_local_embedding_model_starts_vector_rebuild() {
     .await
     .unwrap();
 
-    assert_eq!(payload.vector_index.status, "rebuilding");
+    assert_eq!(payload.vector_index.status, "missing");
     assert_eq!(
         payload.vector_index.embedding_model.as_deref(),
         Some("intfloat/multilingual-e5-base")
     );
-    assert_eq!(payload.vector_index.total_repositories, 2);
+    assert_eq!(payload.vector_index.total_repositories, 0);
+    assert_eq!(payload.active_embedding_model, None);
+
+    let job = account_db
+        .embedding_index_job("embedding-index-local-fastembed-intfloat-multilingual-e5-base")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(job.status, EmbeddingIndexJobStatus::Running);
+    assert_eq!(job.total_count, 2);
+    assert_eq!(job.completed_count, 0);
 
     let (pending_count,): (i64,) = sqlx::query_as(
         r#"SELECT COUNT(*)
@@ -2331,7 +2355,213 @@ async fn saving_different_local_embedding_model_starts_vector_rebuild() {
 }
 
 #[tokio::test]
-async fn saving_embedding_model_is_rejected_while_vector_rebuild_is_running() {
+async fn saving_embedding_model_with_completed_index_promotes_active_without_rebuild() {
+    let root = unique_temp_path("save-completed-index-promotes");
+    let local_embedding_data_dir = root.join("startools-data");
+    write_runtime_catalog(
+        &local_embedding_data_dir,
+        r#"{"models":[{"id":"intfloat/multilingual-e5-small","label":"Multilingual E5 Small","recommended":true},{"id":"intfloat/multilingual-e5-base","label":"Multilingual E5 Base","recommended":false}]}"#,
+    );
+    seed_installed_local_model(&local_embedding_data_dir, "intfloat/multilingual-e5-small");
+    seed_installed_local_model(&local_embedding_data_dir, "intfloat/multilingual-e5-base");
+
+    let controller_db = Db::controller_in_memory().await.unwrap();
+    controller_db
+        .upsert_settings(SettingsInput {
+            github_client_id: None,
+            github_client_secret: None,
+            github_token: None,
+            active_account_id: None,
+            chat_provider: Some("openai-compatible".to_string()),
+            chat_base_url: None,
+            chat_api_key: Some("chat-key".to_string()),
+            chat_model: Some("gpt-4.1-mini".to_string()),
+            embedding_provider: Some("local-fastembed".to_string()),
+            embedding_base_url: None,
+            embedding_api_key: None,
+            embedding_model: Some("intfloat/multilingual-e5-small".to_string()),
+            active_embedding_provider: Some("local-fastembed".to_string()),
+            active_embedding_model: Some("intfloat/multilingual-e5-small".to_string()),
+            input_price_per_million: None,
+            output_price_per_million: None,
+        })
+        .await
+        .unwrap();
+    let account_db = Db::in_memory().await.unwrap();
+    account_db
+        .upsert_embedding_index_job(EmbeddingIndexJobInput {
+            id: "embedding-index-local-fastembed-intfloat-multilingual-e5-base".to_string(),
+            embedding_provider: "local-fastembed".to_string(),
+            embedding_model: "intfloat/multilingual-e5-base".to_string(),
+            embedding_dim: None,
+            status: EmbeddingIndexJobStatus::Completed,
+            total_count: 2,
+            completed_count: 2,
+            failed_count: 0,
+            error_message: None,
+        })
+        .await
+        .unwrap();
+    let state = AppState::with_mounted_account(
+        controller_db.clone(),
+        root.join("controller.sqlite").to_string_lossy(),
+        MountedAccountState::new(
+            controller_db.clone(),
+            1,
+            account_db.clone(),
+            root.join("accounts/1000001/app.sqlite").to_string_lossy(),
+            root.join("accounts/1000001/vectors").to_string_lossy(),
+        ),
+    )
+    .with_local_embedding_data_dir(local_embedding_data_dir.clone());
+
+    let payload = save_settings_payload_for_state(
+        &state,
+        SettingsInput {
+            github_client_id: None,
+            github_client_secret: None,
+            github_token: None,
+            active_account_id: None,
+            chat_provider: None,
+            chat_base_url: None,
+            chat_api_key: None,
+            chat_model: None,
+            embedding_provider: Some("local-fastembed".to_string()),
+            embedding_base_url: None,
+            embedding_api_key: None,
+            embedding_model: Some("intfloat/multilingual-e5-base".to_string()),
+            active_embedding_provider: None,
+            active_embedding_model: None,
+            input_price_per_million: None,
+            output_price_per_million: None,
+        },
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(
+        payload.active_embedding_model.as_deref(),
+        Some("intfloat/multilingual-e5-base")
+    );
+    assert_eq!(pending_vector_task_count(&account_db).await, 0);
+
+    let settings = controller_db.get_settings().await.unwrap().unwrap();
+    assert_eq!(
+        settings.active_embedding_model.as_deref(),
+        Some("intfloat/multilingual-e5-base")
+    );
+
+    let _ = fs::remove_dir_all(root);
+}
+
+#[tokio::test]
+async fn saving_embedding_model_with_missing_index_keeps_old_active_and_starts_job() {
+    let root = unique_temp_path("save-missing-index-starts");
+    let local_embedding_data_dir = root.join("startools-data");
+    write_runtime_catalog(
+        &local_embedding_data_dir,
+        r#"{"models":[{"id":"intfloat/multilingual-e5-small","label":"Multilingual E5 Small","recommended":true},{"id":"intfloat/multilingual-e5-base","label":"Multilingual E5 Base","recommended":false}]}"#,
+    );
+    seed_installed_local_model(&local_embedding_data_dir, "intfloat/multilingual-e5-small");
+    seed_installed_local_model(&local_embedding_data_dir, "intfloat/multilingual-e5-base");
+
+    let controller_db = Db::controller_in_memory().await.unwrap();
+    controller_db
+        .upsert_settings(SettingsInput {
+            github_client_id: None,
+            github_client_secret: None,
+            github_token: None,
+            active_account_id: None,
+            chat_provider: Some("openai-compatible".to_string()),
+            chat_base_url: None,
+            chat_api_key: Some("chat-key".to_string()),
+            chat_model: Some("gpt-4.1-mini".to_string()),
+            embedding_provider: Some("local-fastembed".to_string()),
+            embedding_base_url: None,
+            embedding_api_key: None,
+            embedding_model: Some("intfloat/multilingual-e5-small".to_string()),
+            active_embedding_provider: Some("local-fastembed".to_string()),
+            active_embedding_model: Some("intfloat/multilingual-e5-small".to_string()),
+            input_price_per_million: None,
+            output_price_per_million: None,
+        })
+        .await
+        .unwrap();
+    let account_db = Db::in_memory().await.unwrap();
+    let account_id = account_db.upsert_account("octo", "token").await.unwrap();
+    for github_id in [101, 102] {
+        let repository_id = account_db
+            .upsert_repository(sample_repository_input(
+                account_id, github_id, "octo", "repo",
+            ))
+            .await
+            .unwrap();
+        account_db
+            .upsert_repo_analysis(repository_id, &sample_output("Indexed repository", 90))
+            .await
+            .unwrap();
+    }
+    let state = AppState::with_mounted_account(
+        controller_db.clone(),
+        root.join("controller.sqlite").to_string_lossy(),
+        MountedAccountState::new(
+            controller_db.clone(),
+            1,
+            account_db.clone(),
+            root.join("accounts/1000001/app.sqlite").to_string_lossy(),
+            root.join("accounts/1000001/vectors").to_string_lossy(),
+        ),
+    )
+    .with_local_embedding_data_dir(local_embedding_data_dir.clone());
+
+    let payload = save_settings_payload_for_state(
+        &state,
+        SettingsInput {
+            github_client_id: None,
+            github_client_secret: None,
+            github_token: None,
+            active_account_id: None,
+            chat_provider: None,
+            chat_base_url: None,
+            chat_api_key: None,
+            chat_model: None,
+            embedding_provider: Some("local-fastembed".to_string()),
+            embedding_base_url: None,
+            embedding_api_key: None,
+            embedding_model: Some("intfloat/multilingual-e5-base".to_string()),
+            active_embedding_provider: None,
+            active_embedding_model: None,
+            input_price_per_million: None,
+            output_price_per_million: None,
+        },
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(
+        payload.active_embedding_model.as_deref(),
+        Some("intfloat/multilingual-e5-small")
+    );
+    let job = account_db
+        .embedding_index_job("embedding-index-local-fastembed-intfloat-multilingual-e5-base")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(job.status, EmbeddingIndexJobStatus::Running);
+    assert_eq!(job.total_count, 2);
+    assert_eq!(pending_vector_task_count(&account_db).await, 2);
+
+    let settings = controller_db.get_settings().await.unwrap().unwrap();
+    assert_eq!(
+        settings.active_embedding_model.as_deref(),
+        Some("intfloat/multilingual-e5-small")
+    );
+
+    let _ = fs::remove_dir_all(root);
+}
+
+#[tokio::test]
+async fn saving_embedding_model_starts_job_while_legacy_vector_rebuild_is_running() {
     let root = unique_temp_path("save-local-rebuild-locked");
     let local_embedding_data_dir = root.join("startools-data");
     write_runtime_catalog(
@@ -2388,7 +2618,7 @@ async fn saving_embedding_model_is_rejected_while_vector_rebuild_is_running() {
     )
     .with_local_embedding_data_dir(local_embedding_data_dir.clone());
 
-    let error = save_settings_payload_for_state(
+    let payload = save_settings_payload_for_state(
         &state,
         SettingsInput {
             github_client_id: None,
@@ -2410,11 +2640,22 @@ async fn saving_embedding_model_is_rejected_while_vector_rebuild_is_running() {
         },
     )
     .await
-    .unwrap_err();
+    .unwrap();
 
-    assert!(error
-        .to_string()
-        .contains("vector index rebuild is running"));
+    assert_eq!(
+        payload.embedding_model.as_deref(),
+        Some("intfloat/multilingual-e5-base")
+    );
+    assert_eq!(payload.vector_index.status, "missing");
+    let job = state
+        .mounted_account()
+        .unwrap()
+        .db
+        .embedding_index_job("embedding-index-local-fastembed-intfloat-multilingual-e5-base")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(job.status, EmbeddingIndexJobStatus::Completed);
 
     let _ = fs::remove_dir_all(root);
 }

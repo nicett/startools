@@ -113,6 +113,7 @@ pub fn run() {
             commands::get_local_embedding_models,
             commands::get_local_embedding_model_install_progress,
             commands::save_settings,
+            commands::start_embedding_index_build,
             commands::start_github_login,
             commands::sign_out_current_account,
             commands::request_github_star_sync,
