@@ -13,26 +13,58 @@ use crate::search::lancedb_store::{
     documents_schema, upsert_batch, VectorSearchHit, VectorStore, VectorStoreConfig, VectorUpsert,
     DOCUMENTS_TABLE, VECTOR_DOC_ID_COLUMN,
 };
+use crate::search::local_embedding_runtime::local_embedding_cache_dir;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LocalEmbeddingProvider {
     FastEmbed,
 }
 
-const SUPPORTED_LOCAL_EMBEDDING_MODELS: &[(&str, EmbeddingModel)] = &[
-    (
-        "intfloat/multilingual-e5-small",
-        EmbeddingModel::MultilingualE5Small,
-    ),
-    (
-        "intfloat/multilingual-e5-base",
-        EmbeddingModel::MultilingualE5Base,
-    ),
-    ("BAAI/bge-m3", EmbeddingModel::BGEM3),
-    ("Alibaba-NLP/gte-base-en-v1.5", EmbeddingModel::GTEBaseENV15),
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FastEmbedModelMetadata {
+    pub id: &'static str,
+    pub label: &'static str,
+    pub recommended: bool,
+    pub total_bytes: Option<u64>,
+    pub embedding_model: EmbeddingModel,
+}
+
+const SUPPORTED_LOCAL_EMBEDDING_MODELS: &[FastEmbedModelMetadata] = &[
+    FastEmbedModelMetadata {
+        id: "intfloat/multilingual-e5-small",
+        label: "Multilingual E5 Small",
+        recommended: true,
+        total_bytes: Some(487_352_505),
+        embedding_model: EmbeddingModel::MultilingualE5Small,
+    },
+    FastEmbedModelMetadata {
+        id: "intfloat/multilingual-e5-base",
+        label: "Multilingual E5 Base",
+        recommended: false,
+        total_bytes: Some(1_127_143_136),
+        embedding_model: EmbeddingModel::MultilingualE5Base,
+    },
+    FastEmbedModelMetadata {
+        id: "BAAI/bge-m3",
+        label: "BGE M3",
+        recommended: false,
+        total_bytes: Some(2_284_711_286),
+        embedding_model: EmbeddingModel::BGEM3,
+    },
+    FastEmbedModelMetadata {
+        id: "Alibaba-NLP/gte-base-en-v1.5",
+        label: "GTE Base EN v1.5",
+        recommended: false,
+        total_bytes: Some(556_569_658),
+        embedding_model: EmbeddingModel::GTEBaseENV15,
+    },
 ];
 
-pub const DEFAULT_LOCAL_EMBEDDING_MODEL: &str = SUPPORTED_LOCAL_EMBEDDING_MODELS[0].0;
+pub const DEFAULT_LOCAL_EMBEDDING_MODEL: &str = SUPPORTED_LOCAL_EMBEDDING_MODELS[0].id;
+
+pub fn supported_fastembed_models() -> &'static [FastEmbedModelMetadata] {
+    SUPPORTED_LOCAL_EMBEDDING_MODELS
+}
 
 pub fn default_local_embedding_model() -> &'static str {
     DEFAULT_LOCAL_EMBEDDING_MODEL
@@ -54,8 +86,8 @@ pub fn resolve_fastembed_model(model: &str) -> AppResult<EmbeddingModel> {
 
     SUPPORTED_LOCAL_EMBEDDING_MODELS
         .iter()
-        .find(|(supported_model, _)| *supported_model == model)
-        .map(|(_, embedding_model)| embedding_model.clone())
+        .find(|supported_model| supported_model.id == model)
+        .map(|supported_model| supported_model.embedding_model.clone())
         .ok_or_else(|| AppError::Config(format!("unsupported local embedding model '{model}'")))
 }
 
@@ -155,7 +187,7 @@ impl FastEmbedVectorStore {
         let backend = Arc::new(FastEmbedBackend::new(
             &model_name,
             model.clone(),
-            fastembed_cache_dir_for_db_path(&db_path),
+            local_embedding_cache_dir()?,
         ));
 
         Ok(Self {
@@ -338,12 +370,36 @@ fn validate_local_embedding_config(
     Ok((model.to_string(), resolve_fastembed_model(model)?))
 }
 
-fn fastembed_cache_dir_for_db_path(db_path: &str) -> PathBuf {
+pub fn fastembed_cache_dir_for_db_path(db_path: &str) -> PathBuf {
     Path::new(db_path)
         .parent()
         .filter(|parent| !parent.as_os_str().is_empty())
         .map(|parent| parent.join("fastembed-cache"))
         .unwrap_or_else(|| PathBuf::from("fastembed-cache"))
+}
+
+pub fn fastembed_model_cache_dir(cache_dir: &Path, model_id: &str) -> PathBuf {
+    let repo_dir_name = format!("models--{}", model_id.replace('/', "--"));
+    cache_dir.join(repo_dir_name)
+}
+
+pub fn fastembed_model_blobs_dir(cache_dir: &Path, model_id: &str) -> PathBuf {
+    fastembed_model_cache_dir(cache_dir, model_id).join("blobs")
+}
+
+pub fn install_fastembed_model(model_name: &str, cache_dir: &Path) -> AppResult<()> {
+    let model = resolve_fastembed_model(model_name)?;
+    let options = TextInitOptions::new(model)
+        .with_cache_dir(cache_dir.to_path_buf())
+        .with_show_download_progress(false);
+
+    let _ = TextEmbedding::try_new(options).map_err(|err| {
+        AppError::Search(format!(
+            "initialize local fastembed model '{model_name}': {err}"
+        ))
+    })?;
+
+    Ok(())
 }
 
 fn prefix_e5_text(model: &EmbeddingModel, prefix: &str, text: &str) -> String {

@@ -4,17 +4,23 @@ import { afterEach, beforeEach, expect, test, vi } from "vitest";
 
 import { SettingsPage } from "../components/SettingsPage";
 import i18n from "../i18n";
-import type { SettingsPayload } from "../types";
+import type {
+  LocalEmbeddingModelInstallProgressPayload,
+  LocalEmbeddingModelsPayload,
+  SettingsPayload,
+} from "../types";
 
 const configuredSettings: SettingsPayload = {
   github_configured: true,
   chat_provider: "openai-compatible",
   chat_model: "gpt-4o-mini",
+  chat_api_key: "sk-test-chat-key",
   chat_configured: true,
   chat_base_url: "https://api.example.test/v1",
   embedding_provider: "openai-compatible",
   embedding_model: "text-embedding-3-small",
   embedding_configured: true,
+  local_embedding_ready: true,
   embedding_base_url: "https://api.example.test/v1",
   input_price_per_million: 0.15,
   output_price_per_million: 0.6,
@@ -26,12 +32,51 @@ const configuredSettings: SettingsPayload = {
     total_bytes: 5632,
     calculated_at: 1745411696,
   },
+  vector_index: {
+    status: "ready",
+    embedding_provider: "openai-compatible",
+    embedding_model: "text-embedding-3-small",
+    indexed_repositories: 12,
+    total_repositories: 12,
+    last_error: null,
+  },
+};
+
+const localEmbeddingModels: LocalEmbeddingModelsPayload = {
+  provider: "local-fastembed",
+  selected_model: "intfloat/multilingual-e5-small",
+  cache_dir: "C:/cache/fastembed-cache",
+  models: [
+    {
+      id: "intfloat/multilingual-e5-small",
+      label: "Multilingual E5 Small",
+      recommended: true,
+      installed: true,
+      downloaded_bytes: 1024,
+      total_bytes: 487_352_505,
+      selected: true,
+    },
+    {
+      id: "Alibaba-NLP/gte-base-en-v1.5",
+      label: "GTE Base EN v1.5",
+      recommended: false,
+      installed: false,
+      downloaded_bytes: 0,
+      total_bytes: 556_569_658,
+      selected: false,
+    },
+  ],
 };
 
 function renderSettings(
   overrides: Partial<SettingsPayload> = {},
   locale: "en" | "zh-CN" = "zh-CN",
   onSaveAiSettings = vi.fn(),
+  onSignOutCurrentAccount = vi.fn(),
+  onPurgeCurrentAccountAndSignOut = vi.fn(),
+  models: LocalEmbeddingModelsPayload | null = localEmbeddingModels,
+  installProgress: LocalEmbeddingModelInstallProgressPayload | null = null,
+  installSpeedBytesPerSecond: number | null = null,
 ) {
   return render(
     <SettingsPage
@@ -39,18 +84,23 @@ function renderSettings(
         ...configuredSettings,
         ...overrides,
       }}
+      localEmbeddingModels={models}
       currentLocale={locale}
       isSigningIn={false}
       isSyncing={false}
       isSavingAiSettings={false}
       isTestingChat={false}
-      isAnalyzingFirstStar={false}
+      isInstallingLocalEmbeddingModel={Boolean(installProgress)}
+      installingLocalEmbeddingModelId={installProgress?.model_id ?? null}
+      localEmbeddingInstallProgress={installProgress}
+      localEmbeddingInstallSpeedBytesPerSecond={installSpeedBytesPerSecond}
       onLocaleChange={vi.fn()}
       onSignInWithGitHub={vi.fn()}
       onSyncStars={vi.fn()}
       onSaveAiSettings={onSaveAiSettings}
+      onSignOutCurrentAccount={onSignOutCurrentAccount}
+      onPurgeCurrentAccountAndSignOut={onPurgeCurrentAccountAndSignOut}
       onTestChatConnection={vi.fn()}
-      onAnalyzeFirstStar={vi.fn()}
     />,
   );
 }
@@ -138,13 +188,11 @@ test("calls locale change from the settings locale switch", async () => {
       isSyncing={false}
       isSavingAiSettings={false}
       isTestingChat={false}
-      isAnalyzingFirstStar={false}
       onLocaleChange={onLocaleChange}
       onSignInWithGitHub={vi.fn()}
       onSyncStars={vi.fn()}
       onSaveAiSettings={vi.fn()}
       onTestChatConnection={vi.fn()}
-      onAnalyzeFirstStar={vi.fn()}
     />,
   );
 
@@ -161,7 +209,36 @@ test("renders ai settings controls in simplified chinese", () => {
   expect(screen.getByText(/对话 API Key 已配置/)).toBeInTheDocument();
   expect(screen.getByRole("button", { name: /保存 AI 设置/ })).toBeInTheDocument();
   expect(screen.getByRole("button", { name: /测试对话连接/ })).toBeInTheDocument();
-  expect(screen.getByRole("button", { name: /分析第一个 Star/ })).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: /分析第一个 Star/ })).not.toBeInTheDocument();
+});
+
+test("does not render the analyze first star maintenance action", async () => {
+  await i18n.changeLanguage("en");
+
+  renderSettings({}, "en");
+
+  expect(screen.queryByRole("button", { name: /Analyze First Star/i })).not.toBeInTheDocument();
+});
+
+test("masks the persisted chat api key until the reveal button is clicked", async () => {
+  await i18n.changeLanguage("en");
+  const user = userEvent.setup();
+
+  renderSettings({}, "en");
+
+  const apiKey = screen.getByLabelText(/Chat API key/i);
+  expect(apiKey).toHaveAttribute("type", "password");
+  expect(apiKey).toHaveValue("********");
+
+  await user.click(screen.getByRole("button", { name: /Show chat API key/i }));
+
+  expect(apiKey).toHaveAttribute("type", "text");
+  expect(apiKey).toHaveValue("sk-test-chat-key");
+
+  await user.click(screen.getByRole("button", { name: /Hide chat API key/i }));
+
+  expect(apiKey).toHaveAttribute("type", "password");
+  expect(apiKey).toHaveValue("********");
 });
 
 test("shows the local semantic search notice and hides remote embedding credentials in local mode", async () => {
@@ -181,11 +258,116 @@ test("shows the local semantic search notice and hides remote embedding credenti
   expect(
     screen.getByText(/no cloud embedding API, base URL, or embedding API key is required/i),
   ).toBeInTheDocument();
-  expect(screen.getByRole("textbox", { name: /Embedding model/i })).toHaveValue(
+  expect(screen.getByText(/Cache location: C:\/cache\/fastembed-cache/i)).toBeInTheDocument();
+  expect(screen.getByText("Multilingual E5 Small")).toBeInTheDocument();
+  expect(screen.getByRole("combobox", { name: /Local embedding model/i })).toHaveValue(
     "intfloat/multilingual-e5-small",
   );
+  expect(screen.getByRole("option", { name: "Multilingual E5 Small (Installed)" })).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Install" })).toBeDisabled();
+  expect(screen.getByRole("button", { name: "Delete" })).toBeEnabled();
   expect(screen.queryByRole("textbox", { name: /Embedding base URL/i })).not.toBeInTheDocument();
   expect(screen.queryByLabelText(/Embedding API key/i)).not.toBeInTheDocument();
+});
+
+test("locks vector model controls while vector index is rebuilding", async () => {
+  await i18n.changeLanguage("en");
+
+  renderSettings(
+    {
+      embedding_provider: "local-fastembed",
+      embedding_model: "intfloat/multilingual-e5-base",
+      embedding_configured: true,
+      local_embedding_ready: true,
+      embedding_base_url: null,
+      vector_index: {
+        status: "rebuilding",
+        embedding_provider: "local-fastembed",
+        embedding_model: "intfloat/multilingual-e5-base",
+        indexed_repositories: 3,
+        total_repositories: 12,
+        last_error: null,
+      },
+    },
+    "en",
+  );
+
+  expect(screen.getByRole("combobox", { name: /Embedding provider/i })).toBeDisabled();
+  expect(screen.getByRole("combobox", { name: /Local embedding model/i })).toBeDisabled();
+  expect(screen.getByText(/Rebuilding vector index: 3 \/ 12/i)).toBeInTheDocument();
+});
+
+test("shows local embedding install progress and download speed", async () => {
+  await i18n.changeLanguage("en");
+
+  renderSettings(
+    {
+      embedding_provider: "local-fastembed",
+      embedding_model: "Alibaba-NLP/gte-base-en-v1.5",
+      embedding_configured: false,
+      embedding_base_url: null,
+    },
+    "en",
+    vi.fn(),
+    vi.fn(),
+    vi.fn(),
+    localEmbeddingModels,
+    {
+      model_id: "Alibaba-NLP/gte-base-en-v1.5",
+      installed: false,
+      downloaded_bytes: 4096,
+      total_bytes: 8192,
+    },
+    2048,
+  );
+
+  await userEvent.selectOptions(
+    screen.getByRole("combobox", { name: /Local embedding model/i }),
+    "Alibaba-NLP/gte-base-en-v1.5",
+  );
+
+  expect(screen.getByText(/Downloaded: 4 KB \/ 8 KB \(50%\)/i)).toBeInTheDocument();
+  expect(screen.getByText(/Speed: 2 KB\/s/i)).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: /Installing/i })).toBeDisabled();
+});
+
+test("renders runtime-provided local embedding model entries without relying on built-in labels", async () => {
+  await i18n.changeLanguage("en");
+
+  renderSettings(
+    {
+      embedding_provider: "local-fastembed",
+      embedding_model: "BAAI/bge-m3",
+      embedding_configured: true,
+      embedding_base_url: null,
+    },
+    "en",
+    vi.fn(),
+    vi.fn(),
+    vi.fn(),
+    {
+      provider: "local-fastembed",
+      selected_model: "BAAI/bge-m3",
+      cache_dir: "C:/cache/runtime-fastembed-cache",
+      models: [
+        {
+          id: "BAAI/bge-m3",
+          label: "Runtime Catalog BGE M3",
+          recommended: true,
+          installed: false,
+          downloaded_bytes: 0,
+          total_bytes: 2_284_711_286,
+          selected: true,
+        },
+      ],
+    },
+  );
+
+  expect(screen.getByText("Runtime Catalog BGE M3")).toBeInTheDocument();
+  expect(screen.getByText(/Cache location: C:\/cache\/runtime-fastembed-cache/i)).toBeInTheDocument();
+  expect(screen.getByRole("combobox", { name: /Local embedding model/i })).toHaveValue("BAAI/bge-m3");
+  expect(screen.getByText(/Install this model before saving/i)).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: /Save AI Settings/i })).toBeDisabled();
 });
 
 test("preserves an existing supported local embedding model in the local mode selector", async () => {
@@ -199,9 +381,22 @@ test("preserves an existing supported local embedding model in the local mode se
       embedding_base_url: null,
     },
     "en",
+    vi.fn(),
+    vi.fn(),
+    vi.fn(),
+    {
+      ...localEmbeddingModels,
+      selected_model: "Alibaba-NLP/gte-base-en-v1.5",
+      models: localEmbeddingModels.models.map((model) => ({
+        ...model,
+        installed: model.id === "Alibaba-NLP/gte-base-en-v1.5" ? true : model.installed,
+        selected: model.id === "Alibaba-NLP/gte-base-en-v1.5",
+      })),
+    },
   );
 
-  expect(screen.getByRole("textbox", { name: /Embedding model/i })).toHaveValue(
+  expect(screen.getByText("GTE Base EN v1.5")).toBeInTheDocument();
+  expect(screen.getByRole("combobox", { name: /Local embedding model/i })).toHaveValue(
     "Alibaba-NLP/gte-base-en-v1.5",
   );
 });
@@ -249,7 +444,46 @@ test("switching from remote to local saves a supported local preset instead of t
   expect(onSaveAiSettings.mock.calls[0][0]).not.toHaveProperty("embedding_api_key");
 });
 
-test("trims the local embedding model before saving", async () => {
+test("selecting another local embedding model saves the chosen preset", async () => {
+  await i18n.changeLanguage("en");
+  const onSaveAiSettings = vi.fn();
+  const user = userEvent.setup();
+
+  renderSettings(
+    {
+      embedding_provider: "local-fastembed",
+      embedding_model: "intfloat/multilingual-e5-small",
+      embedding_configured: true,
+      embedding_base_url: null,
+    },
+    "en",
+    onSaveAiSettings,
+    vi.fn(),
+    vi.fn(),
+    {
+      ...localEmbeddingModels,
+      models: localEmbeddingModels.models.map((model) => ({
+        ...model,
+        installed: true,
+      })),
+    },
+  );
+
+  await user.selectOptions(
+    screen.getByRole("combobox", { name: /Local embedding model/i }),
+    "Alibaba-NLP/gte-base-en-v1.5",
+  );
+  await user.click(screen.getByRole("button", { name: /Save AI Settings/i }));
+
+  expect(onSaveAiSettings).toHaveBeenCalledWith(
+    expect.objectContaining({
+      embedding_provider: "local-fastembed",
+      embedding_model: "Alibaba-NLP/gte-base-en-v1.5",
+    }),
+  );
+});
+
+test("does not save an uninstalled local embedding model", async () => {
   await i18n.changeLanguage("en");
   const onSaveAiSettings = vi.fn();
   const user = userEvent.setup();
@@ -265,17 +499,14 @@ test("trims the local embedding model before saving", async () => {
     onSaveAiSettings,
   );
 
-  const model = screen.getByRole("textbox", { name: /Embedding model/i });
-  await user.clear(model);
-  await user.type(model, "  Alibaba-NLP/gte-base-en-v1.5  ");
-  await user.click(screen.getByRole("button", { name: /Save AI Settings/i }));
-
-  expect(onSaveAiSettings).toHaveBeenCalledWith(
-    expect.objectContaining({
-      embedding_provider: "local-fastembed",
-      embedding_model: "Alibaba-NLP/gte-base-en-v1.5",
-    }),
+  await user.selectOptions(
+    screen.getByRole("combobox", { name: /Local embedding model/i }),
+    "Alibaba-NLP/gte-base-en-v1.5",
   );
+
+  expect(screen.getByText(/Install this model before saving/i)).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: /Save AI Settings/i })).toBeDisabled();
+  expect(onSaveAiSettings).not.toHaveBeenCalled();
 });
 
 test("switching back to OpenAI-compatible restores the in-session remote embedding fields", async () => {
@@ -410,4 +641,43 @@ test("renders zero-byte storage telemetry without failing", async () => {
   );
 
   expect(screen.getAllByText("0 B")).toHaveLength(3);
+});
+
+test("keeps purge button disabled until zh-CN confirmation text matches the trimmed confirmation word", async () => {
+  const user = userEvent.setup();
+
+  renderSettings({}, "zh-CN");
+
+  const purgeButton = screen.getByRole("button", { name: "清理并退出" });
+  const confirmationInput = screen.getByLabelText('输入“确认”以继续');
+
+  expect(screen.getByRole("button", { name: "退出登录" })).toBeInTheDocument();
+  expect(purgeButton).toBeDisabled();
+
+  await user.type(confirmationInput, "确认中");
+  expect(purgeButton).toBeDisabled();
+
+  await user.clear(confirmationInput);
+  await user.type(confirmationInput, " 确认 ");
+  expect(purgeButton).toBeEnabled();
+});
+
+test("keeps purge button disabled until en confirmation text matches the trimmed confirmation word", async () => {
+  await i18n.changeLanguage("en");
+  const user = userEvent.setup();
+
+  renderSettings({}, "en");
+
+  const purgeButton = screen.getByRole("button", { name: "Purge and Sign out" });
+  const confirmationInput = screen.getByLabelText('Type "CONFIRM" to continue');
+
+  expect(screen.getByRole("button", { name: "Sign out" })).toBeInTheDocument();
+  expect(purgeButton).toBeDisabled();
+
+  await user.type(confirmationInput, "confirm");
+  expect(purgeButton).toBeDisabled();
+
+  await user.clear(confirmationInput);
+  await user.type(confirmationInput, " CONFIRM ");
+  expect(purgeButton).toBeEnabled();
 });

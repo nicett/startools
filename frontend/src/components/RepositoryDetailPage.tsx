@@ -10,6 +10,8 @@ import {
 } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
+import { normalizeLocale } from "../i18n/locale";
+import { formatUnixTimestamp } from "../lib/formatters";
 import type { RepositoryDetailPayload } from "../types";
 
 interface RepositoryDetailPageProps {
@@ -18,6 +20,7 @@ interface RepositoryDetailPageProps {
   errorMessage?: string | null;
   isAnalyzing: boolean;
   onAnalyze: () => void | Promise<void>;
+  onOpenExternalUrl: (url: string) => void | Promise<void>;
   onBack: () => void;
 }
 
@@ -27,9 +30,11 @@ export function RepositoryDetailPage({
   errorMessage = null,
   isAnalyzing,
   onAnalyze,
+  onOpenExternalUrl,
   onBack,
 }: RepositoryDetailPageProps) {
   const { t, i18n } = useTranslation();
+  const currentLocale = normalizeLocale(i18n.language);
 
   if (isLoading) {
     return (
@@ -68,6 +73,8 @@ export function RepositoryDetailPage({
     );
   }
 
+  const homepage = repository.homepage?.trim() ?? "";
+
   return (
     <section className="grid gap-4">
       <BackButton onBack={onBack} />
@@ -83,25 +90,23 @@ export function RepositoryDetailPage({
           </div>
 
           <div className="flex shrink-0 flex-wrap gap-2">
-            <a
+            <button
               className="inline-flex min-h-10 items-center gap-2 rounded-md border px-3 text-sm font-medium hover:bg-muted"
-              href={repository.html_url}
-              rel="noreferrer"
-              target="_blank"
+              onClick={() => void onOpenExternalUrl(repository.html_url)}
+              type="button"
             >
               <FolderGit2 className="h-4 w-4" />
               <span>{t("detail.actions.openGithub")}</span>
-            </a>
-            {repository.homepage ? (
-              <a
+            </button>
+            {homepage ? (
+              <button
                 className="inline-flex min-h-10 items-center gap-2 rounded-md border px-3 text-sm font-medium hover:bg-muted"
-                href={repository.homepage}
-                rel="noreferrer"
-                target="_blank"
+                onClick={() => void onOpenExternalUrl(homepage)}
+                type="button"
               >
                 <ExternalLink className="h-4 w-4" />
                 <span>{t("detail.actions.openHomepage")}</span>
-              </a>
+              </button>
             ) : null}
             <button
               className="inline-flex min-h-10 items-center gap-2 rounded-md bg-primary px-3 text-sm font-medium text-primary-foreground disabled:cursor-not-allowed disabled:opacity-60"
@@ -163,6 +168,14 @@ export function RepositoryDetailPage({
               <Metric
                 label={t("detail.analysis.status")}
                 value={t(`browse.analysisStatus.${repository.analysis_status}`)}
+              />
+              <Metric
+                label={t("detail.analysis.lastAnalyzed")}
+                value={formatUnixTimestamp(
+                  repository.analysis_updated_at_ts,
+                  currentLocale,
+                  t("browse.repository.unknown"),
+                )}
               />
               <Metric
                 label={t("detail.analysis.quality")}

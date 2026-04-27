@@ -1,7 +1,7 @@
 use serde_json::json;
 use startools_lib::commands::{get_task_center_payload, load_dashboard_payload, TaskCenterInput};
 use startools_lib::domain::{TaskKind, TaskStatus};
-use startools_lib::storage::{Db, NewTask, RepositoryInput};
+use startools_lib::storage::{Db, NewTask, RepositoryInput, SettingsInput};
 
 fn sample_repository_input(
     account_id: i64,
@@ -44,10 +44,32 @@ fn sample_repository_input(
     }
 }
 
+async fn set_active_account(db: &Db, account_id: i64, token: &str) {
+    db.upsert_settings(SettingsInput {
+        github_client_id: None,
+        github_client_secret: None,
+        github_token: Some(token.to_string()),
+        active_account_id: Some(account_id),
+        chat_provider: None,
+        chat_base_url: None,
+        chat_api_key: None,
+        chat_model: None,
+        embedding_provider: None,
+        embedding_base_url: None,
+        embedding_api_key: None,
+        embedding_model: None,
+        input_price_per_million: None,
+        output_price_per_million: None,
+    })
+    .await
+    .unwrap();
+}
+
 #[tokio::test]
 async fn dashboard_repository_counts_use_repository_scoped_tasks() {
     let db = Db::in_memory().await.unwrap();
     let account_id = db.upsert_account("octo", "token").await.unwrap();
+    set_active_account(&db, account_id, "token").await;
     let repository_id = db
         .upsert_repository(sample_repository_input(
             account_id,
@@ -103,7 +125,7 @@ async fn dashboard_repository_counts_use_repository_scoped_tasks() {
     assert_eq!(payload.running_repositories_count, 1);
     assert_eq!(payload.pending_repositories_count, 1);
     assert_eq!(payload.failed_repositories_count, 1);
-    assert_eq!(payload.failed_tasks_count, 2);
+    assert_eq!(payload.failed_tasks_count, 1);
     assert_eq!(payload.recent_completed_tasks_count, 0);
 
     let pending_task = db.get_task(running_task_id).await.unwrap().unwrap();
@@ -114,6 +136,7 @@ async fn dashboard_repository_counts_use_repository_scoped_tasks() {
 async fn dashboard_repository_counts_deduplicate_multiple_active_tasks_for_same_repository() {
     let db = Db::in_memory().await.unwrap();
     let account_id = db.upsert_account("octo", "token").await.unwrap();
+    set_active_account(&db, account_id, "token").await;
     let repository_id = db
         .upsert_repository(sample_repository_input(
             account_id,
@@ -153,6 +176,7 @@ async fn dashboard_repository_counts_deduplicate_multiple_active_tasks_for_same_
 async fn task_center_failed_filter_returns_failed_items_and_labels() {
     let db = Db::in_memory().await.unwrap();
     let account_id = db.upsert_account("octo", "token").await.unwrap();
+    set_active_account(&db, account_id, "token").await;
     let repository_id = db
         .upsert_repository(sample_repository_input(
             account_id,
@@ -274,6 +298,7 @@ async fn task_center_failed_filter_returns_failed_items_and_labels() {
 async fn task_center_labels_non_core_task_kinds_without_leaking_internal_names() {
     let db = Db::in_memory().await.unwrap();
     let account_id = db.upsert_account("octo", "token").await.unwrap();
+    set_active_account(&db, account_id, "token").await;
     let repository_id = db
         .upsert_repository(sample_repository_input(
             account_id,
@@ -317,6 +342,7 @@ async fn task_center_labels_non_core_task_kinds_without_leaking_internal_names()
 async fn dashboard_recent_completed_tasks_counts_successes_within_24_hours() {
     let db = Db::in_memory().await.unwrap();
     let account_id = db.upsert_account("octo", "token").await.unwrap();
+    set_active_account(&db, account_id, "token").await;
     let repository_id = db
         .upsert_repository(sample_repository_input(
             account_id,
@@ -363,9 +389,153 @@ async fn dashboard_recent_completed_tasks_counts_successes_within_24_hours() {
 }
 
 #[tokio::test]
-async fn malformed_payload_json_is_skipped_by_dashboard_and_shown_safely_in_task_center() {
+async fn task_center_only_returns_tasks_for_active_account_repositories() {
+    let db = Db::in_memory().await.unwrap();
+    let alpha_id = db.upsert_account("alpha", "token-alpha").await.unwrap();
+    let beta_id = db.upsert_account("beta", "token-beta").await.unwrap();
+    set_active_account(&db, alpha_id, "token-alpha").await;
+
+    let alpha_repository_id = db
+        .upsert_repository(sample_repository_input(alpha_id, 101, "alpha", "one"))
+        .await
+        .unwrap();
+    let beta_repository_id = db
+        .upsert_repository(sample_repository_input(beta_id, 202, "beta", "two"))
+        .await
+        .unwrap();
+
+    let alpha_task_id = db
+        .enqueue_task(NewTask {
+            kind: TaskKind::AnalyzeRepo,
+            payload: json!({ "repository_id": alpha_repository_id }),
+        })
+        .await
+        .unwrap();
+    let beta_task_id = db
+        .enqueue_task(NewTask {
+            kind: TaskKind::AnalyzeRepo,
+            payload: json!({ "repository_id": beta_repository_id }),
+        })
+        .await
+        .unwrap();
+
+    let payload = get_task_center_payload(
+        &db,
+        TaskCenterInput {
+            filter: "all".to_string(),
+        },
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(payload.items.len(), 1);
+    assert_eq!(payload.items[0].task_id, alpha_task_id);
+    assert_eq!(payload.items[0].repository_id, Some(alpha_repository_id));
+    assert!(payload
+        .items
+        .iter()
+        .all(|item| item.task_id != beta_task_id));
+}
+
+#[tokio::test]
+async fn dashboard_and_task_center_recent_counts_scope_to_active_account() {
+    let db = Db::in_memory().await.unwrap();
+    let alpha_id = db.upsert_account("alpha", "token-alpha").await.unwrap();
+    let beta_id = db.upsert_account("beta", "token-beta").await.unwrap();
+    set_active_account(&db, alpha_id, "token-alpha").await;
+
+    let alpha_repository_id = db
+        .upsert_repository(sample_repository_input(alpha_id, 101, "alpha", "one"))
+        .await
+        .unwrap();
+    let beta_repository_id = db
+        .upsert_repository(sample_repository_input(beta_id, 202, "beta", "two"))
+        .await
+        .unwrap();
+
+    let alpha_running_task_id = db
+        .enqueue_task(NewTask {
+            kind: TaskKind::AnalyzeRepo,
+            payload: json!({ "repository_id": alpha_repository_id }),
+        })
+        .await
+        .unwrap();
+    db.claim_task(alpha_running_task_id).await.unwrap();
+
+    let alpha_recent_task_id = db
+        .enqueue_task(NewTask {
+            kind: TaskKind::BuildRepoVectorIndex,
+            payload: json!({ "repository_id": alpha_repository_id }),
+        })
+        .await
+        .unwrap();
+    db.claim_task(alpha_recent_task_id).await.unwrap();
+    db.mark_task_succeeded(alpha_recent_task_id).await.unwrap();
+    sqlx::query(
+        "UPDATE tasks SET completed_at = datetime('now', '-2 hours'), updated_at = datetime('now', '-2 hours') WHERE id = ?1",
+    )
+    .bind(alpha_recent_task_id)
+    .execute(db.pool())
+    .await
+    .unwrap();
+
+    let beta_running_task_id = db
+        .enqueue_task(NewTask {
+            kind: TaskKind::AnalyzeRepo,
+            payload: json!({ "repository_id": beta_repository_id }),
+        })
+        .await
+        .unwrap();
+    db.claim_task(beta_running_task_id).await.unwrap();
+
+    let beta_recent_task_id = db
+        .enqueue_task(NewTask {
+            kind: TaskKind::BuildRepoVectorIndex,
+            payload: json!({ "repository_id": beta_repository_id }),
+        })
+        .await
+        .unwrap();
+    db.claim_task(beta_recent_task_id).await.unwrap();
+    db.mark_task_succeeded(beta_recent_task_id).await.unwrap();
+    sqlx::query(
+        "UPDATE tasks SET completed_at = datetime('now', '-2 hours'), updated_at = datetime('now', '-2 hours') WHERE id = ?1",
+    )
+    .bind(beta_recent_task_id)
+    .execute(db.pool())
+    .await
+    .unwrap();
+
+    let dashboard = load_dashboard_payload(&db).await.unwrap();
+    let task_center = get_task_center_payload(
+        &db,
+        TaskCenterInput {
+            filter: "all".to_string(),
+        },
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(dashboard.running_repositories_count, 1);
+    assert_eq!(dashboard.pending_repositories_count, 0);
+    assert_eq!(dashboard.failed_repositories_count, 0);
+    assert_eq!(dashboard.recent_completed_tasks_count, 1);
+
+    assert_eq!(task_center.overview.running_count, 1);
+    assert_eq!(task_center.overview.pending_count, 0);
+    assert_eq!(task_center.overview.failed_count, 0);
+    assert_eq!(task_center.overview.completed_recent_count, 1);
+    assert_eq!(task_center.items.len(), 2);
+    assert!(task_center
+        .items
+        .iter()
+        .all(|item| item.repository_id == Some(alpha_repository_id)));
+}
+
+#[tokio::test]
+async fn malformed_payload_json_is_skipped_by_dashboard_and_excluded_from_task_center() {
     let db = Db::in_memory().await.unwrap();
     let account_id = db.upsert_account("octo", "token").await.unwrap();
+    set_active_account(&db, account_id, "token").await;
     let repository_id = db
         .upsert_repository(sample_repository_input(
             account_id,
@@ -404,12 +574,6 @@ async fn malformed_payload_json_is_skipped_by_dashboard_and_shown_safely_in_task
     .await
     .unwrap();
 
-    let malformed_item = task_center
-        .items
-        .iter()
-        .find(|item| item.task_id != valid_task_id && item.task_kind == "analyze_repo")
-        .unwrap();
-    assert_eq!(malformed_item.repository_id, None);
-    assert_eq!(malformed_item.repository_full_name, None);
-    assert_eq!(malformed_item.task_label, "Analyze Repository");
+    assert_eq!(task_center.items.len(), 1);
+    assert_eq!(task_center.items[0].task_id, valid_task_id);
 }

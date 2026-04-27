@@ -1,5 +1,8 @@
+use crate::{
+    domain::UsageRecord,
+    error::{AppError, AppResult},
+};
 use serde::{Deserialize, Serialize};
-use crate::{domain::UsageRecord, error::{AppError, AppResult}};
 
 use super::Db;
 

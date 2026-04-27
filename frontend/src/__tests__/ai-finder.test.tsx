@@ -55,6 +55,8 @@ test("renders compact reasons and a selected candidate evidence panel", async ()
   render(
     <AiFinderPanel
       embeddingConfigured
+      localEmbeddingReady
+      localEmbeddingSelected={false}
       isRuntimeAvailable
       onRunFinder={runFinder}
       onSelectCandidate={vi.fn()}
@@ -80,6 +82,27 @@ test("renders compact reasons and a selected candidate evidence panel", async ()
   expect(screen.getByText("Score 92%")).toBeInTheDocument();
 });
 
+test("disables AI Finder while vector index is rebuilding", () => {
+  const runFinder = vi.fn<(input: AiFinderInput) => Promise<AiFinderPayload>>();
+
+  render(
+    <AiFinderPanel
+      embeddingConfigured
+      localEmbeddingReady
+      localEmbeddingSelected={false}
+      vectorIndexStatus="rebuilding"
+      vectorIndexLabel="4 / 10"
+      isRuntimeAvailable
+      onRunFinder={runFinder}
+      onSelectCandidate={vi.fn()}
+      repositoryCount={12}
+    />,
+  );
+
+  expect(screen.getByRole("button", { name: "Find project" })).toBeDisabled();
+  expect(screen.getByText(/Vector index is rebuilding/i)).toBeInTheDocument();
+});
+
 test("normalizes the submitted locale to the supported app locale boundary", async () => {
   const user = userEvent.setup();
   await i18n.changeLanguage("en");
@@ -97,6 +120,8 @@ test("normalizes the submitted locale to the supported app locale boundary", asy
     render(
       <AiFinderPanel
         embeddingConfigured
+        localEmbeddingReady
+        localEmbeddingSelected={false}
         isRuntimeAvailable
         onRunFinder={runFinder}
         onSelectCandidate={vi.fn()}
@@ -129,6 +154,8 @@ test("opening repository details from the evidence panel passes its repository i
   render(
     <AiFinderPanel
       embeddingConfigured
+      localEmbeddingReady
+      localEmbeddingSelected={false}
       isRuntimeAvailable
       onRunFinder={runFinder}
       onSelectCandidate={selectCandidate}
@@ -150,6 +177,8 @@ test("shows the no-stars empty state without treating it as a failed search", as
   render(
     <AiFinderPanel
       embeddingConfigured={false}
+      localEmbeddingReady={false}
+      localEmbeddingSelected={false}
       isRuntimeAvailable
       onRunFinder={vi.fn()}
       onSelectCandidate={vi.fn()}
@@ -159,7 +188,7 @@ test("shows the no-stars empty state without treating it as a failed search", as
 
   expect(screen.getByText("Sync GitHub stars first")).toBeInTheDocument();
   expect(
-    screen.getByText("AI Finder searches the repositories already synced to this machine."),
+    screen.getByText("AI Search searches the repositories already synced to this machine."),
   ).toBeInTheDocument();
 });
 
@@ -180,6 +209,8 @@ test("shows the minimal fallback note only when query expansion was used", async
   render(
     <AiFinderPanel
       embeddingConfigured
+      localEmbeddingReady
+      localEmbeddingSelected={false}
       isRuntimeAvailable
       onRunFinder={runFinder}
       onSelectCandidate={vi.fn()}
@@ -216,6 +247,8 @@ test("hides the fallback note when semantic search returns direct matches", asyn
   render(
     <AiFinderPanel
       embeddingConfigured
+      localEmbeddingReady
+      localEmbeddingSelected={false}
       isRuntimeAvailable
       onRunFinder={runFinder}
       onSelectCandidate={vi.fn()}
@@ -245,6 +278,8 @@ test("hides the fallback note when fallback ran on a non-Chinese primary path", 
   render(
     <AiFinderPanel
       embeddingConfigured
+      localEmbeddingReady
+      localEmbeddingSelected={false}
       isRuntimeAvailable
       onRunFinder={runFinder}
       onSelectCandidate={vi.fn()}
@@ -265,6 +300,8 @@ test("renders zh-CN finder copy for desktop-only preview", async () => {
   render(
     <AiFinderPanel
       embeddingConfigured={false}
+      localEmbeddingReady={false}
+      localEmbeddingSelected={false}
       isRuntimeAvailable={false}
       onRunFinder={vi.fn()}
       onSelectCandidate={vi.fn()}
@@ -282,5 +319,24 @@ test("renders zh-CN finder copy for desktop-only preview", async () => {
   ).toBeDisabled();
   expect(
     screen.getByText("AI \u627e\u9879\u76ee\u529f\u80fd\u4ec5\u5728 Tauri \u684c\u9762\u5e94\u7528\u4e2d\u53ef\u7528\u3002"),
+  ).toBeInTheDocument();
+});
+
+test("shows local model install guidance when local semantic search is selected but not installed", async () => {
+  render(
+    <AiFinderPanel
+      embeddingConfigured
+      localEmbeddingReady={false}
+      localEmbeddingSelected
+      isRuntimeAvailable
+      onRunFinder={vi.fn()}
+      onSelectCandidate={vi.fn()}
+      repositoryCount={12}
+    />,
+  );
+
+  expect(screen.getByText("Basic retrieval mode")).toBeInTheDocument();
+  expect(
+    screen.getByText(/install a local embedding model in settings to enable semantic retrieval/i),
   ).toBeInTheDocument();
 });

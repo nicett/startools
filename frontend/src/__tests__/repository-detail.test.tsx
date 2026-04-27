@@ -41,6 +41,7 @@ const repository: RepositoryDetailPayload = {
   quality_score: 91,
   activity_score: 88,
   risk_level: "low",
+  analysis_updated_at_ts: 1_776_800_123,
 };
 
 beforeEach(async () => {
@@ -52,12 +53,14 @@ afterEach(() => {
 });
 
 test("renders repository basics, AI analysis, GitHub metadata, and links", () => {
+  const openExternalUrl = vi.fn();
   render(
     <RepositoryDetailPage
       repository={repository}
       isAnalyzing={false}
       onAnalyze={vi.fn()}
       onBack={vi.fn()}
+      onOpenExternalUrl={openExternalUrl}
     />,
   );
 
@@ -71,20 +74,45 @@ test("renders repository basics, AI analysis, GitHub metadata, and links", () =>
   expect(screen.getByText("Strong fit for desktop application research.")).toBeInTheDocument();
   expect(screen.getByText("91")).toBeInTheDocument();
   expect(screen.getByText("low")).toBeInTheDocument();
+  expect(screen.getByText("Last analyzed")).toBeInTheDocument();
+  expect(
+    screen.getByText(
+      new Intl.DateTimeFormat("en-US", {
+        dateStyle: "medium",
+        timeStyle: "short",
+      }).format(new Date(1_776_800_123 * 1000)),
+    ),
+  ).toBeInTheDocument();
 
   expect(screen.getByRole("heading", { name: "GitHub metadata" })).toBeInTheDocument();
   expect(screen.getByText("85,000")).toBeInTheDocument();
   expect(screen.getByText("2,600")).toBeInTheDocument();
   expect(screen.getByText("900")).toBeInTheDocument();
 
-  expect(screen.getByRole("link", { name: "Open GitHub" })).toHaveAttribute(
-    "href",
-    "https://github.com/tauri-apps/tauri",
+  expect(screen.getByRole("button", { name: "Open GitHub" })).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Open homepage" })).toBeInTheDocument();
+  expect(openExternalUrl).not.toHaveBeenCalled();
+});
+
+test("opens external repository links through the provided opener", async () => {
+  const user = userEvent.setup();
+  const openExternalUrl = vi.fn();
+
+  render(
+    <RepositoryDetailPage
+      repository={repository}
+      isAnalyzing={false}
+      onAnalyze={vi.fn()}
+      onBack={vi.fn()}
+      onOpenExternalUrl={openExternalUrl}
+    />,
   );
-  expect(screen.getByRole("link", { name: "Open homepage" })).toHaveAttribute(
-    "href",
-    "https://tauri.app",
-  );
+
+  await user.click(screen.getByRole("button", { name: "Open GitHub" }));
+  await user.click(screen.getByRole("button", { name: "Open homepage" }));
+
+  expect(openExternalUrl).toHaveBeenNthCalledWith(1, "https://github.com/tauri-apps/tauri");
+  expect(openExternalUrl).toHaveBeenNthCalledWith(2, "https://tauri.app");
 });
 
 test("supports back navigation and repository analysis", async () => {
@@ -98,6 +126,7 @@ test("supports back navigation and repository analysis", async () => {
       isAnalyzing={false}
       onAnalyze={analyze}
       onBack={back}
+      onOpenExternalUrl={vi.fn()}
     />,
   );
 
@@ -133,13 +162,31 @@ test("renders null repository detail values safely", () => {
       isAnalyzing={false}
       onAnalyze={vi.fn()}
       onBack={vi.fn()}
+      onOpenExternalUrl={vi.fn()}
     />,
   );
 
   expect(screen.getByText("No description")).toBeInTheDocument();
   expect(screen.getAllByText("None").length).toBeGreaterThan(0);
   expect(screen.getAllByText("Unknown").length).toBeGreaterThan(0);
-  expect(screen.queryByRole("link", { name: "Open homepage" })).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Open homepage" })).not.toBeInTheDocument();
+});
+
+test("hides the homepage action when the stored homepage is blank", () => {
+  render(
+    <RepositoryDetailPage
+      repository={{
+        ...repository,
+        homepage: "   ",
+      }}
+      isAnalyzing={false}
+      onAnalyze={vi.fn()}
+      onBack={vi.fn()}
+      onOpenExternalUrl={vi.fn()}
+    />,
+  );
+
+  expect(screen.queryByRole("button", { name: "Open homepage" })).not.toBeInTheDocument();
 });
 
 test("renders zh-CN repository detail copy", async () => {
@@ -151,6 +198,7 @@ test("renders zh-CN repository detail copy", async () => {
       isAnalyzing={false}
       onAnalyze={vi.fn()}
       onBack={vi.fn()}
+      onOpenExternalUrl={vi.fn()}
     />,
   );
 
@@ -158,11 +206,11 @@ test("renders zh-CN repository detail copy", async () => {
     screen.getByRole("button", { name: "\u8fd4\u56de\u7ed3\u679c" }),
   ).toBeInTheDocument();
   expect(
-    screen.getByRole("link", { name: "\u6253\u5f00 GitHub" }),
-  ).toHaveAttribute("href", "https://github.com/tauri-apps/tauri");
+    screen.getByRole("button", { name: "\u6253\u5f00 GitHub" }),
+  ).toBeInTheDocument();
   expect(
-    screen.getByRole("link", { name: "\u6253\u5f00\u4e3b\u9875" }),
-  ).toHaveAttribute("href", "https://tauri.app");
+    screen.getByRole("button", { name: "\u6253\u5f00\u4e3b\u9875" }),
+  ).toBeInTheDocument();
   expect(
     screen.getByRole("button", { name: "\u5206\u6790\u4ed3\u5e93" }),
   ).toBeInTheDocument();

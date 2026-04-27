@@ -2,7 +2,7 @@ pub mod collections;
 
 use crate::ai::{RepoAnalysisInput, RepoAnalyzer};
 use crate::error::{AppError, AppResult};
-use crate::search::repository_indexer::enqueue_repository_vector_index_if_needed;
+use crate::search::repository_indexer::enqueue_repository_vector_index;
 use crate::storage::{Db, UsageInput};
 
 pub use collections::{upsert_collection_draft, CollectionDraft, CollectionItemDraft};
@@ -11,6 +11,15 @@ pub async fn analyze_repository<A: RepoAnalyzer + ?Sized>(
     db: &Db,
     analyzer: &A,
     repository_id: i64,
+) -> AppResult<()> {
+    analyze_repository_with_index_options(db, analyzer, repository_id, false).await
+}
+
+pub async fn analyze_repository_with_index_options<A: RepoAnalyzer + ?Sized>(
+    db: &Db,
+    analyzer: &A,
+    repository_id: i64,
+    force_vector_reindex: bool,
 ) -> AppResult<()> {
     let repo = db
         .get_repository(repository_id)
@@ -44,7 +53,7 @@ pub async fn analyze_repository<A: RepoAnalyzer + ?Sized>(
     });
     db.save_repo_analysis_result(repository_id, &response.output, usage_input)
         .await?;
-    enqueue_repository_vector_index_if_needed(db, repository_id).await?;
+    enqueue_repository_vector_index(db, repository_id, force_vector_reindex).await?;
 
     Ok(())
 }

@@ -65,16 +65,54 @@ export interface SettingsPayload {
   github_configured: boolean;
   chat_provider: string | null;
   chat_model: string | null;
+  chat_api_key: string | null;
   chat_configured: boolean;
   chat_base_url: string | null;
   embedding_provider: string | null;
   embedding_model: string | null;
   embedding_configured: boolean;
+  local_embedding_ready: boolean;
   embedding_base_url: string | null;
   input_price_per_million: number | null;
   output_price_per_million: number | null;
   local_credentials_notice: string;
   storage_usage: StorageUsagePayload;
+  vector_index: VectorIndexPayload;
+}
+
+export type VectorIndexStatus = "missing" | "ready" | "rebuilding" | "failed";
+
+export interface VectorIndexPayload {
+  status: VectorIndexStatus;
+  embedding_provider: string | null;
+  embedding_model: string | null;
+  indexed_repositories: number;
+  total_repositories: number;
+  last_error: string | null;
+}
+
+export interface LocalEmbeddingModel {
+  id: string;
+  label: string;
+  recommended: boolean;
+  installed: boolean;
+  downloaded_bytes: number;
+  total_bytes: number | null;
+  selected: boolean;
+}
+
+export interface LocalEmbeddingModelsPayload {
+  provider: string;
+  selected_model: string | null;
+  cache_dir: string;
+  models: LocalEmbeddingModel[];
+}
+
+export interface LocalEmbeddingModelInstallProgressPayload {
+  model_id: string;
+  installed: boolean;
+  downloaded_bytes: number;
+  total_bytes: number | null;
 }
 
 export interface StorageUsagePayload {
@@ -88,6 +126,7 @@ export interface SaveSettingsInput {
   github_client_id?: string | null;
   github_client_secret?: string | null;
   github_token?: string | null;
+  active_account_id?: number | null;
   chat_provider?: string | null;
   chat_base_url?: string | null;
   chat_api_key?: string | null;
@@ -181,6 +220,7 @@ export interface RepositoryDetailPayload {
   has_pages: boolean;
   analysis_status: RepositoryAnalysisStatus;
   ai_summary: string | null;
+  analysis_updated_at_ts: number | null;
   quality_score: number | null;
   activity_score: number | null;
   risk_level: string | null;

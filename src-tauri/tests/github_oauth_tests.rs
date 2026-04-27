@@ -8,12 +8,13 @@ fn authorize_url_includes_pkce_state_redirect_and_scope() {
         "http://127.0.0.1:38081/github/oauth/callback".to_string(),
     );
 
-    let url = client
-        .authorize_url("state-123", "challenge-456")
-        .unwrap();
+    let url = client.authorize_url("state-123", "challenge-456").unwrap();
     let pairs = url.query_pairs().into_owned().collect::<Vec<_>>();
 
-    assert_eq!(url.as_str().split('?').next().unwrap(), "https://github.com/login/oauth/authorize");
+    assert_eq!(
+        url.as_str().split('?').next().unwrap(),
+        "https://github.com/login/oauth/authorize"
+    );
     assert!(pairs.contains(&("client_id".to_string(), "Iv1.local".to_string())));
     assert!(pairs.contains(&(
         "redirect_uri".to_string(),
@@ -37,7 +38,10 @@ fn exchange_request_includes_client_secret_and_code_verifier() {
     let body = request.body().unwrap().as_bytes().unwrap();
     let body = String::from_utf8(body.to_vec()).unwrap();
 
-    assert_eq!(request.url().as_str(), "https://github.com/login/oauth/access_token");
+    assert_eq!(
+        request.url().as_str(),
+        "https://github.com/login/oauth/access_token"
+    );
     assert_eq!(
         request.headers().get("accept").unwrap().to_str().unwrap(),
         "application/json"
@@ -45,6 +49,8 @@ fn exchange_request_includes_client_secret_and_code_verifier() {
     assert!(body.contains("client_id=Iv1.local"));
     assert!(body.contains("client_secret=ghs_local"));
     assert!(body.contains("code=code-123"));
-    assert!(body.contains("redirect_uri=http%3A%2F%2F127.0.0.1%3A38081%2Fgithub%2Foauth%2Fcallback"));
+    assert!(
+        body.contains("redirect_uri=http%3A%2F%2F127.0.0.1%3A38081%2Fgithub%2Foauth%2Fcallback")
+    );
     assert!(body.contains("code_verifier=verifier-456"));
 }

@@ -6,6 +6,8 @@ import type {
   ChatTestPayload,
   DashboardPayload,
   GitHubLoginPayload,
+  LocalEmbeddingModelInstallProgressPayload,
+  LocalEmbeddingModelsPayload,
   RepositoryDetailPayload,
   RepositoryListInput,
   RepositoryListPayload,
@@ -38,12 +40,33 @@ export function getSettings(): Promise<SettingsPayload> {
   return invoke<SettingsPayload>("get_settings");
 }
 
+export function getLocalEmbeddingModels(): Promise<LocalEmbeddingModelsPayload> {
+  return invoke<LocalEmbeddingModelsPayload>("get_local_embedding_models");
+}
+
+export function getLocalEmbeddingModelInstallProgress(
+  modelId: string,
+): Promise<LocalEmbeddingModelInstallProgressPayload> {
+  return invoke<LocalEmbeddingModelInstallProgressPayload>(
+    "get_local_embedding_model_install_progress",
+    { modelId },
+  );
+}
+
 export function saveSettings(input: SaveSettingsInput): Promise<SettingsPayload> {
   return invoke<SettingsPayload>("save_settings", { input });
 }
 
 export function startGitHubLogin(): Promise<GitHubLoginPayload> {
   return invoke<GitHubLoginPayload>("start_github_login");
+}
+
+export function signOutCurrentAccount(): Promise<SettingsPayload> {
+  return invoke<SettingsPayload>("sign_out_current_account");
+}
+
+export function purgeCurrentAccountAndSignOut(): Promise<SettingsPayload> {
+  return invoke<SettingsPayload>("purge_current_account_and_sign_out");
 }
 
 export function syncGitHubStars(): Promise<SyncStarsResult> {
@@ -62,8 +85,12 @@ export function testChatModel(): Promise<ChatTestPayload> {
   return invoke<ChatTestPayload>("test_chat_model");
 }
 
-export function analyzeFirstStar(): Promise<AnalyzeRepositoryPayload> {
-  return invoke<AnalyzeRepositoryPayload>("analyze_first_star");
+export function installLocalEmbeddingModel(modelId: string): Promise<LocalEmbeddingModelsPayload> {
+  return invoke<LocalEmbeddingModelsPayload>("install_local_embedding_model", { modelId });
+}
+
+export function deleteLocalEmbeddingModel(modelId: string): Promise<LocalEmbeddingModelsPayload> {
+  return invoke<LocalEmbeddingModelsPayload>("delete_local_embedding_model", { modelId });
 }
 
 export function listRepositories(input: RepositoryListInput): Promise<RepositoryListPayload> {
@@ -80,4 +107,8 @@ export function runAiFinder(input: AiFinderInput): Promise<AiFinderPayload> {
 
 export function analyzeRepository(repositoryId: number): Promise<AnalyzeRepositoryPayload> {
   return invoke<AnalyzeRepositoryPayload>("analyze_repository", { repositoryId });
+}
+
+export function openExternalUrl(url: string): Promise<void> {
+  return invoke<void>("open_external_url", { url });
 }

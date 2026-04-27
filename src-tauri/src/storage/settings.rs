@@ -10,6 +10,7 @@ pub struct SettingsInput {
     pub github_client_id: Option<String>,
     pub github_client_secret: Option<String>,
     pub github_token: Option<String>,
+    pub active_account_id: Option<i64>,
     pub chat_provider: Option<String>,
     pub chat_base_url: Option<String>,
     pub chat_api_key: Option<String>,
@@ -28,6 +29,7 @@ impl fmt::Debug for SettingsInput {
             .field("github_client_id", &self.github_client_id)
             .field("github_client_secret", &"<redacted>")
             .field("github_token", &"<redacted>")
+            .field("active_account_id", &self.active_account_id)
             .field("chat_provider", &self.chat_provider)
             .field("chat_base_url", &self.chat_base_url)
             .field("chat_api_key", &"<redacted>")
@@ -49,6 +51,7 @@ pub struct AppSettings {
     pub github_client_secret: Option<String>,
     #[serde(skip_serializing)]
     pub github_token: Option<String>,
+    pub active_account_id: Option<i64>,
     pub chat_provider: Option<String>,
     pub chat_base_url: Option<String>,
     #[serde(skip_serializing)]
@@ -69,6 +72,7 @@ impl fmt::Debug for AppSettings {
             .field("github_client_id", &self.github_client_id)
             .field("github_client_secret", &"<redacted>")
             .field("github_token", &"<redacted>")
+            .field("active_account_id", &self.active_account_id)
             .field("chat_provider", &self.chat_provider)
             .field("chat_base_url", &self.chat_base_url)
             .field("chat_api_key", &"<redacted>")
@@ -87,14 +91,15 @@ impl Db {
     pub async fn upsert_settings(&self, input: SettingsInput) -> AppResult<()> {
         sqlx::query(
             r#"INSERT INTO app_settings (
-                id, github_client_id, github_client_secret, github_token, chat_provider, chat_base_url, chat_api_key, chat_model,
+                id, github_client_id, github_client_secret, github_token, active_account_id, chat_provider, chat_base_url, chat_api_key, chat_model,
                 embedding_provider, embedding_base_url, embedding_api_key, embedding_model,
                 input_price_per_million, output_price_per_million
-            ) VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
+            ) VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)
             ON CONFLICT(id) DO UPDATE SET
                 github_client_id = excluded.github_client_id,
                 github_client_secret = excluded.github_client_secret,
                 github_token = excluded.github_token,
+                active_account_id = excluded.active_account_id,
                 chat_provider = excluded.chat_provider,
                 chat_base_url = excluded.chat_base_url,
                 chat_api_key = excluded.chat_api_key,
@@ -109,6 +114,7 @@ impl Db {
         .bind(input.github_client_id)
         .bind(input.github_client_secret)
         .bind(input.github_token)
+        .bind(input.active_account_id)
         .bind(input.chat_provider)
         .bind(input.chat_base_url)
         .bind(input.chat_api_key)
@@ -133,6 +139,7 @@ impl Db {
                 Option<String>,
                 Option<String>,
                 Option<String>,
+                Option<i64>,
                 Option<String>,
                 Option<String>,
                 Option<String>,
@@ -145,7 +152,7 @@ impl Db {
                 Option<f64>,
             ),
         >(
-            r#"SELECT github_client_id, github_client_secret, github_token, chat_provider, chat_base_url, chat_api_key, chat_model,
+            r#"SELECT github_client_id, github_client_secret, github_token, active_account_id, chat_provider, chat_base_url, chat_api_key, chat_model,
                 embedding_provider, embedding_base_url, embedding_api_key, embedding_model,
                 input_price_per_million, output_price_per_million
             FROM app_settings
@@ -155,23 +162,23 @@ impl Db {
         .await
         .map_err(|err| AppError::Storage(err.to_string()))?;
 
-        let Some(
-            (
-                github_client_id,
-                github_client_secret,
-                github_token,
-                chat_provider,
-                chat_base_url,
-                chat_api_key,
-                chat_model,
-                embedding_provider,
-                embedding_base_url,
-                embedding_api_key,
-                embedding_model,
-                input_price_per_million,
-                output_price_per_million,
-            ),
-        ) = row else {
+        let Some((
+            github_client_id,
+            github_client_secret,
+            github_token,
+            active_account_id,
+            chat_provider,
+            chat_base_url,
+            chat_api_key,
+            chat_model,
+            embedding_provider,
+            embedding_base_url,
+            embedding_api_key,
+            embedding_model,
+            input_price_per_million,
+            output_price_per_million,
+        )) = row
+        else {
             return Ok(None);
         };
 
@@ -179,6 +186,7 @@ impl Db {
             github_client_id,
             github_client_secret,
             github_token,
+            active_account_id,
             chat_provider,
             chat_base_url,
             chat_api_key,

@@ -24,6 +24,26 @@ export function formatUnixTimestamp(
   }).format(date);
 }
 
+export function formatUnixTimestampWithSeconds(
+  timestamp: number | null | undefined,
+  locale: AppLocale,
+  fallback = "",
+): string {
+  if (timestamp === null || timestamp === undefined || !Number.isFinite(timestamp)) {
+    return fallback;
+  }
+
+  const date = new Date(timestamp * 1000);
+  if (Number.isNaN(date.getTime())) {
+    return fallback;
+  }
+
+  return new Intl.DateTimeFormat(intlLocale(locale), {
+    dateStyle: "medium",
+    timeStyle: "medium",
+  }).format(date);
+}
+
 export function formatBytes(bytes: number, locale: AppLocale) {
   if (bytes < 1024) {
     return `${bytes} B`;

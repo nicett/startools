@@ -1,4 +1,4 @@
-import { type ReactNode, useCallback, useEffect, useMemo, useState } from "react";
+import { type ComponentProps, type ReactNode, useCallback, useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { FolderKanban, ListTodo, RefreshCw, Settings2, Sparkles } from "lucide-react";
 
@@ -11,23 +11,31 @@ import { SyncCenter } from "./components/SyncCenter";
 import { WorkspaceToolbarStatus } from "./components/WorkspaceToolbarStatus";
 import { normalizeLocale, persistLocale, type AppLocale } from "./i18n/locale";
 import {
-  analyzeFirstStar,
   analyzeRepository,
   getDashboard,
+  getLocalEmbeddingModelInstallProgress,
+  getLocalEmbeddingModels,
   getRepositoryDetail,
   getSyncCenter,
   getTaskCenter,
   getSettings,
   hasTauriRuntime,
   listRepositories,
+  openExternalUrl,
+  purgeCurrentAccountAndSignOut,
   requestGitHubStarSync,
   runAiFinder,
   saveSettings,
+  signOutCurrentAccount,
   startGitHubLogin,
   testChatModel,
+  deleteLocalEmbeddingModel,
+  installLocalEmbeddingModel,
 } from "./lib/api";
 import type {
   DashboardPayload,
+  LocalEmbeddingModelInstallProgressPayload,
+  LocalEmbeddingModelsPayload,
   RepositoryDetailPayload,
   RepositoryListInput,
   RepositoryListItem,
@@ -73,11 +81,13 @@ const demoSettings: SettingsPayload = {
   github_configured: false,
   chat_provider: null,
   chat_model: null,
+  chat_api_key: null,
   chat_configured: false,
   chat_base_url: null,
   embedding_provider: null,
   embedding_model: null,
   embedding_configured: false,
+  local_embedding_ready: false,
   embedding_base_url: null,
   input_price_per_million: null,
   output_price_per_million: null,
@@ -89,7 +99,23 @@ const demoSettings: SettingsPayload = {
     total_bytes: 0,
     calculated_at: 1_745_366_400,
   },
+  vector_index: {
+    status: "missing",
+    embedding_provider: null,
+    embedding_model: null,
+    indexed_repositories: 0,
+    total_repositories: 0,
+    last_error: null,
+  },
 };
+
+type SettingsPageAccountActionProps = ComponentProps<typeof SettingsPage> & {
+  onPurgeCurrentAccountAndSignOut?: () => void | Promise<void>;
+  onSignOutCurrentAccount?: () => void | Promise<void>;
+};
+
+const SettingsPageWithAccountActions =
+  SettingsPage as unknown as (props: SettingsPageAccountActionProps) => ReactNode;
 
 export function App() {
   const { t, i18n } = useTranslation();
@@ -124,8 +150,19 @@ export function App() {
   const [isSigningIn, setIsSigningIn] = useState(false);
   const [isSavingAiSettings, setIsSavingAiSettings] = useState(false);
   const [isTestingChat, setIsTestingChat] = useState(false);
-  const [isAnalyzingFirstStar, setIsAnalyzingFirstStar] = useState(false);
   const [isAnalyzingRepository, setIsAnalyzingRepository] = useState(false);
+  const [localEmbeddingModels, setLocalEmbeddingModels] =
+    useState<LocalEmbeddingModelsPayload | null>(null);
+  const [isInstallingLocalEmbeddingModel, setIsInstallingLocalEmbeddingModel] = useState(false);
+  const [installingLocalEmbeddingModelId, setInstallingLocalEmbeddingModelId] = useState<
+    string | null
+  >(null);
+  const [localEmbeddingInstallProgress, setLocalEmbeddingInstallProgress] =
+    useState<LocalEmbeddingModelInstallProgressPayload | null>(null);
+  const [
+    localEmbeddingInstallSpeedBytesPerSecond,
+    setLocalEmbeddingInstallSpeedBytesPerSecond,
+  ] = useState<number | null>(null);
   const tauriRuntime = useMemo(() => hasTauriRuntime(), []);
   const currentLocale = normalizeLocale(i18n.resolvedLanguage ?? i18n.language);
   const formattedStatusMessage = formatMessage(t, statusMessage);
@@ -143,6 +180,103 @@ export function App() {
     shouldHideToolbarStage ? null : formattedCurrentStage;
   const toolbarStatusMessage = shouldHideToolbarStatusMessage ? null : formattedStatusMessage;
   const isSyncing = syncCenterPayload?.current?.status === "running";
+
+  useEffect(() => {
+    if (activeView !== "settings") {
+      return;
+    }
+
+    if (!tauriRuntime) {
+      setLocalEmbeddingModels(null);
+      setIsInstallingLocalEmbeddingModel(false);
+      setInstallingLocalEmbeddingModelId(null);
+      setLocalEmbeddingInstallProgress(null);
+      setLocalEmbeddingInstallSpeedBytesPerSecond(null);
+      return;
+    }
+
+    let cancelled = false;
+
+    void (async () => {
+      try {
+        const payload = await getLocalEmbeddingModels();
+        if (!cancelled) {
+          setLocalEmbeddingModels(payload);
+        }
+      } catch {
+        if (!cancelled) {
+          setLocalEmbeddingModels(null);
+        }
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [activeView, tauriRuntime]);
+
+  useEffect(() => {
+    if (!tauriRuntime || !installingLocalEmbeddingModelId) {
+      return;
+    }
+
+    let cancelled = false;
+    let lastSample: { bytes: number; timestamp: number } | null = null;
+
+    async function pollInstallProgress() {
+      try {
+        const progress = await getLocalEmbeddingModelInstallProgress(installingLocalEmbeddingModelId);
+        if (cancelled) {
+          return;
+        }
+
+        const now = Date.now();
+        if (lastSample) {
+          const elapsedSeconds = Math.max((now - lastSample.timestamp) / 1000, 0.001);
+          setLocalEmbeddingInstallSpeedBytesPerSecond(
+            Math.max(0, (progress.downloaded_bytes - lastSample.bytes) / elapsedSeconds),
+          );
+        }
+        lastSample = {
+          bytes: progress.downloaded_bytes,
+          timestamp: now,
+        };
+
+        setLocalEmbeddingInstallProgress(progress);
+        setLocalEmbeddingModels((current) =>
+          current
+            ? {
+                ...current,
+                models: current.models.map((model) =>
+                  model.id === progress.model_id
+                    ? {
+                        ...model,
+                        downloaded_bytes: progress.downloaded_bytes,
+                        total_bytes: progress.total_bytes,
+                        installed: progress.installed,
+                      }
+                    : model,
+                ),
+              }
+            : current,
+        );
+      } catch {
+        if (!cancelled) {
+          setLocalEmbeddingInstallSpeedBytesPerSecond(null);
+        }
+      }
+    }
+
+    void pollInstallProgress();
+    const intervalId = window.setInterval(() => {
+      void pollInstallProgress();
+    }, 1000);
+
+    return () => {
+      cancelled = true;
+      window.clearInterval(intervalId);
+    };
+  }, [installingLocalEmbeddingModelId, tauriRuntime]);
 
   useEffect(() => {
     if (!tauriRuntime) {
@@ -349,6 +483,27 @@ export function App() {
     }
   }
 
+  function clearSignedInViewState() {
+    setBrowseRepositories([]);
+    setBrowseTotal(0);
+    setBrowseErrorMessage(null);
+    setTaskCenterPayload(null);
+    setTaskCenterErrorMessage(null);
+    setDetailRepository(null);
+    setDetailErrorMessage(null);
+    setIsDetailOpen(false);
+    setSyncCenterPayload(null);
+    setSyncCenterErrorMessage(null);
+  }
+
+  function applySignedOutState(nextSettings: SettingsPayload, message: string) {
+    setSettings(nextSettings);
+    setDashboard(emptyDashboard);
+    clearSignedInViewState();
+    setCurrentStage({ key: "app.connectGithubPrompt" });
+    setStatusMessage(message);
+  }
+
   const loadRepositoryDetail = useCallback(
     async (repositoryId: number) => {
       setIsDetailOpen(true);
@@ -437,11 +592,31 @@ export function App() {
     }
 
     try {
-      const nextSettings = await saveSettings({ github_token: "" });
-      setSettings(nextSettings);
-      setCurrentStage({ key: "app.connectGithubPrompt" });
-      setStatusMessage(
+      const nextSettings = await signOutCurrentAccount();
+      await Promise.all([refreshLocalState(), refreshSyncCenter()]);
+      applySignedOutState(
+        nextSettings,
         currentLocale === "zh-CN" ? "\u5df2\u9000\u51fa\u767b\u5f55" : "Signed out",
+      );
+    } catch (error) {
+      setStatusMessage(getErrorMessage(error));
+    }
+  }
+
+  async function handlePurgeCurrentAccountAndSignOut() {
+    if (!tauriRuntime) {
+      setStatusMessage({ key: "app.githubDesktopOnly" });
+      return;
+    }
+
+    try {
+      const nextSettings = await purgeCurrentAccountAndSignOut();
+      await Promise.all([refreshLocalState(), refreshSyncCenter()]);
+      applySignedOutState(
+        nextSettings,
+        currentLocale === "zh-CN"
+          ? "\u5df2\u6e05\u7406\u5f53\u524d\u8d26\u53f7\u672c\u5730\u6570\u636e\u5e76\u9000\u51fa\u767b\u5f55\u3002"
+          : "Purged local data for the current account and signed out.",
       );
     } catch (error) {
       setStatusMessage(getErrorMessage(error));
@@ -494,37 +669,6 @@ export function App() {
     }
   }
 
-  async function handleAnalyzeFirstStar() {
-    if (!tauriRuntime) {
-      setStatusMessage({ key: "app.syncDesktopOnly" });
-      return;
-    }
-
-    setIsAnalyzingFirstStar(true);
-    setCurrentStage({ key: "app.analyzingFirstStar" });
-    setStatusMessage(null);
-    try {
-      const result = await analyzeFirstStar();
-      setDashboard(result.dashboard);
-      if (result.analyzed && result.repository_full_name) {
-        setCurrentStage({
-          key: "app.repositoryAnalysisComplete",
-          values: { name: result.repository_full_name },
-        });
-        setStatusMessage(result.summary ?? result.message);
-      } else {
-        setCurrentStage({ key: "app.noRepositoriesToAnalyze" });
-        setStatusMessage(result.message);
-      }
-      reloadBrowseResultsIfActive();
-    } catch (error) {
-      setCurrentStage({ key: "app.repositoryAnalysisFailed" });
-      setStatusMessage(getErrorMessage(error));
-    } finally {
-      setIsAnalyzingFirstStar(false);
-    }
-  }
-
   const handleBrowseInputChange = useCallback((input: RepositoryListInput) => {
     setBrowseInput(input);
   }, []);
@@ -542,6 +686,74 @@ export function App() {
     setDetailErrorMessage(null);
   }
 
+  async function handleOpenExternalUrl(url: string) {
+    if (!tauriRuntime) {
+      window.open(url, "_blank", "noopener,noreferrer");
+      return;
+    }
+
+    try {
+      await openExternalUrl(url);
+    } catch (error) {
+      setStatusMessage(getErrorMessage(error));
+    }
+  }
+
+  async function handleInstallLocalEmbeddingModel(modelId: string) {
+    if (!tauriRuntime) {
+      return;
+    }
+
+    setIsInstallingLocalEmbeddingModel(true);
+    setInstallingLocalEmbeddingModelId(modelId);
+    setLocalEmbeddingInstallProgress({
+      model_id: modelId,
+      installed: false,
+      total_bytes: localEmbeddingModels?.models.find((model) => model.id === modelId)?.total_bytes ?? null,
+      downloaded_bytes:
+        localEmbeddingModels?.models.find((model) => model.id === modelId)?.downloaded_bytes ?? 0,
+    });
+    setLocalEmbeddingInstallSpeedBytesPerSecond(null);
+    try {
+      const modelsPayload = await installLocalEmbeddingModel(modelId);
+      await saveSettings({
+        embedding_provider: "local-fastembed",
+        embedding_model: modelId,
+      });
+      const nextSettings = await getSettings();
+      setLocalEmbeddingModels(modelsPayload);
+      setSettings(nextSettings);
+    } catch (error) {
+      setStatusMessage(getErrorMessage(error));
+    } finally {
+      setIsInstallingLocalEmbeddingModel(false);
+      setInstallingLocalEmbeddingModelId(null);
+      setLocalEmbeddingInstallProgress(null);
+      setLocalEmbeddingInstallSpeedBytesPerSecond(null);
+    }
+  }
+
+  async function handleDeleteLocalEmbeddingModel(modelId: string) {
+    if (!tauriRuntime) {
+      return;
+    }
+
+    setIsInstallingLocalEmbeddingModel(true);
+    setInstallingLocalEmbeddingModelId(null);
+    setLocalEmbeddingInstallProgress(null);
+    setLocalEmbeddingInstallSpeedBytesPerSecond(null);
+    try {
+      const modelsPayload = await deleteLocalEmbeddingModel(modelId);
+      const nextSettings = await getSettings();
+      setLocalEmbeddingModels(modelsPayload);
+      setSettings(nextSettings);
+    } catch (error) {
+      setStatusMessage(getErrorMessage(error));
+    } finally {
+      setIsInstallingLocalEmbeddingModel(false);
+    }
+  }
+
   async function handleAnalyzeRepository() {
     if (!detailRepository) {
       return;
@@ -555,7 +767,7 @@ export function App() {
     const repositoryId = detailRepository.id;
     setIsAnalyzingRepository(true);
     setCurrentStage({
-      key: "app.analyzingRepository",
+      key: "app.queueingRepositoryAnalysis",
       values: { name: detailRepository.full_name },
     });
     setStatusMessage(null);
@@ -563,9 +775,9 @@ export function App() {
     try {
       const result = await analyzeRepository(repositoryId);
       setDashboard(result.dashboard);
-      if (result.analyzed && result.repository_full_name) {
+      if (result.repository_full_name) {
         setCurrentStage({
-          key: "app.repositoryAnalysisComplete",
+          key: result.analyzed ? "app.repositoryAnalysisComplete" : "app.repositoryAnalysisQueued",
           values: { name: result.repository_full_name },
         });
         setStatusMessage(result.summary ?? result.message);
@@ -573,8 +785,6 @@ export function App() {
         setCurrentStage({ key: "app.noRepositoriesToAnalyze" });
         setStatusMessage(result.message);
       }
-      const refreshedRepository = await getRepositoryDetail(repositoryId);
-      setDetailRepository(refreshedRepository);
       reloadBrowseResultsIfActive();
     } catch (error) {
       setCurrentStage({ key: "app.repositoryAnalysisFailed" });
@@ -659,7 +869,7 @@ export function App() {
             aria-label="Workspace toolbar"
             className="border-b bg-background"
           >
-            <div className="mx-auto grid w-full max-w-7xl gap-3 px-4 py-3 lg:px-6">
+            <div className="grid w-full gap-3 px-4 py-3 lg:px-6">
               <div className="min-w-0">
                 <p className="truncate text-lg font-semibold">{workspaceTitle}</p>
               </div>
@@ -675,7 +885,6 @@ export function App() {
                   isSyncing={isSyncing}
                   lastSyncedAt={dashboard.last_synced_at_ts}
                   onConnectGitHub={handleGitHubLogin}
-                  onDisconnectGitHub={handleDisconnectGitHub}
                   onOpenFailedTasks={() => {
                     setTaskCenterFilter("failed");
                     setActiveView("tasks");
@@ -701,21 +910,30 @@ export function App() {
             <div className="grid w-full gap-6">
               {isSettingsOpen ? (
                 <section className="grid min-w-0 gap-4" id="settings-panel">
-                  <SettingsPage
+                  <SettingsPageWithAccountActions
                     settings={settings}
+                    localEmbeddingModels={localEmbeddingModels}
                     currentLocale={currentLocale}
                     isSigningIn={isSigningIn}
                     isSyncing={isSyncing}
                     isSavingAiSettings={isSavingAiSettings}
                     isTestingChat={isTestingChat}
-                    isAnalyzingFirstStar={isAnalyzingFirstStar}
+                    isInstallingLocalEmbeddingModel={isInstallingLocalEmbeddingModel}
+                    installingLocalEmbeddingModelId={installingLocalEmbeddingModelId}
+                    localEmbeddingInstallProgress={localEmbeddingInstallProgress}
+                    localEmbeddingInstallSpeedBytesPerSecond={
+                      localEmbeddingInstallSpeedBytesPerSecond
+                    }
                     statusMessage={formattedStatusMessage}
                     onLocaleChange={handleLocaleChange}
                     onSignInWithGitHub={handleGitHubLogin}
                     onSyncStars={handleSyncStars}
                     onSaveAiSettings={handleSaveAiSettings}
+                    onSignOutCurrentAccount={handleDisconnectGitHub}
+                    onPurgeCurrentAccountAndSignOut={handlePurgeCurrentAccountAndSignOut}
+                    onInstallLocalEmbeddingModel={handleInstallLocalEmbeddingModel}
+                    onDeleteLocalEmbeddingModel={handleDeleteLocalEmbeddingModel}
                     onTestChatConnection={handleTestChatConnection}
-                    onAnalyzeFirstStar={handleAnalyzeFirstStar}
                   />
                 </section>
               ) : isSyncCenterOpen ? (
@@ -747,6 +965,7 @@ export function App() {
                       repository={detailRepository}
                       onAnalyze={handleAnalyzeRepository}
                       onBack={handleBackToResults}
+                      onOpenExternalUrl={handleOpenExternalUrl}
                     />
                   ) : homeMode === "browse" ? (
                     <RepositoryBrowser
@@ -760,6 +979,13 @@ export function App() {
                   ) : (
                     <AiFinderPanel
                       embeddingConfigured={settings.embedding_configured}
+                      localEmbeddingReady={settings.local_embedding_ready}
+                      localEmbeddingSelected={
+                        settings.embedding_provider === "local-fastembed" ||
+                        settings.embedding_provider === "local_fastembed"
+                      }
+                      vectorIndexStatus={settings.vector_index.status}
+                      vectorIndexLabel={`${settings.vector_index.indexed_repositories} / ${settings.vector_index.total_repositories}`}
                       isRuntimeAvailable={tauriRuntime}
                       onRunFinder={runAiFinder}
                       onSelectCandidate={handleOpenRepository}

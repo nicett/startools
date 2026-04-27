@@ -15,8 +15,14 @@ fn task_kind_serializes_build_repo_vector_index_as_snake_case() {
 
 #[test]
 fn task_status_recovers_running_as_pending() {
-    assert_eq!(TaskStatus::Running.recovered_after_startup(), TaskStatus::Pending);
-    assert_eq!(TaskStatus::Paused.recovered_after_startup(), TaskStatus::Paused);
+    assert_eq!(
+        TaskStatus::Running.recovered_after_startup(),
+        TaskStatus::Pending
+    );
+    assert_eq!(
+        TaskStatus::Paused.recovered_after_startup(),
+        TaskStatus::Paused
+    );
 }
 
 #[test]

@@ -1,9 +1,15 @@
 import { useEffect, useMemo, useState } from "react";
+import { Eye, EyeOff } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
 import type { AppLocale } from "../i18n/locale";
 import { formatBytes, formatUnixTimestamp } from "../lib/formatters";
-import type { SaveSettingsInput, SettingsPayload } from "../types";
+import type {
+  LocalEmbeddingModelInstallProgressPayload,
+  LocalEmbeddingModelsPayload,
+  SaveSettingsInput,
+  SettingsPayload,
+} from "../types";
 
 interface SettingsPageProps {
   settings: SettingsPayload;
@@ -12,18 +18,26 @@ interface SettingsPageProps {
   isSyncing: boolean;
   isSavingAiSettings: boolean;
   isTestingChat: boolean;
-  isAnalyzingFirstStar: boolean;
   statusMessage?: string | null;
+  localEmbeddingModels?: LocalEmbeddingModelsPayload | null;
+  isInstallingLocalEmbeddingModel?: boolean;
+  installingLocalEmbeddingModelId?: string | null;
+  localEmbeddingInstallProgress?: LocalEmbeddingModelInstallProgressPayload | null;
+  localEmbeddingInstallSpeedBytesPerSecond?: number | null;
   onLocaleChange: (locale: AppLocale) => void | Promise<void>;
   onSignInWithGitHub: () => void;
   onSyncStars: () => void;
   onSaveAiSettings: (input: SaveSettingsInput) => void;
+  onSignOutCurrentAccount: () => void;
+  onPurgeCurrentAccountAndSignOut: () => void;
+  onInstallLocalEmbeddingModel?: (modelId: string) => void | Promise<void>;
+  onDeleteLocalEmbeddingModel?: (modelId: string) => void | Promise<void>;
   onTestChatConnection: () => void;
-  onAnalyzeFirstStar: () => void;
 }
 
 const fieldClassName = "rounded-md border bg-background px-3 py-2 text-sm";
 const buttonClassName = "rounded-md border px-3 py-2 text-sm disabled:opacity-60";
+const maskedSecretValue = "********";
 const LOCAL_EMBEDDING_PROVIDER = "local-fastembed";
 const LOCAL_EMBEDDING_PROVIDER_ALIAS = "local_fastembed";
 const DEFAULT_LOCAL_EMBEDDING_MODEL = "intfloat/multilingual-e5-small";
@@ -77,17 +91,26 @@ export function SettingsPage({
   currentLocale,
   isSavingAiSettings,
   isTestingChat,
-  isAnalyzingFirstStar,
   statusMessage,
+  localEmbeddingModels,
+  isInstallingLocalEmbeddingModel = false,
+  installingLocalEmbeddingModelId = null,
+  localEmbeddingInstallProgress = null,
+  localEmbeddingInstallSpeedBytesPerSecond = null,
   onLocaleChange,
   onSaveAiSettings,
+  onSignOutCurrentAccount,
+  onPurgeCurrentAccountAndSignOut,
+  onInstallLocalEmbeddingModel,
+  onDeleteLocalEmbeddingModel,
   onTestChatConnection,
-  onAnalyzeFirstStar,
 }: SettingsPageProps) {
   const { t } = useTranslation();
   const [chatProvider, setChatProvider] = useState(settings.chat_provider ?? "openai-compatible");
   const [chatBaseUrl, setChatBaseUrl] = useState(settings.chat_base_url ?? "");
   const [chatApiKey, setChatApiKey] = useState("");
+  const [isChatApiKeyDirty, setIsChatApiKeyDirty] = useState(false);
+  const [isChatApiKeyVisible, setIsChatApiKeyVisible] = useState(false);
   const [chatModel, setChatModel] = useState(settings.chat_model ?? "");
   const [embeddingProvider, setEmbeddingProvider] = useState(initialEmbeddingProvider(settings));
   const [embeddingRemoteBaseUrl, setEmbeddingRemoteBaseUrl] = useState(
@@ -102,11 +125,14 @@ export function SettingsPage({
   );
   const [inputPrice, setInputPrice] = useState(settings.input_price_per_million?.toString() ?? "");
   const [outputPrice, setOutputPrice] = useState(settings.output_price_per_million?.toString() ?? "");
+  const [purgeInput, setPurgeInput] = useState("");
 
   useEffect(() => {
     setChatProvider(settings.chat_provider ?? "openai-compatible");
     setChatBaseUrl(settings.chat_base_url ?? "");
     setChatApiKey("");
+    setIsChatApiKeyDirty(false);
+    setIsChatApiKeyVisible(false);
     setChatModel(settings.chat_model ?? "");
     setEmbeddingProvider(initialEmbeddingProvider(settings));
     setEmbeddingRemoteBaseUrl(settings.embedding_base_url ?? "");
@@ -115,7 +141,8 @@ export function SettingsPage({
     setEmbeddingLocalModel(initialLocalEmbeddingModel(settings));
     setInputPrice(settings.input_price_per_million?.toString() ?? "");
     setOutputPrice(settings.output_price_per_million?.toString() ?? "");
-  }, [settings]);
+    setPurgeInput("");
+  }, [currentLocale, settings]);
 
   const chatProviderOptions = useMemo(
     () => Array.from(new Set(["openai-compatible", "anthropic", chatProvider].filter(Boolean))),
@@ -129,6 +156,76 @@ export function SettingsPage({
     [embeddingProvider],
   );
   const embeddingIsLocal = isLocalEmbeddingProvider(embeddingProvider);
+  const localModelOptions = localEmbeddingModels?.models ?? [];
+  const resolvedLocalEmbeddingModel = useMemo(() => {
+    if (!embeddingIsLocal) {
+      return "";
+    }
+
+    const configuredModelIds = new Set(localModelOptions.map((model) => model.id));
+    const localStateModel = embeddingLocalModel.trim();
+    if (localStateModel && (!configuredModelIds.size || configuredModelIds.has(localStateModel))) {
+      return localStateModel;
+    }
+
+    const installedSelectedModel = localEmbeddingModels?.selected_model?.trim();
+    if (installedSelectedModel && configuredModelIds.has(installedSelectedModel)) {
+      return installedSelectedModel;
+    }
+
+    const firstConfiguredModel = localModelOptions[0]?.id;
+    if (firstConfiguredModel) {
+      return firstConfiguredModel;
+    }
+
+    return DEFAULT_LOCAL_EMBEDDING_MODEL;
+  }, [
+    embeddingIsLocal,
+    embeddingLocalModel,
+    localEmbeddingModels?.selected_model,
+    localModelOptions,
+  ]);
+  const selectedLocalEmbeddingModel = localModelOptions.find(
+    (model) => model.id === resolvedLocalEmbeddingModel,
+  );
+  const selectedLocalEmbeddingModelIsInstalling =
+    Boolean(selectedLocalEmbeddingModel) &&
+    selectedLocalEmbeddingModel?.id === installingLocalEmbeddingModelId;
+  const selectedLocalEmbeddingDownloadedBytes =
+    selectedLocalEmbeddingModelIsInstalling &&
+    localEmbeddingInstallProgress?.model_id === selectedLocalEmbeddingModel?.id
+      ? localEmbeddingInstallProgress.downloaded_bytes
+      : selectedLocalEmbeddingModel?.downloaded_bytes;
+  const selectedLocalEmbeddingTotalBytes =
+    selectedLocalEmbeddingModelIsInstalling &&
+    localEmbeddingInstallProgress?.model_id === selectedLocalEmbeddingModel?.id
+      ? localEmbeddingInstallProgress.total_bytes
+      : selectedLocalEmbeddingModel?.total_bytes;
+  const selectedLocalEmbeddingProgressPercent =
+    selectedLocalEmbeddingTotalBytes && selectedLocalEmbeddingTotalBytes > 0
+      ? Math.min(
+          100,
+          Math.floor(
+            ((selectedLocalEmbeddingDownloadedBytes ?? 0) / selectedLocalEmbeddingTotalBytes) * 100,
+          ),
+        )
+      : null;
+  const localEmbeddingSelectionRequiresInstall =
+    embeddingIsLocal && Boolean(selectedLocalEmbeddingModel) && !selectedLocalEmbeddingModel?.installed;
+  const vectorIndexRebuilding = settings.vector_index.status === "rebuilding";
+  const canSaveAiSettings =
+    !isSavingAiSettings &&
+    !vectorIndexRebuilding &&
+    (!embeddingIsLocal || !localEmbeddingSelectionRequiresInstall);
+  const persistedChatApiKey = settings.chat_api_key ?? "";
+  const chatApiKeyDisplayValue = isChatApiKeyDirty
+    ? chatApiKey
+    : persistedChatApiKey
+      ? isChatApiKeyVisible
+        ? persistedChatApiKey
+        : maskedSecretValue
+      : "";
+  const canRevealChatApiKey = !isChatApiKeyDirty && persistedChatApiKey.length > 0;
   const storageUsageItems = useMemo(
     () => [
       {
@@ -153,6 +250,8 @@ export function SettingsPage({
       String(settings.storage_usage.calculated_at),
     ),
   });
+  const purgeConfirmationText = currentLocale === "zh-CN" ? "确认" : "CONFIRM";
+  const purgeEnabled = settings.github_configured && purgeInput.trim() === purgeConfirmationText;
 
   function handleEmbeddingProviderChange(value: string) {
     setEmbeddingProvider(value);
@@ -161,9 +260,17 @@ export function SettingsPage({
     }
   }
 
+  function handleSelectLocalEmbeddingModel(modelId: string) {
+    setEmbeddingLocalModel(modelId);
+  }
+
   function handleSaveAiSettings() {
+    if (embeddingIsLocal && localEmbeddingSelectionRequiresInstall) {
+      return;
+    }
+
     const embeddingModelValue = embeddingIsLocal
-      ? embeddingLocalModel.trim() || DEFAULT_LOCAL_EMBEDDING_MODEL
+      ? resolvedLocalEmbeddingModel
       : embeddingRemoteModel.trim();
 
     const input: SaveSettingsInput = {
@@ -177,7 +284,7 @@ export function SettingsPage({
       output_price_per_million: numberOrNull(outputPrice),
     };
 
-    if (chatApiKey.trim()) {
+    if (isChatApiKeyDirty && chatApiKey.trim()) {
       input.chat_api_key = chatApiKey.trim();
     }
     if (!embeddingIsLocal && embeddingRemoteApiKey.trim()) {
@@ -226,22 +333,6 @@ export function SettingsPage({
 
       <div className="mt-6 space-y-4">
         <div className="space-y-3 border-t pt-4">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <h3 className="text-sm font-semibold">{t("settings.storageSection")}</h3>
-            <p className="text-xs text-muted-foreground">{storageUpdatedLabel}</p>
-          </div>
-
-          <dl className="grid gap-3 md:grid-cols-3">
-            {storageUsageItems.map((item) => (
-              <div key={item.label} className="rounded-md border p-3">
-                <dt className="text-sm text-muted-foreground">{item.label}</dt>
-                <dd className="mt-1 text-lg font-semibold">{item.value}</dd>
-              </div>
-            ))}
-          </dl>
-        </div>
-
-        <div className="space-y-3 border-t pt-4">
           <h3 className="text-sm font-semibold">{t("settings.aiSection")}</h3>
 
           <label className="grid gap-1 text-sm">
@@ -269,20 +360,55 @@ export function SettingsPage({
             />
           </label>
 
-          <label className="grid gap-1 text-sm">
-            <span className="text-muted-foreground">{t("settings.chatApiKey")}</span>
-            <input
-              className={fieldClassName}
-              onChange={(event) => setChatApiKey(event.target.value)}
-              type="password"
-              value={chatApiKey}
-            />
+          <div className="grid gap-1 text-sm">
+            <label className="text-muted-foreground" htmlFor="chat-api-key-input">
+              {t("settings.chatApiKey")}
+            </label>
+            <div className="flex gap-2">
+              <input
+                className={`${fieldClassName} min-w-0 flex-1`}
+                id="chat-api-key-input"
+                onChange={(event) => {
+                  const nextValue = event.target.value;
+                  setIsChatApiKeyDirty(true);
+                  setIsChatApiKeyVisible(false);
+                  setChatApiKey(
+                    !isChatApiKeyDirty &&
+                      persistedChatApiKey &&
+                      !isChatApiKeyVisible &&
+                      nextValue.startsWith(maskedSecretValue)
+                      ? nextValue.slice(maskedSecretValue.length)
+                      : nextValue,
+                  );
+                }}
+                type={isChatApiKeyVisible ? "text" : "password"}
+                value={chatApiKeyDisplayValue}
+              />
+              {canRevealChatApiKey ? (
+                <button
+                  className="inline-flex min-h-10 items-center rounded-md border px-3 text-sm hover:bg-muted"
+                  onClick={() => setIsChatApiKeyVisible((visible) => !visible)}
+                  type="button"
+                >
+                  {isChatApiKeyVisible ? (
+                    <EyeOff aria-hidden="true" className="h-4 w-4" />
+                  ) : (
+                    <Eye aria-hidden="true" className="h-4 w-4" />
+                  )}
+                  <span className="sr-only">
+                    {isChatApiKeyVisible
+                      ? t("settings.hideChatApiKey")
+                      : t("settings.showChatApiKey")}
+                  </span>
+                </button>
+              ) : null}
+            </div>
             <span className="text-xs text-muted-foreground">
               {settings.chat_configured
                 ? t("settings.chatApiKeyConfigured")
                 : t("settings.chatApiKeyNotConfigured")}
             </span>
-          </label>
+          </div>
 
           <label className="grid gap-1 text-sm">
             <span className="text-muted-foreground">{t("settings.chatModelName")}</span>
@@ -325,6 +451,7 @@ export function SettingsPage({
               <span className="text-muted-foreground">{t("settings.embeddingProvider")}</span>
               <select
                 className={fieldClassName}
+                disabled={vectorIndexRebuilding}
                 onChange={(event) => handleEmbeddingProviderChange(event.target.value)}
                 value={embeddingProvider}
               >
@@ -337,7 +464,134 @@ export function SettingsPage({
             </label>
 
             {embeddingIsLocal ? (
-              <p className="text-xs text-muted-foreground">{t("settings.embeddingLocalNotice")}</p>
+              <div className="grid gap-3">
+                <p className="text-xs text-muted-foreground">{t("settings.embeddingLocalNotice")}</p>
+                {localEmbeddingModels ? (
+                  <div className="grid gap-3">
+                    <p className="text-xs text-muted-foreground">
+                      {t("settings.localEmbeddingCacheLocation")}: {localEmbeddingModels.cache_dir}
+                    </p>
+                    <label className="grid gap-1 text-sm">
+                      <span className="text-muted-foreground">
+                        {t("settings.localEmbeddingModel")}
+                      </span>
+                      <select
+                        className={fieldClassName}
+                        disabled={vectorIndexRebuilding}
+                        onChange={(event) => handleSelectLocalEmbeddingModel(event.target.value)}
+                        value={resolvedLocalEmbeddingModel}
+                      >
+                        {localModelOptions.map((model) => (
+                          <option key={model.id} value={model.id}>
+                            {t("settings.localEmbeddingOptionLabel", {
+                              label: model.label,
+                              status: model.installed
+                                ? t("settings.localEmbeddingInstalled")
+                                : t("settings.localEmbeddingNotInstalled"),
+                            })}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+
+                    {selectedLocalEmbeddingModel ? (
+                      <div className="rounded-md border p-3 text-sm">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="font-medium">{selectedLocalEmbeddingModel.label}</span>
+                          {selectedLocalEmbeddingModel.recommended ? (
+                            <span className="rounded-md border px-2 py-0.5 text-xs text-muted-foreground">
+                              {t("settings.localEmbeddingRecommended")}
+                            </span>
+                          ) : null}
+                          <span className="rounded-md border px-2 py-0.5 text-xs text-muted-foreground">
+                            {selectedLocalEmbeddingModel.installed
+                              ? t("settings.localEmbeddingInstalled")
+                              : t("settings.localEmbeddingNotInstalled")}
+                          </span>
+                        </div>
+                        <p className="mt-1 break-all text-xs text-muted-foreground">
+                          {selectedLocalEmbeddingModel.id}
+                        </p>
+                        <p className="mt-1 text-xs text-muted-foreground">
+                          {t("settings.localEmbeddingDownloadedBytes", {
+                            size: formatBytes(
+                              selectedLocalEmbeddingDownloadedBytes ?? 0,
+                              currentLocale,
+                            ),
+                            total:
+                              selectedLocalEmbeddingTotalBytes && selectedLocalEmbeddingTotalBytes > 0
+                                ? formatBytes(selectedLocalEmbeddingTotalBytes, currentLocale)
+                                : t("settings.localEmbeddingTotalUnknown"),
+                            percent:
+                              selectedLocalEmbeddingProgressPercent === null
+                                ? t("settings.localEmbeddingPercentUnknown")
+                                : selectedLocalEmbeddingProgressPercent.toString(),
+                          })}
+                        </p>
+                        {selectedLocalEmbeddingModelIsInstalling ? (
+                          <p className="mt-1 text-xs text-muted-foreground">
+                            {t("settings.localEmbeddingDownloadSpeed", {
+                              speed:
+                                localEmbeddingInstallSpeedBytesPerSecond === null
+                                  ? t("settings.localEmbeddingSpeedPending")
+                                  : formatBytes(
+                                      Math.round(localEmbeddingInstallSpeedBytesPerSecond),
+                                      currentLocale,
+                                    ),
+                            })}
+                          </p>
+                        ) : null}
+                        {localEmbeddingSelectionRequiresInstall ? (
+                          <p className="mt-2 text-xs text-red-600">
+                            {t("settings.localEmbeddingInstallRequired")}
+                          </p>
+                        ) : null}
+                      </div>
+                    ) : null}
+
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        className={buttonClassName}
+                        disabled={
+                          isInstallingLocalEmbeddingModel ||
+                          vectorIndexRebuilding ||
+                          !selectedLocalEmbeddingModel ||
+                          selectedLocalEmbeddingModel.installed
+                        }
+                        onClick={() =>
+                          selectedLocalEmbeddingModel
+                            ? void onInstallLocalEmbeddingModel?.(selectedLocalEmbeddingModel.id)
+                            : undefined
+                        }
+                        type="button"
+                      >
+                        {isInstallingLocalEmbeddingModel
+                          ? selectedLocalEmbeddingModelIsInstalling
+                            ? t("settings.installingLocalEmbeddingModel")
+                            : t("settings.installLocalEmbeddingModel")
+                          : t("settings.installLocalEmbeddingModel")}
+                      </button>
+                      <button
+                        className={buttonClassName}
+                        disabled={
+                          isInstallingLocalEmbeddingModel ||
+                          vectorIndexRebuilding ||
+                          !selectedLocalEmbeddingModel ||
+                          !selectedLocalEmbeddingModel.installed
+                        }
+                        onClick={() =>
+                          selectedLocalEmbeddingModel
+                            ? void onDeleteLocalEmbeddingModel?.(selectedLocalEmbeddingModel.id)
+                            : undefined
+                        }
+                        type="button"
+                      >
+                        {t("settings.deleteLocalEmbeddingModel")}
+                      </button>
+                    </div>
+                  </div>
+                ) : null}
+              </div>
             ) : null}
 
             {!embeddingIsLocal ? (
@@ -345,6 +599,7 @@ export function SettingsPage({
                 <span className="text-muted-foreground">{t("settings.embeddingBaseUrl")}</span>
                 <input
                   className={fieldClassName}
+                  disabled={vectorIndexRebuilding}
                   onChange={(event) => setEmbeddingRemoteBaseUrl(event.target.value)}
                   type="url"
                   value={embeddingRemoteBaseUrl}
@@ -357,6 +612,7 @@ export function SettingsPage({
                 <span className="text-muted-foreground">{t("settings.embeddingApiKey")}</span>
                 <input
                   className={fieldClassName}
+                  disabled={vectorIndexRebuilding}
                   onChange={(event) => setEmbeddingRemoteApiKey(event.target.value)}
                   type="password"
                   value={embeddingRemoteApiKey}
@@ -369,25 +625,32 @@ export function SettingsPage({
               </label>
             ) : null}
 
-            <label className="grid gap-1 text-sm">
-              <span className="text-muted-foreground">{t("settings.embeddingModelName")}</span>
-              <input
-                className={fieldClassName}
-                onChange={(event) =>
-                  embeddingIsLocal
-                    ? setEmbeddingLocalModel(event.target.value)
-                    : setEmbeddingRemoteModel(event.target.value)
-                }
-                type="text"
-                value={embeddingIsLocal ? embeddingLocalModel : embeddingRemoteModel}
-              />
-            </label>
+            {!embeddingIsLocal ? (
+              <label className="grid gap-1 text-sm">
+                <span className="text-muted-foreground">{t("settings.embeddingModelName")}</span>
+                <input
+                  className={fieldClassName}
+                  disabled={vectorIndexRebuilding}
+                  onChange={(event) => setEmbeddingRemoteModel(event.target.value)}
+                  type="text"
+                  value={embeddingRemoteModel}
+                />
+              </label>
+            ) : null}
           </div>
 
           <div className="grid gap-2">
+            {vectorIndexRebuilding ? (
+              <p className="rounded-md border bg-muted/30 px-3 py-2 text-sm text-muted-foreground">
+                {t("settings.vectorIndexRebuilding", {
+                  indexed: settings.vector_index.indexed_repositories,
+                  total: settings.vector_index.total_repositories,
+                })}
+              </p>
+            ) : null}
             <button
               className={buttonClassName}
-              disabled={isSavingAiSettings}
+              disabled={!canSaveAiSettings}
               onClick={handleSaveAiSettings}
               type="button"
             >
@@ -403,20 +666,66 @@ export function SettingsPage({
                 ? t("settings.testingChatConnection")
                 : t("settings.testChatConnection")}
             </button>
-            <button
-              className={buttonClassName}
-              disabled={isAnalyzingFirstStar || !settings.chat_configured}
-              onClick={onAnalyzeFirstStar}
-              type="button"
-            >
-              {isAnalyzingFirstStar
-                ? t("settings.analyzingFirstStar")
-                : t("settings.analyzeFirstStar")}
-            </button>
           </div>
         </div>
 
         {statusMessage ? <p className="text-sm text-muted-foreground">{statusMessage}</p> : null}
+
+        <div className="space-y-3 border-t pt-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h3 className="text-sm font-semibold">{t("settings.storageSection")}</h3>
+            <p className="text-xs text-muted-foreground">{storageUpdatedLabel}</p>
+          </div>
+
+          <dl className="grid gap-3 md:grid-cols-3">
+            {storageUsageItems.map((item) => (
+              <div key={item.label} className="rounded-md border p-3">
+                <dt className="text-sm text-muted-foreground">{item.label}</dt>
+                <dd className="mt-1 text-lg font-semibold">{item.value}</dd>
+              </div>
+            ))}
+          </dl>
+        </div>
+
+        <div className="space-y-3 border-t pt-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h3 className="text-sm font-semibold">{t("settings.accountStorageSection")}</h3>
+            <button
+              className={buttonClassName}
+              disabled={!settings.github_configured}
+              onClick={onSignOutCurrentAccount}
+              type="button"
+            >
+              {t("settings.signOut")}
+            </button>
+          </div>
+
+          <p className="text-sm text-muted-foreground">{t("settings.accountStorageNotice")}</p>
+          <p className="text-sm text-red-600">{t("settings.purgeWarning")}</p>
+
+          <label className="grid gap-1 text-sm" htmlFor="purge-confirmation-input">
+            <span className="text-muted-foreground">
+              {t("settings.purgeConfirmLabel", { text: purgeConfirmationText })}
+            </span>
+            <input
+              className={fieldClassName}
+              disabled={!settings.github_configured}
+              id="purge-confirmation-input"
+              onChange={(event) => setPurgeInput(event.target.value)}
+              type="text"
+              value={purgeInput}
+            />
+          </label>
+
+          <button
+            className={`${buttonClassName} border-red-500 text-red-600 disabled:border-red-300 disabled:text-red-300`}
+            disabled={!purgeEnabled}
+            onClick={onPurgeCurrentAccountAndSignOut}
+            type="button"
+          >
+            {t("settings.purgeAndSignOut")}
+          </button>
+        </div>
       </div>
     </section>
   );

@@ -8,7 +8,7 @@ use serde_json::json;
 use startools_lib::{
     domain::TaskKind,
     github::{sync_starred_repositories, GitHubClient},
-    storage::{Db, RepositoryInput},
+    storage::{Db, RepositoryInput, SettingsInput},
 };
 use url::Url;
 
@@ -62,7 +62,7 @@ async fn sync_starred_repositories_paginates_upserts_and_marks_missing_starred_s
         .unwrap();
 
     let server = MultiRequestServer::spawn(vec![
-        ResponseSpec::json(200, json!({ "login": "octo" })),
+        ResponseSpec::json(200, json!({ "id": 1, "login": "octo" })),
         ResponseSpec::json(
             200,
             json!([
@@ -208,7 +208,7 @@ async fn sync_starred_repositories_reports_added_removed_and_metadata_updated_ch
         .unwrap();
 
     let server = MultiRequestServer::spawn(vec![
-        ResponseSpec::json(200, json!({ "login": "octo" })),
+        ResponseSpec::json(200, json!({ "id": 1, "login": "octo" })),
         ResponseSpec::json(
             200,
             json!([
@@ -271,7 +271,7 @@ async fn sync_starred_repositories_counts_watchers_count_changes_as_metadata_upd
     db.upsert_repository(existing).await.unwrap();
 
     let server = MultiRequestServer::spawn(vec![
-        ResponseSpec::json(200, json!({ "login": "octo" })),
+        ResponseSpec::json(200, json!({ "id": 1, "login": "octo" })),
         ResponseSpec::json(
             200,
             json!([
@@ -325,7 +325,7 @@ async fn sync_starred_repositories_skips_duplicate_pending_analysis_tasks() {
     .unwrap();
 
     let server = MultiRequestServer::spawn(vec![
-        ResponseSpec::json(200, json!({ "login": "octo" })),
+        ResponseSpec::json(200, json!({ "id": 1, "login": "octo" })),
         ResponseSpec::json(
             200,
             json!([
@@ -384,8 +384,27 @@ async fn sync_starred_repositories_skips_duplicate_pending_analysis_tasks() {
 #[tokio::test]
 async fn sync_starred_repositories_handles_missing_optional_metadata() {
     let db = Db::in_memory().await.unwrap();
+    let account_id = db.upsert_account("octo", "token-123").await.unwrap();
+    db.upsert_settings(SettingsInput {
+        github_client_id: None,
+        github_client_secret: None,
+        github_token: Some("token-123".to_string()),
+        active_account_id: Some(account_id),
+        chat_provider: None,
+        chat_base_url: None,
+        chat_api_key: None,
+        chat_model: None,
+        embedding_provider: None,
+        embedding_base_url: None,
+        embedding_api_key: None,
+        embedding_model: None,
+        input_price_per_million: None,
+        output_price_per_million: None,
+    })
+    .await
+    .unwrap();
     let server = MultiRequestServer::spawn(vec![
-        ResponseSpec::json(200, json!({ "login": "octo" })),
+        ResponseSpec::json(200, json!({ "id": 1, "login": "octo" })),
         ResponseSpec::json(
             200,
             json!([
@@ -442,6 +461,94 @@ async fn sync_starred_repositories_handles_missing_optional_metadata() {
 
     let requests = server.requests();
     assert_eq!(requests.len(), 3);
+}
+
+#[tokio::test]
+async fn sync_starred_repositories_uses_github_user_id_identity_when_login_changes() {
+    let db = Db::controller_in_memory().await.unwrap();
+    startools_lib::storage::migrations::run(db.pool())
+        .await
+        .unwrap();
+
+    let account_id = db
+        .upsert_account_identity(777, "old-login", "token-123")
+        .await
+        .unwrap();
+
+    let server = MultiRequestServer::spawn(vec![
+        ResponseSpec::json(200, json!({ "id": 777, "login": "renamed-user" })),
+        ResponseSpec::json(200, json!([])),
+    ]);
+    let client = GitHubClient::with_base_url("token-123".to_string(), server.url());
+
+    let result = sync_starred_repositories(&db, &client).await.unwrap();
+
+    assert_eq!(result.pages_fetched, 1);
+    assert_eq!(result.starred_seen, 0);
+    assert_eq!(result.repositories_upserted, 0);
+
+    let current = db.account_by_github_user_id(777).await.unwrap().unwrap();
+    assert_eq!(current.id, account_id);
+    assert_eq!(current.github_login, "renamed-user");
+
+    let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM accounts")
+        .fetch_one(db.pool())
+        .await
+        .unwrap();
+    assert_eq!(count, 1);
+}
+
+#[tokio::test]
+async fn sync_starred_repositories_adopts_active_legacy_account_row_when_login_changes() {
+    let db = Db::in_memory().await.unwrap();
+    let legacy_account_id = db.upsert_account("old-login", "token-123").await.unwrap();
+    db.upsert_settings(SettingsInput {
+        github_client_id: None,
+        github_client_secret: None,
+        github_token: Some("token-123".to_string()),
+        active_account_id: Some(legacy_account_id),
+        chat_provider: None,
+        chat_base_url: None,
+        chat_api_key: None,
+        chat_model: None,
+        embedding_provider: None,
+        embedding_base_url: None,
+        embedding_api_key: None,
+        embedding_model: None,
+        input_price_per_million: None,
+        output_price_per_million: None,
+    })
+    .await
+    .unwrap();
+
+    let server = MultiRequestServer::spawn(vec![
+        ResponseSpec::json(200, json!({ "id": 777, "login": "renamed-user" })),
+        ResponseSpec::json(200, json!([])),
+    ]);
+    let client = GitHubClient::with_base_url("token-123".to_string(), server.url());
+
+    let result = sync_starred_repositories(&db, &client).await.unwrap();
+
+    assert_eq!(result.pages_fetched, 1);
+    assert_eq!(result.starred_seen, 0);
+
+    let current_account = db.current_account().await.unwrap().unwrap();
+    assert_eq!(current_account.id, legacy_account_id);
+    assert_eq!(current_account.github_user_id, 777);
+    assert_eq!(current_account.github_login, "renamed-user");
+
+    let account_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM accounts")
+        .fetch_one(db.pool())
+        .await
+        .unwrap();
+    assert_eq!(account_count, 1);
+
+    let storage_key: String = sqlx::query_scalar("SELECT storage_key FROM accounts WHERE id = ?1")
+        .bind(legacy_account_id)
+        .fetch_one(db.pool())
+        .await
+        .unwrap();
+    assert_eq!(storage_key, "777");
 }
 
 struct ResponseSpec {

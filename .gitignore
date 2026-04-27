@@ -6,8 +6,11 @@
 node_modules/
 dist/
 target/
+target-*/
+src-tauri/target-*/
 .vite/
 src-tauri/gen/
+startools-data/
 .env
 .env.*
 *.tsbuildinfo

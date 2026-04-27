@@ -52,6 +52,7 @@ pub struct GitHubStarredRepository {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GitHubAuthenticatedUser {
+    pub id: i64,
     pub login: String,
 }
 

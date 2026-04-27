@@ -7,8 +7,7 @@ use crate::{
     error::{AppError, AppResult},
     storage::{
         repositories::{
-            mark_account_repositories_unstarred_with_connection,
-            mark_account_synced_with_connection, upsert_repository_with_connection,
+            mark_account_repositories_unstarred_with_connection, upsert_repository_with_connection,
             RepositorySyncSnapshot,
         },
         Db, NewTask, RepositoryInput,
@@ -32,12 +31,34 @@ pub async fn sync_starred_repositories(
     db: &Db,
     client: &GitHubClient,
 ) -> AppResult<SyncStarsResult> {
+    sync_starred_repositories_with_controller(db, db, client).await
+}
+
+pub async fn sync_starred_repositories_with_controller(
+    account_db: &Db,
+    controller_db: &Db,
+    client: &GitHubClient,
+) -> AppResult<SyncStarsResult> {
     let user = client.fetch_current_user().await?;
-    let account_id = db.upsert_account(&user.login, client.token()).await?;
-    let previous_snapshots = db.active_repository_sync_snapshots(account_id).await?;
+    let adopt_account_id = controller_db
+        .current_account()
+        .await?
+        .filter(|account| account.github_user_id == 0)
+        .map(|account| account.id);
+    let account_id = controller_db
+        .upsert_account_identity_with_adoption(
+            user.id,
+            &user.login,
+            client.token(),
+            adopt_account_id,
+        )
+        .await?;
+    let previous_snapshots = account_db
+        .active_repository_sync_snapshots(account_id)
+        .await?;
     let previously_starred = previous_snapshots.keys().copied().collect::<HashSet<_>>();
 
-    let mut tx = db
+    let mut tx = account_db
         .pool()
         .begin()
         .await
@@ -121,11 +142,10 @@ pub async fn sync_starred_repositories(
         page += 1;
     }
 
-    mark_account_synced_with_connection(&mut *tx, account_id).await?;
-
     tx.commit()
         .await
         .map_err(|err| AppError::Storage(format!("commit GitHub sync transaction: {err}")))?;
+    controller_db.mark_account_synced(account_id).await?;
 
     let repositories_unstarred = previously_starred.difference(&seen_github_ids).count() as u64;
 
@@ -137,22 +157,23 @@ pub async fn sync_starred_repositories(
             continue;
         }
 
-        if db.get_repo_analysis(repository_id).await?.is_some() {
+        if account_db.get_repo_analysis(repository_id).await?.is_some() {
             continue;
         }
 
-        if db
+        if account_db
             .has_active_repository_task(TaskKind::AnalyzeRepo, repository_id)
             .await?
         {
             continue;
         }
 
-        db.enqueue_task(NewTask {
-            kind: TaskKind::AnalyzeRepo,
-            payload: json!({ "repository_id": repository_id }),
-        })
-        .await?;
+        account_db
+            .enqueue_task(NewTask {
+                kind: TaskKind::AnalyzeRepo,
+                payload: json!({ "repository_id": repository_id }),
+            })
+            .await?;
         analysis_tasks_enqueued += 1;
     }
 
@@ -181,7 +202,10 @@ fn repository_metadata_changed(
         || previous.primary_language.as_deref() != current.language.as_deref()
         || previous.language.as_deref() != current.language.as_deref()
         || previous.license.as_deref()
-            != current.license.as_ref().map(|license| license.spdx_id.as_str())
+            != current
+                .license
+                .as_ref()
+                .map(|license| license.spdx_id.as_str())
         || previous.visibility.as_deref() != current.visibility.as_deref()
         || previous.starred_at.as_deref() != Some(starred_at)
         || previous.created_at.as_deref() != Some(current.created_at.as_str())

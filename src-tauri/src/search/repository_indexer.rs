@@ -11,6 +11,24 @@ pub async fn enqueue_repository_vector_index_if_needed(
     db: &Db,
     repository_id: i64,
 ) -> AppResult<bool> {
+    enqueue_repository_vector_index(db, repository_id, false).await
+}
+
+pub async fn enqueue_repository_vector_index(
+    db: &Db,
+    repository_id: i64,
+    force: bool,
+) -> AppResult<bool> {
+    enqueue_repository_vector_index_for_model(db, repository_id, "legacy", "legacy", force).await
+}
+
+pub async fn enqueue_repository_vector_index_for_model(
+    db: &Db,
+    repository_id: i64,
+    provider: &str,
+    model: &str,
+    force: bool,
+) -> AppResult<bool> {
     let repository = db
         .get_repository(repository_id)
         .await?
@@ -19,16 +37,26 @@ pub async fn enqueue_repository_vector_index_if_needed(
         return Ok(false);
     };
 
-    if db
-        .has_active_repository_task(TaskKind::BuildRepoVectorIndex, repository_id)
-        .await?
+    if !force
+        && db
+            .has_active_repository_task(TaskKind::BuildRepoVectorIndex, repository_id)
+            .await?
     {
         return Ok(false);
     }
 
-    let vector_doc_id = repository_vector_doc_id(repository_id);
+    let vector_doc_id =
+        repository_vector_doc_id_for_model(repository.account_id, repository_id, provider, model);
     let source_text = repository_vector_source_text(&repository, &analysis.summary);
-    if has_current_repository_vector_document(db, repository_id, &vector_doc_id, &source_text)
+    if !force
+        && has_current_repository_vector_document(
+            db,
+            repository_id,
+            &vector_doc_id,
+            &source_text,
+            provider,
+            model,
+        )
         .await?
     {
         return Ok(false);
@@ -36,7 +64,12 @@ pub async fn enqueue_repository_vector_index_if_needed(
 
     db.enqueue_task(NewTask {
         kind: TaskKind::BuildRepoVectorIndex,
-        payload: json!({ "repository_id": repository_id }),
+        payload: json!({
+            "repository_id": repository_id,
+            "force": force,
+            "embedding_provider": provider,
+            "embedding_model": model,
+        }),
     })
     .await?;
 
@@ -48,6 +81,34 @@ pub async fn build_repository_vector_index<V: VectorStore + ?Sized>(
     vector_store: &V,
     repository_id: i64,
 ) -> AppResult<()> {
+    build_repository_vector_index_with_options(db, vector_store, repository_id, false).await
+}
+
+pub async fn build_repository_vector_index_with_options<V: VectorStore + ?Sized>(
+    db: &Db,
+    vector_store: &V,
+    repository_id: i64,
+    force: bool,
+) -> AppResult<()> {
+    build_repository_vector_index_for_model(
+        db,
+        vector_store,
+        repository_id,
+        "legacy",
+        "legacy",
+        force,
+    )
+    .await
+}
+
+pub async fn build_repository_vector_index_for_model<V: VectorStore + ?Sized>(
+    db: &Db,
+    vector_store: &V,
+    repository_id: i64,
+    provider: &str,
+    model: &str,
+    force: bool,
+) -> AppResult<()> {
     let repository = db
         .get_repository(repository_id)
         .await?
@@ -58,9 +119,18 @@ pub async fn build_repository_vector_index<V: VectorStore + ?Sized>(
         ))
     })?;
 
-    let vector_doc_id = repository_vector_doc_id(repository_id);
+    let vector_doc_id =
+        repository_vector_doc_id_for_model(repository.account_id, repository_id, provider, model);
     let source_text = repository_vector_source_text(&repository, &analysis.summary);
-    if has_current_repository_vector_document(db, repository_id, &vector_doc_id, &source_text)
+    if !force
+        && has_current_repository_vector_document(
+            db,
+            repository_id,
+            &vector_doc_id,
+            &source_text,
+            provider,
+            model,
+        )
         .await?
     {
         return Ok(());
@@ -82,28 +152,68 @@ pub async fn build_repository_vector_index<V: VectorStore + ?Sized>(
         document_kind: VectorDocumentKind::RepoAnalysisSummary,
         vector_doc_id,
         source_text,
+        embedding_provider: provider.to_string(),
+        embedding_model: model.to_string(),
     })
     .await?;
 
     Ok(())
 }
 
-pub fn repository_vector_doc_id(repository_id: i64) -> String {
+pub fn repository_vector_doc_id(account_id: i64, repository_id: i64) -> String {
     format!(
-        "repository:{repository_id}:{}",
+        "account:{account_id}:repository:{repository_id}:{}",
         VectorDocumentKind::RepoAnalysisSummary.as_str()
     )
 }
 
-pub fn repository_id_from_vector_doc_id(vector_doc_id: &str) -> Option<i64> {
-    let mut parts = vector_doc_id.split(':');
-    let entity_type = parts.next()?;
-    let entity_id = parts.next()?.parse::<i64>().ok()?;
-    let document_kind = parts.next()?;
+pub fn repository_vector_doc_id_for_model(
+    account_id: i64,
+    repository_id: i64,
+    provider: &str,
+    model: &str,
+) -> String {
+    if provider == "legacy" && model == "legacy" {
+        return repository_vector_doc_id(account_id, repository_id);
+    }
 
-    (entity_type == "repository"
-        && document_kind == VectorDocumentKind::RepoAnalysisSummary.as_str())
-    .then_some(entity_id)
+    format!(
+        "{}:{}:{}",
+        safe_vector_doc_part(provider),
+        safe_vector_doc_part(model),
+        repository_vector_doc_id(account_id, repository_id)
+    )
+}
+
+pub fn repository_scope_from_vector_doc_id(vector_doc_id: &str) -> Option<(Option<i64>, i64)> {
+    let parts = vector_doc_id.split(':').collect::<Vec<_>>();
+    match parts.as_slice() {
+        ["account", account_id, "repository", repository_id, kind]
+            if *kind == VectorDocumentKind::RepoAnalysisSummary.as_str() =>
+        {
+            Some((Some(account_id.parse().ok()?), repository_id.parse().ok()?))
+        }
+        ["repository", repository_id, kind]
+            if *kind == VectorDocumentKind::RepoAnalysisSummary.as_str() =>
+        {
+            Some((None, repository_id.parse().ok()?))
+        }
+        [_, _, "account", account_id, "repository", repository_id, kind]
+            if *kind == VectorDocumentKind::RepoAnalysisSummary.as_str() =>
+        {
+            Some((Some(account_id.parse().ok()?), repository_id.parse().ok()?))
+        }
+        [_, _, "repository", repository_id, kind]
+            if *kind == VectorDocumentKind::RepoAnalysisSummary.as_str() =>
+        {
+            Some((None, repository_id.parse().ok()?))
+        }
+        _ => None,
+    }
+}
+
+pub fn repository_id_from_vector_doc_id(vector_doc_id: &str) -> Option<i64> {
+    repository_scope_from_vector_doc_id(vector_doc_id).map(|(_, repository_id)| repository_id)
 }
 
 pub fn repository_vector_source_text(repository: &Repository, summary: &str) -> String {
@@ -144,13 +254,34 @@ async fn has_current_repository_vector_document(
     repository_id: i64,
     vector_doc_id: &str,
     source_text: &str,
+    provider: &str,
+    model: &str,
 ) -> AppResult<bool> {
     let existing = db
-        .vector_documents_for_entity("repository", repository_id)
+        .vector_documents_for_entity_and_model("repository", repository_id, provider, model)
         .await?;
     Ok(existing.iter().any(|document| {
         document.document_kind == VectorDocumentKind::RepoAnalysisSummary
             && document.vector_doc_id == vector_doc_id
             && document.source_text == source_text
     }))
+}
+
+fn safe_vector_doc_part(value: &str) -> String {
+    let mut sanitized = String::new();
+    for ch in value.trim().chars() {
+        if matches!(ch, '/' | '\\') {
+            sanitized.push_str("__");
+        } else {
+            sanitized.push(
+                if ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_' | '.') {
+                    ch
+                } else {
+                    '_'
+                },
+            );
+        }
+    }
+
+    sanitized.trim_matches('_').to_string()
 }

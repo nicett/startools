@@ -4,7 +4,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     error::AppResult,
-    search::{repository_indexer::repository_id_from_vector_doc_id, VectorSearchHit, VectorStore},
+    search::{
+        repository_indexer::repository_scope_from_vector_doc_id, VectorSearchHit, VectorStore,
+    },
     storage::{
         repositories::{RepositoryBrowseRow, RepositoryListInput},
         Db,
@@ -140,7 +142,7 @@ pub async fn run_ai_finder_payload_with_vector_store(
         .list_repositories(account.id, &RepositoryListInput::default())
         .await?;
     let semantic_matches = if let Some(vector_store) = vector_store {
-        load_semantic_matches(&rows, vector_store, query).await?
+        load_semantic_matches(&rows, vector_store, account.id, query).await?
     } else {
         HashMap::new()
     };
@@ -148,18 +150,22 @@ pub async fn run_ai_finder_payload_with_vector_store(
     let mut expanded_query = None;
     let mut candidates = rank_candidates(&rows, query, &semantic_matches);
 
-    if should_try_query_expansion(query, &candidates) {
+    if should_try_query_expansion(query, &candidates) || should_run_bilingual_expansion(query) {
         if let Some(expansion) = english_expansion_for_query(query) {
-            let fallback_matches = if let Some(vector_store) = vector_store {
-                load_semantic_matches(&rows, vector_store, &expansion).await?
+            let expanded_matches = if let Some(vector_store) = vector_store {
+                load_semantic_matches(&rows, vector_store, account.id, &expansion).await?
             } else {
                 HashMap::new()
             };
-            let fallback_candidates = rank_candidates(&rows, &expansion, &fallback_matches);
-            if !fallback_candidates.is_empty() {
+            let mut expanded_candidates = rank_candidates(&rows, &expansion, &expanded_matches);
+            if vector_store.is_some() {
+                expanded_candidates
+                    .retain(|candidate| expanded_matches.contains_key(&candidate.id));
+            }
+            if !expanded_candidates.is_empty() {
                 query_expansion_used = true;
                 expanded_query = Some(expansion);
-                candidates = merge_candidates(candidates, fallback_candidates);
+                candidates = merge_candidates(candidates, expanded_candidates);
             }
         }
     }
@@ -206,6 +212,10 @@ fn should_try_query_expansion(query: &str, candidates: &[AiFinderCandidatePayloa
         .unwrap_or(0);
 
     candidates.is_empty() || top_score < 18 || (query_profile.terms.len() <= 1 && top_score < 30)
+}
+
+fn should_run_bilingual_expansion(query: &str) -> bool {
+    contains_cjk(query) && english_expansion_for_query(query).is_some()
 }
 
 fn contains_cjk(value: &str) -> bool {
@@ -680,23 +690,51 @@ fn build_reason_groups(reasons: &[ReasonFact]) -> Vec<AiFinderReasonGroupPayload
 async fn load_semantic_matches(
     rows: &[RepositoryBrowseRow],
     vector_store: &dyn VectorStore,
+    active_account_id: i64,
     query: &str,
 ) -> AppResult<HashMap<i64, SemanticMatch>> {
     if rows.is_empty() || query.trim().is_empty() {
         return Ok(HashMap::new());
     }
 
-    let hits = vector_store.search(query, rows.len().min(20)).await?;
-    Ok(semantic_matches_from_hits(&hits))
+    let allowed_repository_ids = rows.iter().map(|row| row.id).collect::<BTreeSet<_>>();
+    let hits = vector_store
+        .search(query, semantic_search_fetch_limit(rows.len()))
+        .await?;
+    Ok(semantic_matches_from_hits(
+        &hits,
+        active_account_id,
+        &allowed_repository_ids,
+    ))
 }
 
-fn semantic_matches_from_hits(hits: &[VectorSearchHit]) -> HashMap<i64, SemanticMatch> {
+fn semantic_search_fetch_limit(candidate_count: usize) -> usize {
+    candidate_count.saturating_mul(5).clamp(25, 100)
+}
+
+fn semantic_matches_from_hits(
+    hits: &[VectorSearchHit],
+    active_account_id: i64,
+    allowed_repository_ids: &BTreeSet<i64>,
+) -> HashMap<i64, SemanticMatch> {
     let mut matches = HashMap::new();
 
     for hit in hits {
-        let Some(repository_id) = repository_id_from_vector_doc_id(&hit.vector_doc_id) else {
+        let Some((hit_account_id, repository_id)) =
+            repository_scope_from_vector_doc_id(&hit.vector_doc_id)
+        else {
             continue;
         };
+        let allowed_hit = match hit_account_id {
+            Some(hit_account_id) => {
+                hit_account_id == active_account_id
+                    && allowed_repository_ids.contains(&repository_id)
+            }
+            None => allowed_repository_ids.contains(&repository_id),
+        };
+        if !allowed_hit {
+            continue;
+        }
         let semantic_match = SemanticMatch {
             score: semantic_hit_score(hit.score),
             reason: semantic_hit_reason(hit.score),

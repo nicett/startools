@@ -12,6 +12,10 @@ import type {
 
 interface AiFinderPanelProps {
   embeddingConfigured: boolean;
+  localEmbeddingReady?: boolean;
+  localEmbeddingSelected?: boolean;
+  vectorIndexStatus?: "missing" | "ready" | "rebuilding" | "failed";
+  vectorIndexLabel?: string;
   isRuntimeAvailable: boolean;
   repositoryCount: number;
   onRunFinder: (input: AiFinderInput) => Promise<AiFinderPayload>;
@@ -20,6 +24,10 @@ interface AiFinderPanelProps {
 
 export function AiFinderPanel({
   embeddingConfigured,
+  localEmbeddingReady = false,
+  localEmbeddingSelected = false,
+  vectorIndexStatus = "ready",
+  vectorIndexLabel,
   isRuntimeAvailable,
   repositoryCount,
   onRunFinder,
@@ -53,9 +61,19 @@ export function AiFinderPanel({
     [candidates, selectedCandidateId],
   );
 
-  const effectiveSearchMode = searchMode ?? (embeddingConfigured ? "semantic" : "basic");
+  const semanticReady = embeddingConfigured && (!localEmbeddingSelected || localEmbeddingReady);
+  const vectorIndexBlocksSearch =
+    embeddingConfigured && semanticReady && vectorIndexStatus !== "ready";
+  const effectiveSearchMode = searchMode ?? (semanticReady ? "semantic" : "basic");
   const shouldShowNoStars =
     isRuntimeAvailable && repositoryCount === 0 && !isLoading && errorMessage === null;
+  const shouldShowLocalModelInstallGuidance =
+    isRuntimeAvailable &&
+    repositoryCount > 0 &&
+    localEmbeddingSelected &&
+    !localEmbeddingReady &&
+    !isLoading &&
+    errorMessage === null;
 
   async function handleQuerySubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -113,7 +131,7 @@ export function AiFinderPanel({
           <div className="flex flex-wrap items-center gap-3">
             <button
               className="inline-flex min-h-10 items-center gap-2 rounded-md bg-primary px-4 text-sm font-medium text-primary-foreground disabled:cursor-not-allowed disabled:opacity-60"
-              disabled={isLoading || !isRuntimeAvailable}
+              disabled={isLoading || !isRuntimeAvailable || vectorIndexBlocksSearch}
               type="submit"
             >
               <Search className="h-4 w-4" />
@@ -122,11 +140,24 @@ export function AiFinderPanel({
             {!isRuntimeAvailable ? (
               <span className="text-sm text-muted-foreground">{t("finder.runtimeUnavailable")}</span>
             ) : null}
+            {vectorIndexBlocksSearch ? (
+              <span className="text-sm text-muted-foreground">
+                {t("finder.vectorIndexBlocked", {
+                  status: t(`finder.vectorIndexStatus.${vectorIndexStatus}`, {
+                    defaultValue: vectorIndexStatus,
+                  }),
+                  progress: vectorIndexLabel ?? "",
+                })}
+              </span>
+            ) : null}
           </div>
         </form>
 
         {isRuntimeAvailable && repositoryCount > 0 ? (
-          <SearchModeBanner mode={effectiveSearchMode} />
+          <SearchModeBanner
+            mode={effectiveSearchMode}
+            showLocalModelInstallGuidance={shouldShowLocalModelInstallGuidance}
+          />
         ) : null}
       </div>
 
@@ -244,7 +275,13 @@ export function AiFinderPanel({
   );
 }
 
-function SearchModeBanner({ mode }: { mode: string }) {
+function SearchModeBanner({
+  mode,
+  showLocalModelInstallGuidance = false,
+}: {
+  mode: string;
+  showLocalModelInstallGuidance?: boolean;
+}) {
   const { t } = useTranslation();
 
   return (
@@ -257,6 +294,9 @@ function SearchModeBanner({ mode }: { mode: string }) {
           defaultValue: t("finder.searchMode.basicDescription"),
         })}
       </p>
+      {showLocalModelInstallGuidance ? (
+        <p className="mt-1 text-sm text-muted-foreground">{t("finder.localModelRequired")}</p>
+      ) : null}
     </div>
   );
 }

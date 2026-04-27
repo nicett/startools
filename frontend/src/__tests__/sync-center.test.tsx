@@ -6,10 +6,10 @@ import { SyncCenter } from "../components/SyncCenter";
 import i18n from "../i18n";
 import type { SyncCenterPayload } from "../types";
 
-function expectedLocalTime(timestamp: number) {
+function expectedLocalTimeWithSeconds(timestamp: number) {
   return new Intl.DateTimeFormat("en-US", {
     dateStyle: "medium",
-    timeStyle: "short",
+    timeStyle: "medium",
   }).format(new Date(timestamp * 1000));
 }
 
@@ -168,8 +168,8 @@ test("expands latest and history details to show repository changes", async () =
   );
 
   await user.click(screen.getByText("Latest run"));
-  expect(screen.getAllByText(expectedLocalTime(1_776_796_200))[0]).toBeInTheDocument();
-  expect(screen.getByText(expectedLocalTime(1_776_797_100))).toBeInTheDocument();
+  expect(screen.getByText(expectedLocalTimeWithSeconds(1_776_796_200))).toBeInTheDocument();
+  expect(screen.getByText(expectedLocalTimeWithSeconds(1_776_797_100))).toBeInTheDocument();
   expect(screen.queryByText("2026-04-21T18:30:00Z")).not.toBeInTheDocument();
   expect(screen.getByText("rust-lang/cargo")).toBeInTheDocument();
   expect(screen.getByText("Added to starred repositories after sync.")).toBeInTheDocument();
@@ -177,8 +177,24 @@ test("expands latest and history details to show repository changes", async () =
   expect(screen.getByText("Updated description and activity summary.")).toBeInTheDocument();
 
   await user.click(screen.getByText("History run 19"));
-  expect(screen.getByText(expectedLocalTime(1_776_762_000))).toBeInTheDocument();
-  expect(screen.getByText(expectedLocalTime(1_776_762_240))).toBeInTheDocument();
+  expect(screen.getByText(expectedLocalTimeWithSeconds(1_776_762_000))).toBeInTheDocument();
+  expect(screen.getByText(expectedLocalTimeWithSeconds(1_776_762_240))).toBeInTheDocument();
   expect(screen.getByText("openai/codex")).toBeInTheDocument();
   expect(screen.getByText("Removed from starred repositories after unstar.")).toBeInTheDocument();
+});
+
+test("shows history run start and end time range before expanding", () => {
+  render(
+    <SyncCenter
+      payload={payload}
+      isLoading={false}
+      errorMessage={null}
+      onRequestSync={vi.fn()}
+    />,
+  );
+
+  const range = `${expectedLocalTimeWithSeconds(1_776_762_000)} --- ${expectedLocalTimeWithSeconds(1_776_762_240)}`;
+  expect(screen.getByText(range)).toBeInTheDocument();
+  expect(screen.queryByText("openai/codex")).not.toBeInTheDocument();
+  expect(screen.queryByText("GitHub rate limit exceeded.")).not.toBeInTheDocument();
 });

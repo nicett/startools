@@ -1,8 +1,13 @@
 use async_trait::async_trait;
 use startools_lib::ai::RepoAnalysisOutput;
 use startools_lib::error::{AppError, AppResult};
-use startools_lib::search::repository_indexer::build_repository_vector_index;
-use startools_lib::search::{VectorSearchHit, VectorStore, VectorUpsert};
+use startools_lib::search::repository_indexer::{
+    build_repository_vector_index, enqueue_repository_vector_index_for_model,
+    repository_scope_from_vector_doc_id, repository_vector_doc_id_for_model,
+};
+use startools_lib::search::{
+    VectorDocumentInput, VectorDocumentKind, VectorSearchHit, VectorStore, VectorUpsert,
+};
 use startools_lib::storage::{Db, RepositoryInput};
 use std::sync::{Arc, Mutex};
 
@@ -113,4 +118,78 @@ async fn build_repository_vector_index_upserts_vector_document_metadata_once() {
         .unwrap();
     assert_eq!(docs.len(), 1);
     assert_eq!(vector_store.upserts.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn build_repository_vector_index_uses_account_prefixed_vector_doc_id() {
+    let (db, repository_id) = seeded_db_with_analysis().await;
+    let vector_store = FakeVectorStore::default();
+
+    build_repository_vector_index(&db, &vector_store, repository_id)
+        .await
+        .unwrap();
+
+    let upsert = vector_store.upserts.lock().unwrap()[0].clone();
+    assert_eq!(
+        upsert.vector_doc_id,
+        "account:1:repository:1:repo_analysis_summary"
+    );
+}
+
+#[tokio::test]
+async fn repository_vector_index_does_not_skip_when_model_changes() {
+    let (db, repository_id) = seeded_db_with_analysis().await;
+    let repository = db.get_repository(repository_id).await.unwrap().unwrap();
+    let analysis = db.get_repo_analysis(repository_id).await.unwrap().unwrap();
+    let source_text = startools_lib::search::repository_indexer::repository_vector_source_text(
+        &repository,
+        &analysis.summary,
+    );
+
+    db.upsert_vector_document(VectorDocumentInput {
+        entity_type: "repository".to_string(),
+        entity_id: repository_id,
+        document_kind: VectorDocumentKind::RepoAnalysisSummary,
+        vector_doc_id: repository_vector_doc_id_for_model(
+            repository.account_id,
+            repository_id,
+            "local-fastembed",
+            "intfloat/multilingual-e5-small",
+        ),
+        source_text,
+        embedding_provider: "local-fastembed".to_string(),
+        embedding_model: "intfloat/multilingual-e5-small".to_string(),
+    })
+    .await
+    .unwrap();
+
+    let enqueued = enqueue_repository_vector_index_for_model(
+        &db,
+        repository_id,
+        "local-fastembed",
+        "intfloat/multilingual-e5-base",
+        false,
+    )
+    .await
+    .unwrap();
+
+    assert!(enqueued);
+}
+
+#[test]
+fn repository_vector_doc_id_parser_supports_legacy_and_account_scoped_formats() {
+    assert_eq!(
+        repository_scope_from_vector_doc_id("account:7:repository:42:repo_analysis_summary"),
+        Some((Some(7), 42))
+    );
+    assert_eq!(
+        repository_scope_from_vector_doc_id("repository:42:repo_analysis_summary"),
+        Some((None, 42))
+    );
+    assert_eq!(
+        repository_scope_from_vector_doc_id(
+            "local-fastembed:intfloat__multilingual-e5-base:account:7:repository:42:repo_analysis_summary"
+        ),
+        Some((Some(7), 42))
+    );
 }

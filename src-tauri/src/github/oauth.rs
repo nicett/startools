@@ -34,7 +34,8 @@ impl GitHubOAuthClient {
             client_id,
             client_secret,
             redirect_uri,
-            authorize_url: Url::parse(DEFAULT_AUTHORIZE_URL).expect("default GitHub authorize URL is valid"),
+            authorize_url: Url::parse(DEFAULT_AUTHORIZE_URL)
+                .expect("default GitHub authorize URL is valid"),
             access_token_url: Url::parse(DEFAULT_ACCESS_TOKEN_URL)
                 .expect("default GitHub access token URL is valid"),
             http: reqwest::Client::new(),
@@ -68,7 +69,11 @@ impl GitHubOAuthClient {
             .map_err(|err| AppError::GitHub(err.to_string()))
     }
 
-    pub async fn exchange_code(&self, code: &str, code_verifier: &str) -> AppResult<GitHubAccessToken> {
+    pub async fn exchange_code(
+        &self,
+        code: &str,
+        code_verifier: &str,
+    ) -> AppResult<GitHubAccessToken> {
         let request = self.exchange_request(code, code_verifier)?;
         let response = self
             .http
@@ -101,11 +106,7 @@ impl GitHubOAuthClient {
 
 pub fn create_login_session() -> GitHubLoginSession {
     let state = Uuid::new_v4().simple().to_string();
-    let code_verifier = format!(
-        "{}{}",
-        Uuid::new_v4().simple(),
-        Uuid::new_v4().simple()
-    );
+    let code_verifier = format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
     let code_challenge = pkce_code_challenge(&code_verifier);
 
     GitHubLoginSession {

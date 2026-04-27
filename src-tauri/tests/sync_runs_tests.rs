@@ -6,9 +6,11 @@ use startools_lib::storage::{
 #[tokio::test]
 async fn sync_run_lifecycle_records_summary_and_changes() {
     let db = Db::in_memory().await.unwrap();
+    let account_id = db.upsert_account("octo", "token").await.unwrap();
 
     let run_id = db
         .create_sync_run(NewSyncRun {
+            account_id,
             trigger_source: SyncTriggerSource::Manual,
         })
         .await
@@ -54,8 +56,10 @@ async fn sync_run_lifecycle_records_summary_and_changes() {
 #[tokio::test]
 async fn finish_sync_run_failed_persists_failure_metadata() {
     let db = Db::in_memory().await.unwrap();
+    let account_id = db.upsert_account("octo", "token").await.unwrap();
     let run_id = db
         .create_sync_run(NewSyncRun {
+            account_id,
             trigger_source: SyncTriggerSource::Manual,
         })
         .await
@@ -94,8 +98,10 @@ async fn update_nonexistent_sync_run_returns_error() {
 #[tokio::test]
 async fn finishing_a_run_twice_returns_error() {
     let db = Db::in_memory().await.unwrap();
+    let account_id = db.upsert_account("octo", "token").await.unwrap();
     let run_id = db
         .create_sync_run(NewSyncRun {
+            account_id,
             trigger_source: SyncTriggerSource::Manual,
         })
         .await
@@ -116,10 +122,12 @@ async fn finishing_a_run_twice_returns_error() {
 #[tokio::test]
 async fn sync_run_retention_keeps_newest_100_and_never_deletes_running() {
     let db = Db::in_memory().await.unwrap();
+    let account_id = db.upsert_account("octo", "token").await.unwrap();
 
     for _ in 0..105 {
         let run_id = db
             .create_sync_run(NewSyncRun {
+                account_id,
                 trigger_source: SyncTriggerSource::Startup,
             })
             .await
@@ -130,6 +138,7 @@ async fn sync_run_retention_keeps_newest_100_and_never_deletes_running() {
     }
     let running_id = db
         .create_sync_run(NewSyncRun {
+            account_id,
             trigger_source: SyncTriggerSource::Manual,
         })
         .await
@@ -155,8 +164,10 @@ async fn sync_run_retention_keeps_newest_100_and_never_deletes_running() {
 #[tokio::test]
 async fn startup_recovery_marks_stale_running_sync_runs_interrupted() {
     let db = Db::in_memory().await.unwrap();
+    let account_id = db.upsert_account("octo", "token").await.unwrap();
     let run_id = db
         .create_sync_run(NewSyncRun {
+            account_id,
             trigger_source: SyncTriggerSource::Startup,
         })
         .await
@@ -171,4 +182,118 @@ async fn startup_recovery_marks_stale_running_sync_runs_interrupted() {
         .await
         .unwrap();
     assert_eq!(row.0, "interrupted");
+}
+
+#[tokio::test]
+async fn create_sync_run_persists_account_id() {
+    let db = Db::in_memory().await.unwrap();
+    let account_id = db.upsert_account("alpha", "token-alpha").await.unwrap();
+
+    let run_id = db
+        .create_sync_run(NewSyncRun {
+            account_id,
+            trigger_source: SyncTriggerSource::Manual,
+        })
+        .await
+        .unwrap();
+
+    let stored_account_id: Option<i64> =
+        sqlx::query_scalar("SELECT account_id FROM sync_runs WHERE id = ?1")
+            .bind(run_id)
+            .fetch_one(db.pool())
+            .await
+            .unwrap();
+
+    assert_eq!(stored_account_id, Some(account_id));
+}
+
+#[tokio::test]
+async fn sync_center_ignores_runs_from_other_accounts() {
+    let db = Db::in_memory().await.unwrap();
+    let alpha_id = db.upsert_account("alpha", "token-alpha").await.unwrap();
+    let beta_id = db.upsert_account("beta", "token-beta").await.unwrap();
+
+    let alpha_run = db
+        .create_sync_run(NewSyncRun {
+            account_id: alpha_id,
+            trigger_source: SyncTriggerSource::Manual,
+        })
+        .await
+        .unwrap();
+    db.finish_sync_run_success(alpha_run, 1, 1, 1, 0, 0, 0)
+        .await
+        .unwrap();
+
+    let beta_run = db
+        .create_sync_run(NewSyncRun {
+            account_id: beta_id,
+            trigger_source: SyncTriggerSource::Manual,
+        })
+        .await
+        .unwrap();
+    db.finish_sync_run_success(beta_run, 1, 1, 1, 0, 0, 0)
+        .await
+        .unwrap();
+
+    let payload = db.sync_center_snapshot_for_account(alpha_id).await.unwrap();
+
+    assert!(payload.current.is_none());
+    assert_eq!(payload.latest.as_ref().map(|run| run.id), Some(alpha_run));
+    assert_eq!(payload.history.len(), 1);
+    assert_eq!(payload.history[0].id, alpha_run);
+}
+
+#[tokio::test]
+async fn sync_run_retention_keeps_recent_history_per_account() {
+    let db = Db::in_memory().await.unwrap();
+    let alpha_id = db.upsert_account("alpha", "token-alpha").await.unwrap();
+    let beta_id = db.upsert_account("beta", "token-beta").await.unwrap();
+
+    let mut alpha_runs = Vec::new();
+    for _ in 0..3 {
+        let run_id = db
+            .create_sync_run(NewSyncRun {
+                account_id: alpha_id,
+                trigger_source: SyncTriggerSource::Manual,
+            })
+            .await
+            .unwrap();
+        db.finish_sync_run_success(run_id, 1, 1, 1, 0, 0, 0)
+            .await
+            .unwrap();
+        alpha_runs.push(run_id);
+    }
+
+    let mut beta_runs = Vec::new();
+    for _ in 0..3 {
+        let run_id = db
+            .create_sync_run(NewSyncRun {
+                account_id: beta_id,
+                trigger_source: SyncTriggerSource::Manual,
+            })
+            .await
+            .unwrap();
+        db.finish_sync_run_success(run_id, 1, 1, 1, 0, 0, 0)
+            .await
+            .unwrap();
+        beta_runs.push(run_id);
+    }
+
+    db.prune_sync_runs(2).await.unwrap();
+
+    let alpha_remaining: Vec<i64> =
+        sqlx::query_scalar("SELECT id FROM sync_runs WHERE account_id = ?1 ORDER BY id")
+            .bind(alpha_id)
+            .fetch_all(db.pool())
+            .await
+            .unwrap();
+    let beta_remaining: Vec<i64> =
+        sqlx::query_scalar("SELECT id FROM sync_runs WHERE account_id = ?1 ORDER BY id")
+            .bind(beta_id)
+            .fetch_all(db.pool())
+            .await
+            .unwrap();
+
+    assert_eq!(alpha_remaining, alpha_runs[1..].to_vec());
+    assert_eq!(beta_remaining, beta_runs[1..].to_vec());
 }

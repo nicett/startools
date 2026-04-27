@@ -1,4 +1,5 @@
 use async_trait::async_trait;
+use serde_json::json;
 use startools_lib::ai::{AiResponse, RepoAnalysisInput, RepoAnalysisOutput, RepoAnalyzer};
 use startools_lib::analysis::analyze_repository;
 use startools_lib::domain::{TaskKind, TaskStatus, UsageRecord};
@@ -7,7 +8,6 @@ use startools_lib::storage::{Db, RepositoryInput};
 use startools_lib::tasks::runner::{
     claim_repository_tasks_up_to_limit, RepositoryTaskClaimBatch, REPOSITORY_TASK_CONCURRENCY,
 };
-use serde_json::json;
 use std::sync::{Arc, Mutex};
 
 fn sample_repository_input(account_id: i64, github_id: i64) -> RepositoryInput {
@@ -532,7 +532,13 @@ async fn repository_task_worker_keeps_partially_claimed_tasks_when_later_claim_f
     assert_eq!(batch.tasks.len(), 1);
     assert_eq!(batch.tasks[0].id, first_task_id);
     assert_eq!(batch.tasks[0].kind, TaskKind::AnalyzeRepo);
-    assert!(matches!(batch, RepositoryTaskClaimBatch { claim_error: Some(_), .. }));
+    assert!(matches!(
+        batch,
+        RepositoryTaskClaimBatch {
+            claim_error: Some(_),
+            ..
+        }
+    ));
 
     let first_task = db.get_task(first_task_id).await.unwrap().unwrap();
     assert_eq!(first_task.status, TaskStatus::Running);

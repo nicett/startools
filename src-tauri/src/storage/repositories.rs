@@ -4,7 +4,10 @@ use crate::{
     error::{AppError, AppResult},
 };
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::{
+    collections::{BTreeSet, HashMap, HashSet},
+    path::{Path, PathBuf},
+};
 
 use serde::{Deserialize, Serialize};
 use sqlx::QueryBuilder;
@@ -49,8 +52,15 @@ pub struct RepositoryInput {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AccountRow {
     pub id: i64,
+    pub github_user_id: i64,
     pub github_login: String,
     pub last_synced_at_ts: Option<i64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AccountStoragePaths {
+    pub sqlite_path: PathBuf,
+    pub vector_path: PathBuf,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -130,6 +140,7 @@ pub struct RepoAnalysisRow {
     pub quality_score: i64,
     pub activity_score: i64,
     pub risk_level: String,
+    pub updated_at_ts: i64,
     pub analysis_json: serde_json::Value,
 }
 
@@ -219,48 +230,226 @@ struct RepositorySyncSnapshotRow {
 }
 
 impl Db {
-    pub async fn upsert_account(&self, github_login: &str, github_token: &str) -> AppResult<i64> {
+    pub async fn clear_github_session(&self) -> AppResult<()> {
         sqlx::query(
-            r#"INSERT INTO accounts (github_login, github_token)
-            VALUES (?1, ?2)
-            ON CONFLICT(github_login) DO UPDATE SET
-                github_token = excluded.github_token,
-                updated_at = CURRENT_TIMESTAMP"#,
+            r#"UPDATE app_settings
+            SET github_token = NULL,
+                active_account_id = NULL
+            WHERE id = 1"#,
         )
-        .bind(github_login)
-        .bind(github_token)
         .execute(self.pool())
         .await
-        .map_err(|err| AppError::Storage(err.to_string()))?;
+        .map_err(|err| AppError::Storage(format!("clear GitHub session: {err}")))?;
 
-        let (id,) = sqlx::query_as::<_, (i64,)>("SELECT id FROM accounts WHERE github_login = ?1")
+        Ok(())
+    }
+
+    async fn clear_invalid_active_account_reference(
+        &self,
+        active_account_id: i64,
+    ) -> AppResult<()> {
+        sqlx::query(
+            r#"UPDATE app_settings
+            SET active_account_id = NULL
+            WHERE id = 1 AND active_account_id = ?1"#,
+        )
+        .bind(active_account_id)
+        .execute(self.pool())
+        .await
+        .map_err(|err| {
+            AppError::Storage(format!("clear invalid active account reference: {err}"))
+        })?;
+
+        Ok(())
+    }
+
+    pub async fn upsert_account(&self, github_login: &str, github_token: &str) -> AppResult<i64> {
+        if accounts_use_stable_identity(self.pool()).await? {
+            let existing = sqlx::query_as::<_, (Option<i64>, String)>(
+                r#"SELECT github_user_id, github_login
+                FROM accounts
+                WHERE github_login = ?1"#,
+            )
             .bind(github_login)
-            .fetch_one(self.pool())
+            .fetch_optional(self.pool())
             .await
-            .map_err(|err| AppError::Storage(err.to_string()))?;
+            .map_err(|err| AppError::Storage(format!("load account identity by login: {err}")))?;
 
-        Ok(id)
+            if let Some((Some(github_user_id), _)) = existing {
+                return upsert_account_identity_stable(
+                    self.pool(),
+                    github_user_id,
+                    github_login,
+                    github_token,
+                    None,
+                )
+                .await;
+            }
+
+            if existing.is_some() {
+                return upsert_account_legacy(self.pool(), github_login, github_token).await;
+            };
+        }
+
+        upsert_account_legacy(self.pool(), github_login, github_token).await
+    }
+
+    pub async fn upsert_account_identity(
+        &self,
+        github_user_id: i64,
+        github_login: &str,
+        github_token: &str,
+    ) -> AppResult<i64> {
+        self.upsert_account_identity_with_adoption(github_user_id, github_login, github_token, None)
+            .await
+    }
+
+    pub async fn upsert_account_identity_with_adoption(
+        &self,
+        github_user_id: i64,
+        github_login: &str,
+        github_token: &str,
+        adopt_account_id: Option<i64>,
+    ) -> AppResult<i64> {
+        if !accounts_use_stable_identity(self.pool()).await? {
+            return upsert_account_legacy(self.pool(), github_login, github_token).await;
+        }
+
+        upsert_account_identity_stable(
+            self.pool(),
+            github_user_id,
+            github_login,
+            github_token,
+            adopt_account_id,
+        )
+        .await
+    }
+
+    pub async fn account_by_github_user_id(
+        &self,
+        github_user_id: i64,
+    ) -> AppResult<Option<AccountRow>> {
+        if !accounts_use_stable_identity(self.pool()).await? {
+            return Ok(None);
+        }
+
+        let row = sqlx::query_as::<_, (i64, i64, String, Option<i64>)>(
+            r#"SELECT
+                id,
+                github_user_id,
+                github_login,
+                COALESCE(last_synced_at_ts, unixepoch(last_synced_at))
+            FROM accounts
+            WHERE github_user_id = ?1"#,
+        )
+        .bind(github_user_id)
+        .fetch_optional(self.pool())
+        .await
+        .map_err(|err| AppError::Storage(format!("load account by GitHub user id: {err}")))?;
+
+        Ok(row.map(
+            |(id, github_user_id, github_login, last_synced_at_ts)| AccountRow {
+                id,
+                github_user_id,
+                github_login,
+                last_synced_at_ts,
+            },
+        ))
     }
 
     pub async fn current_account(&self) -> AppResult<Option<AccountRow>> {
+        let Some(active_account_id) = self
+            .get_settings()
+            .await?
+            .and_then(|settings| settings.active_account_id)
+        else {
+            return Ok(None);
+        };
+
+        if accounts_use_stable_identity(self.pool()).await? {
+            let row = sqlx::query_as::<_, (i64, Option<i64>, String, Option<i64>)>(
+                r#"SELECT
+                    id,
+                    github_user_id,
+                    github_login,
+                    COALESCE(last_synced_at_ts, unixepoch(last_synced_at))
+                FROM accounts
+                WHERE id = ?1"#,
+            )
+            .bind(active_account_id)
+            .fetch_optional(self.pool())
+            .await
+            .map_err(|err| AppError::Storage(format!("load current GitHub account: {err}")))?;
+
+            return match row {
+                Some((id, github_user_id, github_login, last_synced_at_ts)) => {
+                    Ok(Some(AccountRow {
+                        id,
+                        github_user_id: github_user_id.unwrap_or(0),
+                        github_login,
+                        last_synced_at_ts,
+                    }))
+                }
+                None => {
+                    self.clear_invalid_active_account_reference(active_account_id)
+                        .await?;
+                    Ok(None)
+                }
+            };
+        }
+
         let row = sqlx::query_as::<_, (i64, String, Option<i64>)>(
             r#"SELECT
                 id,
                 github_login,
                 COALESCE(last_synced_at_ts, unixepoch(last_synced_at))
             FROM accounts
-            ORDER BY updated_at DESC, id DESC
-            LIMIT 1"#,
+            WHERE id = ?1"#,
         )
+        .bind(active_account_id)
         .fetch_optional(self.pool())
         .await
         .map_err(|err| AppError::Storage(format!("load current GitHub account: {err}")))?;
 
-        Ok(row.map(|(id, github_login, last_synced_at_ts)| AccountRow {
-            id,
-            github_login,
-            last_synced_at_ts,
-        }))
+        match row {
+            Some((id, github_login, last_synced_at_ts)) => Ok(Some(AccountRow {
+                id,
+                github_user_id: 0,
+                github_login,
+                last_synced_at_ts,
+            })),
+            None => {
+                self.clear_invalid_active_account_reference(active_account_id)
+                    .await?;
+                Ok(None)
+            }
+        }
+    }
+
+    pub async fn delete_account_by_id(&self, account_id: i64) -> AppResult<()> {
+        sqlx::query("DELETE FROM accounts WHERE id = ?1")
+            .bind(account_id)
+            .execute(self.pool())
+            .await
+            .map_err(|err| AppError::Storage(format!("delete account {account_id}: {err}")))?;
+
+        Ok(())
+    }
+
+    pub async fn github_token_for_account(&self, account_id: i64) -> AppResult<Option<String>> {
+        let row = sqlx::query_as::<_, (String,)>(
+            r#"SELECT github_token
+            FROM accounts
+            WHERE id = ?1"#,
+        )
+        .bind(account_id)
+        .fetch_optional(self.pool())
+        .await
+        .map_err(|err| {
+            AppError::Storage(format!("load GitHub token for account {account_id}: {err}"))
+        })?;
+
+        Ok(row.map(|(token,)| token))
     }
 
     pub async fn mark_account_synced(&self, account_id: i64) -> AppResult<()> {
@@ -677,8 +866,15 @@ impl Db {
         &self,
         repository_id: i64,
     ) -> AppResult<Option<RepoAnalysisRow>> {
-        let row = sqlx::query_as::<_, (i64, String, i64, i64, String, String)>(
-            r#"SELECT repository_id, summary, quality_score, activity_score, risk_level, analysis_json
+        let row = sqlx::query_as::<_, (i64, String, i64, i64, String, i64, String)>(
+            r#"SELECT
+                repository_id,
+                summary,
+                quality_score,
+                activity_score,
+                risk_level,
+                COALESCE(unixepoch(updated_at), unixepoch(created_at), 0) AS updated_at_ts,
+                analysis_json
             FROM repo_analyses
             WHERE repository_id = ?1"#,
         )
@@ -686,7 +882,9 @@ impl Db {
         .fetch_optional(self.pool())
         .await
         .map_err(|err| {
-            AppError::Storage(format!("get repo analysis for repository {repository_id}: {err}"))
+            AppError::Storage(format!(
+                "get repo analysis for repository {repository_id}: {err}"
+            ))
         })?;
 
         let Some((
@@ -695,6 +893,7 @@ impl Db {
             quality_score,
             activity_score,
             risk_level,
+            updated_at_ts,
             analysis_json,
         )) = row
         else {
@@ -718,6 +917,7 @@ impl Db {
             quality_score,
             activity_score,
             risk_level,
+            updated_at_ts,
             analysis_json,
         }))
     }
@@ -1075,25 +1275,6 @@ pub(crate) async fn mark_account_repositories_unstarred_with_connection(
     Ok(result.rows_affected())
 }
 
-pub(crate) async fn mark_account_synced_with_connection(
-    conn: &mut sqlx::SqliteConnection,
-    account_id: i64,
-) -> AppResult<()> {
-    sqlx::query(
-        r#"UPDATE accounts
-        SET last_synced_at = CURRENT_TIMESTAMP,
-            last_synced_at_ts = unixepoch(),
-            updated_at = CURRENT_TIMESTAMP
-        WHERE id = ?1"#,
-    )
-    .bind(account_id)
-    .execute(&mut *conn)
-    .await
-    .map_err(|err| AppError::Storage(format!("mark account {account_id} synced: {err}")))?;
-
-    Ok(())
-}
-
 fn validate_collection_items(title: &str, items: &[(i64, String)]) -> AppResult<()> {
     let mut seen_repository_ids = HashSet::with_capacity(items.len());
 
@@ -1377,4 +1558,167 @@ fn normalize_topics(topics: &[String]) -> Vec<String> {
         .collect::<BTreeSet<_>>()
         .into_iter()
         .collect()
+}
+
+pub async fn ensure_account_storage_initialized(
+    app_data_dir: &Path,
+    storage_key: &str,
+) -> AppResult<AccountStoragePaths> {
+    let account_dir = app_data_dir.join("accounts").join(storage_key);
+    let sqlite_path = account_dir.join("app.sqlite");
+    let vector_path = account_dir.join("vectors");
+
+    std::fs::create_dir_all(&account_dir)
+        .map_err(|err| AppError::Storage(format!("create account storage directory: {err}")))?;
+    if !sqlite_path.exists() {
+        let _db = Db::connect(&sqlite_path).await?;
+    }
+    std::fs::create_dir_all(&vector_path)
+        .map_err(|err| AppError::Storage(format!("create account vector directory: {err}")))?;
+
+    Ok(AccountStoragePaths {
+        sqlite_path,
+        vector_path,
+    })
+}
+
+async fn accounts_use_stable_identity(pool: &sqlx::SqlitePool) -> AppResult<bool> {
+    let columns = sqlx::query_as::<_, (i64, String, String, i64, Option<String>, i64)>(
+        "PRAGMA table_info(accounts)",
+    )
+    .fetch_all(pool)
+    .await
+    .map_err(|err| AppError::Storage(format!("inspect accounts schema: {err}")))?;
+
+    let has_github_user_id = columns
+        .iter()
+        .any(|(_, name, _, _, _, _)| name == "github_user_id");
+    let has_storage_key = columns
+        .iter()
+        .any(|(_, name, _, _, _, _)| name == "storage_key");
+
+    Ok(has_github_user_id && has_storage_key)
+}
+
+async fn upsert_account_legacy(
+    pool: &sqlx::SqlitePool,
+    github_login: &str,
+    github_token: &str,
+) -> AppResult<i64> {
+    sqlx::query(
+        r#"INSERT INTO accounts (github_login, github_token)
+        VALUES (?1, ?2)
+        ON CONFLICT(github_login) DO UPDATE SET
+            github_token = excluded.github_token,
+            updated_at = CURRENT_TIMESTAMP"#,
+    )
+    .bind(github_login)
+    .bind(github_token)
+    .execute(pool)
+    .await
+    .map_err(|err| AppError::Storage(err.to_string()))?;
+
+    let (id,) = sqlx::query_as::<_, (i64,)>("SELECT id FROM accounts WHERE github_login = ?1")
+        .bind(github_login)
+        .fetch_one(pool)
+        .await
+        .map_err(|err| AppError::Storage(err.to_string()))?;
+
+    Ok(id)
+}
+
+async fn upsert_account_identity_stable(
+    pool: &sqlx::SqlitePool,
+    github_user_id: i64,
+    github_login: &str,
+    github_token: &str,
+    adopt_account_id: Option<i64>,
+) -> AppResult<i64> {
+    let storage_key = github_user_id.to_string();
+
+    if let Some(adopt_account_id) = adopt_account_id {
+        let adopted_active_row = sqlx::query(
+            r#"UPDATE accounts
+            SET github_user_id = ?1,
+                storage_key = ?2,
+                github_login = ?3,
+                github_token = ?4,
+                updated_at = CURRENT_TIMESTAMP
+            WHERE id = ?5
+              AND github_user_id IS NULL"#,
+        )
+        .bind(github_user_id)
+        .bind(&storage_key)
+        .bind(github_login)
+        .bind(github_token)
+        .bind(adopt_account_id)
+        .execute(pool)
+        .await
+        .map_err(|err| AppError::Storage(format!("adopt active legacy account row: {err}")))?;
+
+        if adopted_active_row.rows_affected() > 0 {
+            let (id,) =
+                sqlx::query_as::<_, (i64,)>("SELECT id FROM accounts WHERE github_user_id = ?1")
+                    .bind(github_user_id)
+                    .fetch_one(pool)
+                    .await
+                    .map_err(|err| AppError::Storage(err.to_string()))?;
+
+            return Ok(id);
+        }
+    }
+
+    let adopted_existing_row = sqlx::query(
+        r#"UPDATE accounts
+        SET github_user_id = ?1,
+            storage_key = ?2,
+            github_login = ?3,
+            github_token = ?4,
+            updated_at = CURRENT_TIMESTAMP
+        WHERE github_login = ?3
+          AND github_user_id IS NULL"#,
+    )
+    .bind(github_user_id)
+    .bind(&storage_key)
+    .bind(github_login)
+    .bind(github_token)
+    .execute(pool)
+    .await
+    .map_err(|err| AppError::Storage(format!("adopt legacy account identity row: {err}")))?;
+
+    if adopted_existing_row.rows_affected() > 0 {
+        let (id,) =
+            sqlx::query_as::<_, (i64,)>("SELECT id FROM accounts WHERE github_user_id = ?1")
+                .bind(github_user_id)
+                .fetch_one(pool)
+                .await
+                .map_err(|err| AppError::Storage(err.to_string()))?;
+
+        return Ok(id);
+    }
+
+    sqlx::query(
+        r#"INSERT INTO accounts (github_user_id, storage_key, github_login, github_token)
+        VALUES (?1, ?2, ?3, ?4)
+        ON CONFLICT(github_user_id) DO UPDATE SET
+            github_login = excluded.github_login,
+            github_token = excluded.github_token,
+            storage_key = excluded.storage_key,
+            updated_at = CURRENT_TIMESTAMP"#,
+    )
+    .bind(github_user_id)
+    .bind(&storage_key)
+    .bind(github_login)
+    .bind(github_token)
+    .execute(pool)
+    .await
+    .map_err(|err| AppError::Storage(err.to_string()))?;
+
+    let (id,) = sqlx::query_as::<_, (i64,)>("SELECT id FROM accounts WHERE github_user_id = ?1")
+        .bind(github_user_id)
+        .fetch_one(pool)
+        .await
+        .map_err(|err| AppError::Storage(err.to_string()))?;
+
+    Ok(id)
 }

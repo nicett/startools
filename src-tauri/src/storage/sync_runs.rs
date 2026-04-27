@@ -36,6 +36,7 @@ pub enum SyncRunStage {
 
 #[derive(Debug, Clone)]
 pub struct NewSyncRun {
+    pub account_id: i64,
     pub trigger_source: SyncTriggerSource,
 }
 
@@ -192,12 +193,25 @@ fn transition_error(action: &str, id: i64) -> AppError {
 }
 
 impl Db {
+    pub async fn has_running_sync(&self, account_id: i64) -> AppResult<bool> {
+        let count = sqlx::query_scalar::<_, i64>(
+            "SELECT COUNT(*) FROM sync_runs WHERE account_id = ?1 AND status = 'running'",
+        )
+        .bind(account_id)
+        .fetch_one(self.pool())
+        .await
+        .map_err(|err| AppError::Storage(format!("count running sync runs: {err}")))?;
+
+        Ok(count > 0)
+    }
+
     pub async fn create_sync_run(&self, input: NewSyncRun) -> AppResult<i64> {
         let result = sqlx::query(
             r#"INSERT INTO sync_runs (
-                trigger_source, status, stage, started_at_ts, updated_at_ts
-            ) VALUES (?1, 'running', 'preparing', unixepoch(), unixepoch())"#,
+                account_id, trigger_source, status, stage, started_at_ts, updated_at_ts
+            ) VALUES (?1, ?2, 'running', 'preparing', unixepoch(), unixepoch())"#,
         )
+        .bind(input.account_id)
         .bind(sync_trigger_source_to_db_value(input.trigger_source))
         .execute(self.pool())
         .await
@@ -386,14 +400,19 @@ impl Db {
         sqlx::query(
             r#"DELETE FROM sync_run_changes
             WHERE sync_run_id IN (
-                SELECT id FROM sync_runs
-                WHERE status != 'running'
-                  AND id NOT IN (
-                    SELECT id FROM sync_runs
+                SELECT id
+                FROM (
+                    SELECT
+                        id,
+                        ROW_NUMBER() OVER (
+                            PARTITION BY account_id
+                            ORDER BY id DESC
+                        ) AS row_num
+                    FROM sync_runs
                     WHERE status != 'running'
-                    ORDER BY id DESC
-                    LIMIT ?1
-                  )
+                      AND account_id IS NOT NULL
+                ) ranked_runs
+                WHERE row_num > ?1
             )"#,
         )
         .bind(keep)
@@ -403,13 +422,21 @@ impl Db {
 
         sqlx::query(
             r#"DELETE FROM sync_runs
-            WHERE status != 'running'
-              AND id NOT IN (
-                SELECT id FROM sync_runs
-                WHERE status != 'running'
-                ORDER BY id DESC
-                LIMIT ?1
-              )"#,
+            WHERE id IN (
+                SELECT id
+                FROM (
+                    SELECT
+                        id,
+                        ROW_NUMBER() OVER (
+                            PARTITION BY account_id
+                            ORDER BY id DESC
+                        ) AS row_num
+                    FROM sync_runs
+                    WHERE status != 'running'
+                      AND account_id IS NOT NULL
+                ) ranked_runs
+                WHERE row_num > ?1
+            )"#,
         )
         .bind(keep)
         .execute(&mut *tx)
@@ -424,59 +451,109 @@ impl Db {
 
     pub async fn sync_center_snapshot(&self) -> AppResult<SyncCenterSnapshot> {
         let runs = load_sync_run_rows(self, 100).await?;
-        if runs.is_empty() {
-            return Ok(SyncCenterSnapshot {
-                current: None,
-                latest: None,
-                history: Vec::new(),
-            });
-        }
+        snapshot_from_runs(self, runs).await
+    }
 
-        let current_id = runs
-            .iter()
-            .find(|run| run.status == SyncRunStatus::Running)
-            .map(|run| run.id);
-        let latest_id = runs
-            .iter()
-            .find(|run| run.status != SyncRunStatus::Running)
-            .map(|run| run.id);
-        let run_ids: Vec<i64> = runs.iter().map(|run| run.id).collect();
-        let starred_added_counts = load_starred_added_counts(self, &run_ids).await?;
-        let changes_by_run_id = load_sync_changes_for_runs(self, &run_ids).await?;
-
-        let history = runs
-            .into_iter()
-            .map(|row| SyncRunPayload {
-                id: row.id,
-                trigger_source: sync_trigger_source_to_db_value(row.trigger_source).to_string(),
-                status: sync_run_status_to_db_value(row.status).to_string(),
-                stage: sync_stage_to_db_value(row.stage).to_string(),
-                pages_fetched: row.pages_fetched,
-                starred_seen: row.starred_seen,
-                repositories_upserted: row.repositories_upserted,
-                repositories_unstarred: row.repositories_unstarred,
-                repositories_metadata_updated: row.repositories_metadata_updated,
-                analysis_tasks_enqueued: row.analysis_tasks_enqueued,
-                starred_added: starred_added_counts.get(&row.id).copied().unwrap_or(0),
-                error_message: row.error_message,
-                started_at_ts: row.started_at_ts,
-                finished_at_ts: row.finished_at_ts,
-                changes: changes_by_run_id.get(&row.id).cloned().unwrap_or_default(),
-            })
-            .collect::<Vec<_>>();
-
-        let current = current_id.and_then(|id| history.iter().find(|run| run.id == id).cloned());
-        let latest = latest_id.and_then(|id| history.iter().find(|run| run.id == id).cloned());
-
-        Ok(SyncCenterSnapshot {
-            current,
-            latest,
-            history,
-        })
+    pub async fn sync_center_snapshot_for_account(
+        &self,
+        account_id: i64,
+    ) -> AppResult<SyncCenterSnapshot> {
+        let runs = load_sync_run_rows_for_account(self, account_id, 100).await?;
+        snapshot_from_runs(self, runs).await
     }
 }
+
+async fn snapshot_from_runs(db: &Db, runs: Vec<SyncRunRow>) -> AppResult<SyncCenterSnapshot> {
+    if runs.is_empty() {
+        return Ok(SyncCenterSnapshot {
+            current: None,
+            latest: None,
+            history: Vec::new(),
+        });
+    }
+
+    let current_id = runs
+        .iter()
+        .find(|run| run.status == SyncRunStatus::Running)
+        .map(|run| run.id);
+    let latest_id = runs
+        .iter()
+        .find(|run| run.status != SyncRunStatus::Running)
+        .map(|run| run.id);
+    let run_ids: Vec<i64> = runs.iter().map(|run| run.id).collect();
+    let starred_added_counts = load_starred_added_counts(db, &run_ids).await?;
+    let changes_by_run_id = load_sync_changes_for_runs(db, &run_ids).await?;
+
+    let history = runs
+        .into_iter()
+        .map(|row| SyncRunPayload {
+            id: row.id,
+            trigger_source: sync_trigger_source_to_db_value(row.trigger_source).to_string(),
+            status: sync_run_status_to_db_value(row.status).to_string(),
+            stage: sync_stage_to_db_value(row.stage).to_string(),
+            pages_fetched: row.pages_fetched,
+            starred_seen: row.starred_seen,
+            repositories_upserted: row.repositories_upserted,
+            repositories_unstarred: row.repositories_unstarred,
+            repositories_metadata_updated: row.repositories_metadata_updated,
+            analysis_tasks_enqueued: row.analysis_tasks_enqueued,
+            starred_added: starred_added_counts.get(&row.id).copied().unwrap_or(0),
+            error_message: row.error_message,
+            started_at_ts: row.started_at_ts,
+            finished_at_ts: row.finished_at_ts,
+            changes: changes_by_run_id.get(&row.id).cloned().unwrap_or_default(),
+        })
+        .collect::<Vec<_>>();
+
+    let current = current_id.and_then(|id| history.iter().find(|run| run.id == id).cloned());
+    let latest = latest_id.and_then(|id| history.iter().find(|run| run.id == id).cloned());
+
+    Ok(SyncCenterSnapshot {
+        current,
+        latest,
+        history,
+    })
+}
+
 async fn load_sync_run_rows(db: &Db, limit: i64) -> AppResult<Vec<SyncRunRow>> {
-    let rows = sqlx::query_as::<
+    load_sync_run_rows_with_clause(db, None, limit).await
+}
+
+async fn load_sync_run_rows_for_account(
+    db: &Db,
+    account_id: i64,
+    limit: i64,
+) -> AppResult<Vec<SyncRunRow>> {
+    load_sync_run_rows_with_clause(db, Some(account_id), limit).await
+}
+
+async fn load_sync_run_rows_with_clause(
+    db: &Db,
+    account_id: Option<i64>,
+    limit: i64,
+) -> AppResult<Vec<SyncRunRow>> {
+    let query = if account_id.is_some() {
+        r#"SELECT id, trigger_source, status, stage, pages_fetched, starred_seen,
+            repositories_upserted, repositories_unstarred, repositories_metadata_updated,
+            analysis_tasks_enqueued, error_message,
+            COALESCE(started_at_ts, unixepoch(started_at)),
+            COALESCE(finished_at_ts, unixepoch(finished_at))
+        FROM sync_runs
+        WHERE account_id = ?1
+        ORDER BY id DESC
+        LIMIT ?2"#
+    } else {
+        r#"SELECT id, trigger_source, status, stage, pages_fetched, starred_seen,
+            repositories_upserted, repositories_unstarred, repositories_metadata_updated,
+            analysis_tasks_enqueued, error_message,
+            COALESCE(started_at_ts, unixepoch(started_at)),
+            COALESCE(finished_at_ts, unixepoch(finished_at))
+        FROM sync_runs
+        ORDER BY id DESC
+        LIMIT ?1"#
+    };
+
+    let query = sqlx::query_as::<
         _,
         (
             i64,
@@ -493,21 +570,39 @@ async fn load_sync_run_rows(db: &Db, limit: i64) -> AppResult<Vec<SyncRunRow>> {
             i64,
             Option<i64>,
         ),
-    >(
-        r#"SELECT id, trigger_source, status, stage, pages_fetched, starred_seen,
-            repositories_upserted, repositories_unstarred, repositories_metadata_updated,
-            analysis_tasks_enqueued, error_message,
-            COALESCE(started_at_ts, unixepoch(started_at)),
-            COALESCE(finished_at_ts, unixepoch(finished_at))
-        FROM sync_runs
-        ORDER BY id DESC
-        LIMIT ?1"#,
-    )
-    .bind(limit)
-    .fetch_all(db.pool())
-    .await
+    >(query);
+
+    let rows = if let Some(account_id) = account_id {
+        query
+            .bind(account_id)
+            .bind(limit)
+            .fetch_all(db.pool())
+            .await
+    } else {
+        query.bind(limit).fetch_all(db.pool()).await
+    }
     .map_err(|err| AppError::Storage(format!("load sync runs: {err}")))?;
 
+    map_sync_run_rows(rows)
+}
+
+fn map_sync_run_rows(
+    rows: Vec<(
+        i64,
+        String,
+        String,
+        String,
+        i64,
+        i64,
+        i64,
+        i64,
+        i64,
+        i64,
+        Option<String>,
+        i64,
+        Option<i64>,
+    )>,
+) -> AppResult<Vec<SyncRunRow>> {
     rows.into_iter()
         .map(
             |(

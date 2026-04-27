@@ -1,16 +1,26 @@
+use startools_lib::app_state::{resolve_account_storage_paths, AppState, MountedAccountState};
 use startools_lib::commands::{
     analyze_repository_payload, get_repository_detail_payload, get_task_center_payload,
     list_repositories_payload, load_dashboard_payload, load_settings_payload,
-    load_settings_payload_with_storage_paths, AiFinderCandidatePayload, AiFinderInput,
-    AiFinderPayload, AiFinderReasonGroupPayload, AnalyzeRepositoryPayload, ChatTestPayload,
-    DashboardPayload, RepositoryDetailPayload, RepositoryListInput, RepositoryListItemPayload,
-    RepositoryListPayload, SettingsPayload, SyncCenterPayload, SyncRequestPayload, TaskCenterInput,
-    TaskCenterItemPayload, TaskCenterOverviewPayload, TaskCenterPayload,
+    load_settings_payload_with_storage_paths,
+    load_settings_payload_with_storage_paths_and_local_embedding_data_dir,
+    run_ai_finder_command_payload_for_state, save_settings_payload_for_state,
+    save_settings_payload_with_storage_paths_and_local_embedding_data_dir,
+    AiFinderCandidatePayload, AiFinderInput, AiFinderPayload, AiFinderReasonGroupPayload,
+    AnalyzeRepositoryPayload, ChatTestPayload, DashboardPayload,
+    LocalEmbeddingModelInstallProgressPayload, LocalEmbeddingModelPayload,
+    LocalEmbeddingModelsPayload, RepositoryDetailPayload, RepositoryListInput,
+    RepositoryListItemPayload, RepositoryListPayload, SettingsPayload, SyncCenterPayload,
+    SyncRequestPayload, TaskCenterInput, TaskCenterItemPayload, TaskCenterOverviewPayload,
+    TaskCenterPayload,
 };
 use startools_lib::domain::TaskKind;
 use startools_lib::search::ai_finder::run_ai_finder_payload;
+use startools_lib::search::local_embedding_runtime::local_embedding_cache_dir_from_data_dir;
+use startools_lib::storage::repositories::ensure_account_storage_initialized;
+use startools_lib::storage::search::{VectorIndexStateInput, VectorIndexStatus};
 use startools_lib::storage::{
-    sync_runs::{SyncRunChangePayload, SyncRunPayload},
+    sync_runs::{NewSyncRun, SyncRunChangePayload, SyncRunPayload, SyncTriggerSource},
     Db, NewTask, RepositoryInput, SettingsInput, UsageInput,
 };
 use std::{fs, path::PathBuf};
@@ -62,6 +72,32 @@ fn unique_temp_path(label: &str) -> PathBuf {
         "startools-task4-contract-{label}-{}",
         Uuid::new_v4()
     ))
+}
+
+fn write_runtime_catalog(app_data_dir: &std::path::Path, catalog_fixture: &str) {
+    fs::create_dir_all(app_data_dir).unwrap();
+    fs::write(
+        app_data_dir.join("local-embedding-models.json"),
+        catalog_fixture,
+    )
+    .unwrap();
+}
+
+fn seed_installed_local_model(app_data_dir: &std::path::Path, model_id: &str) {
+    let model_dir = local_embedding_cache_dir_from_data_dir(app_data_dir)
+        .join(format!("models--{}", model_id.replace('/', "--")));
+    let blobs_dir = model_dir.join("blobs");
+    let snapshot_dir = model_dir.join("snapshots").join("revision-1");
+    fs::create_dir_all(&blobs_dir).unwrap();
+    fs::create_dir_all(&snapshot_dir).unwrap();
+    fs::write(blobs_dir.join("blob-a"), [1_u8, 2, 3, 4]).unwrap();
+    fs::write(snapshot_dir.join("model.onnx"), [5_u8, 6, 7, 8]).unwrap();
+}
+
+fn remove_sqlite_file_set(path: &std::path::Path) {
+    let _ = fs::remove_file(path);
+    let _ = fs::remove_file(path.with_extension("sqlite-wal"));
+    let _ = fs::remove_file(path.with_extension("sqlite-shm"));
 }
 
 fn sample_output(summary: &str, quality_score: i64) -> startools_lib::ai::RepoAnalysisOutput {
@@ -202,6 +238,24 @@ fn task_center_payload_serializes_expected_keys() {
 async fn task_center_excludes_sync_tasks_and_includes_details() {
     let db = Db::in_memory().await.unwrap();
     let account_id = db.upsert_account("octo", "token").await.unwrap();
+    db.upsert_settings(SettingsInput {
+        github_client_id: None,
+        github_client_secret: None,
+        github_token: Some("token".to_string()),
+        active_account_id: Some(account_id),
+        chat_provider: None,
+        chat_base_url: None,
+        chat_api_key: None,
+        chat_model: None,
+        embedding_provider: None,
+        embedding_base_url: None,
+        embedding_api_key: None,
+        embedding_model: None,
+        input_price_per_million: None,
+        output_price_per_million: None,
+    })
+    .await
+    .unwrap();
     let repository_id = db
         .upsert_repository(sample_repository_input(
             account_id,
@@ -372,6 +426,7 @@ fn empty_settings_payload_serializes_with_all_frontend_keys() {
         std::collections::BTreeSet::from([
             "chat_base_url",
             "chat_configured",
+            "chat_api_key",
             "chat_model",
             "chat_provider",
             "embedding_base_url",
@@ -380,19 +435,23 @@ fn empty_settings_payload_serializes_with_all_frontend_keys() {
             "embedding_provider",
             "github_configured",
             "input_price_per_million",
+            "local_embedding_ready",
             "local_credentials_notice",
             "output_price_per_million",
             "storage_usage",
+            "vector_index",
         ])
     );
     assert_eq!(json["github_configured"], false);
     assert_eq!(json["chat_provider"], serde_json::Value::Null);
     assert_eq!(json["chat_model"], serde_json::Value::Null);
+    assert_eq!(json["chat_api_key"], serde_json::Value::Null);
     assert_eq!(json["chat_configured"], false);
     assert_eq!(json["chat_base_url"], serde_json::Value::Null);
     assert_eq!(json["embedding_provider"], serde_json::Value::Null);
     assert_eq!(json["embedding_model"], serde_json::Value::Null);
     assert_eq!(json["embedding_configured"], false);
+    assert_eq!(json["local_embedding_ready"], false);
     assert_eq!(json["embedding_base_url"], serde_json::Value::Null);
     assert_eq!(json["input_price_per_million"], serde_json::Value::Null);
     assert_eq!(json["output_price_per_million"], serde_json::Value::Null);
@@ -404,6 +463,7 @@ fn empty_settings_payload_serializes_with_all_frontend_keys() {
     assert_eq!(json["storage_usage"]["vector_bytes"], 0);
     assert_eq!(json["storage_usage"]["total_bytes"], 0);
     assert!(json["storage_usage"]["calculated_at"].is_number());
+    assert_eq!(json["vector_index"]["status"], "missing");
 }
 
 #[test]
@@ -412,11 +472,13 @@ fn settings_payload_serializes_ai_status_without_secrets() {
         github_configured: true,
         chat_provider: Some("openai-compatible".to_string()),
         chat_model: Some("gpt-4o-mini".to_string()),
+        chat_api_key: Some("sk-visible-chat".to_string()),
         chat_configured: true,
         chat_base_url: Some("https://api.example.test/v1".to_string()),
         embedding_provider: Some("openai-compatible".to_string()),
         embedding_model: Some("text-embedding-3-small".to_string()),
         embedding_configured: true,
+        local_embedding_ready: false,
         embedding_base_url: Some("https://api.example.test/v1".to_string()),
         input_price_per_million: Some(0.15),
         output_price_per_million: Some(0.60),
@@ -427,6 +489,14 @@ fn settings_payload_serializes_ai_status_without_secrets() {
             total_bytes: 384,
             calculated_at: 1_745_413_696,
         },
+        vector_index: startools_lib::commands::VectorIndexPayload {
+            status: "ready".to_string(),
+            embedding_provider: Some("openai-compatible".to_string()),
+            embedding_model: Some("text-embedding-3-small".to_string()),
+            indexed_repositories: 12,
+            total_repositories: 12,
+            last_error: None,
+        },
     };
 
     let json = serde_json::to_value(payload).unwrap();
@@ -435,10 +505,12 @@ fn settings_payload_serializes_ai_status_without_secrets() {
     assert_eq!(json["github_configured"], true);
     assert_eq!(json["chat_provider"], "openai-compatible");
     assert_eq!(json["chat_model"], "gpt-4o-mini");
+    assert_eq!(json["chat_api_key"], "sk-visible-chat");
     assert_eq!(json["chat_configured"], true);
     assert_eq!(json["chat_base_url"], "https://api.example.test/v1");
     assert_eq!(json["embedding_provider"], "openai-compatible");
     assert_eq!(json["embedding_configured"], true);
+    assert_eq!(json["local_embedding_ready"], false);
     assert_eq!(json["embedding_base_url"], "https://api.example.test/v1");
     assert_eq!(json["input_price_per_million"], 0.15);
     assert_eq!(json["output_price_per_million"], 0.60);
@@ -447,7 +519,7 @@ fn settings_payload_serializes_ai_status_without_secrets() {
         "Credentials are stored locally on this machine."
     );
     assert_eq!(json["storage_usage"]["total_bytes"], 384);
-    assert!(object.get("chat_api_key").is_none());
+    assert_eq!(json["vector_index"]["status"], "ready");
     assert!(object.get("embedding_api_key").is_none());
 }
 
@@ -463,6 +535,116 @@ fn chat_test_payload_serializes_expected_keys() {
     assert_eq!(json["provider"], "openai-compatible");
     assert_eq!(json["model"], "gpt-test");
     assert_eq!(json["message"], "ok");
+}
+
+#[test]
+fn local_embedding_model_payload_serializes_expected_keys() {
+    let payload = LocalEmbeddingModelPayload {
+        id: "intfloat/multilingual-e5-small".to_string(),
+        label: "Multilingual E5 Small".to_string(),
+        recommended: true,
+        installed: false,
+        downloaded_bytes: 0,
+        total_bytes: Some(487_352_505),
+        selected: true,
+    };
+
+    let json = serde_json::to_value(payload).unwrap();
+    let keys: std::collections::BTreeSet<_> = json
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect();
+
+    assert_eq!(
+        keys,
+        std::collections::BTreeSet::from([
+            "downloaded_bytes",
+            "id",
+            "installed",
+            "label",
+            "recommended",
+            "selected",
+            "total_bytes",
+        ])
+    );
+    assert_eq!(json["id"], "intfloat/multilingual-e5-small");
+    assert_eq!(json["label"], "Multilingual E5 Small");
+    assert_eq!(json["recommended"], true);
+    assert_eq!(json["installed"], false);
+    assert_eq!(json["downloaded_bytes"], 0);
+    assert_eq!(json["total_bytes"], 487_352_505);
+    assert_eq!(json["selected"], true);
+}
+
+#[test]
+fn local_embedding_models_payload_serializes_expected_keys() {
+    let payload = LocalEmbeddingModelsPayload {
+        provider: "local-fastembed".to_string(),
+        selected_model: Some("intfloat/multilingual-e5-small".to_string()),
+        cache_dir: "C:/cache/fastembed-cache".to_string(),
+        models: vec![LocalEmbeddingModelPayload {
+            id: "intfloat/multilingual-e5-small".to_string(),
+            label: "Multilingual E5 Small".to_string(),
+            recommended: true,
+            installed: true,
+            downloaded_bytes: 1024,
+            total_bytes: Some(487_352_505),
+            selected: true,
+        }],
+    };
+
+    let json = serde_json::to_value(payload).unwrap();
+    let keys: std::collections::BTreeSet<_> = json
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect();
+
+    assert_eq!(
+        keys,
+        std::collections::BTreeSet::from(["cache_dir", "models", "provider", "selected_model"])
+    );
+    assert_eq!(json["provider"], "local-fastembed");
+    assert_eq!(json["selected_model"], "intfloat/multilingual-e5-small");
+    assert_eq!(json["cache_dir"], "C:/cache/fastembed-cache");
+    assert!(json["models"].is_array());
+    assert_eq!(json["models"][0]["installed"], true);
+    assert_eq!(json["models"][0]["total_bytes"], 487_352_505);
+}
+
+#[test]
+fn local_embedding_model_install_progress_payload_serializes_expected_keys() {
+    let payload = LocalEmbeddingModelInstallProgressPayload {
+        model_id: "intfloat/multilingual-e5-small".to_string(),
+        installed: false,
+        downloaded_bytes: 2048,
+        total_bytes: Some(487_352_505),
+    };
+
+    let json = serde_json::to_value(payload).unwrap();
+    let keys: std::collections::BTreeSet<_> = json
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect();
+
+    assert_eq!(
+        keys,
+        std::collections::BTreeSet::from([
+            "downloaded_bytes",
+            "installed",
+            "model_id",
+            "total_bytes",
+        ])
+    );
+    assert_eq!(json["model_id"], "intfloat/multilingual-e5-small");
+    assert_eq!(json["installed"], false);
+    assert_eq!(json["downloaded_bytes"], 2048);
+    assert_eq!(json["total_bytes"], 487_352_505);
 }
 
 #[test]
@@ -740,6 +922,7 @@ fn repository_detail_payload_serializes_expected_keys() {
         has_pages: true,
         analysis_status: "ready".to_string(),
         ai_summary: Some("Rust desktop framework".to_string()),
+        analysis_updated_at_ts: Some(1_776_800_123),
         quality_score: Some(8),
         activity_score: Some(9),
         risk_level: Some("low".to_string()),
@@ -755,6 +938,7 @@ fn repository_detail_payload_serializes_expected_keys() {
             "activity_score",
             "ai_summary",
             "analysis_status",
+            "analysis_updated_at_ts",
             "archived",
             "created_at",
             "default_branch",
@@ -791,12 +975,31 @@ fn repository_detail_payload_serializes_expected_keys() {
     assert_eq!(json["full_name"], "tauri-apps/tauri");
     assert_eq!(json["analysis_status"], "ready");
     assert_eq!(json["ai_summary"], "Rust desktop framework");
+    assert_eq!(json["analysis_updated_at_ts"], 1_776_800_123);
 }
 
 #[tokio::test]
 async fn dashboard_helper_returns_usage_totals_from_storage() {
     let db = Db::in_memory().await.unwrap();
     let account_id = db.upsert_account("octo", "token").await.unwrap();
+    db.upsert_settings(SettingsInput {
+        github_client_id: None,
+        github_client_secret: None,
+        github_token: Some("token".to_string()),
+        active_account_id: Some(account_id),
+        chat_provider: None,
+        chat_base_url: None,
+        chat_api_key: None,
+        chat_model: None,
+        embedding_provider: None,
+        embedding_base_url: None,
+        embedding_api_key: None,
+        embedding_model: None,
+        input_price_per_million: None,
+        output_price_per_million: None,
+    })
+    .await
+    .unwrap();
     let repository_id = db
         .upsert_repository(sample_repository_input(
             account_id,
@@ -859,6 +1062,24 @@ async fn dashboard_helper_scopes_account_fields_to_current_account() {
     let db = Db::in_memory().await.unwrap();
     let first_account_id = db.upsert_account("first", "token-1").await.unwrap();
     let second_account_id = db.upsert_account("second", "token-2").await.unwrap();
+    db.upsert_settings(SettingsInput {
+        github_client_id: None,
+        github_client_secret: None,
+        github_token: Some("token-2".to_string()),
+        active_account_id: Some(second_account_id),
+        chat_provider: None,
+        chat_base_url: None,
+        chat_api_key: None,
+        chat_model: None,
+        embedding_provider: None,
+        embedding_base_url: None,
+        embedding_api_key: None,
+        embedding_model: None,
+        input_price_per_million: None,
+        output_price_per_million: None,
+    })
+    .await
+    .unwrap();
 
     let first_repository_id = db
         .upsert_repository(sample_repository_input(
@@ -939,9 +1160,73 @@ async fn dashboard_helper_scopes_account_fields_to_current_account() {
 }
 
 #[tokio::test]
+async fn dashboard_failed_tasks_exclude_other_accounts_failed_repository_tasks() {
+    let db = Db::in_memory().await.unwrap();
+    let alpha_id = db.upsert_account("alpha", "token-alpha").await.unwrap();
+    let beta_id = db.upsert_account("beta", "token-beta").await.unwrap();
+    db.upsert_settings(SettingsInput {
+        github_client_id: None,
+        github_client_secret: None,
+        github_token: Some("token-alpha".to_string()),
+        active_account_id: Some(alpha_id),
+        chat_provider: None,
+        chat_base_url: None,
+        chat_api_key: None,
+        chat_model: None,
+        embedding_provider: None,
+        embedding_base_url: None,
+        embedding_api_key: None,
+        embedding_model: None,
+        input_price_per_million: None,
+        output_price_per_million: None,
+    })
+    .await
+    .unwrap();
+
+    let beta_repository_id = db
+        .upsert_repository(sample_repository_input(beta_id, 201, "beta", "leaky-repo"))
+        .await
+        .unwrap();
+    let beta_failed_task_id = db
+        .enqueue_task(NewTask {
+            kind: TaskKind::AnalyzeRepo,
+            payload: serde_json::json!({ "repository_id": beta_repository_id }),
+        })
+        .await
+        .unwrap();
+    db.claim_task(beta_failed_task_id).await.unwrap();
+    db.mark_task_failed(beta_failed_task_id, "beta repo analysis failed")
+        .await
+        .unwrap();
+
+    let payload = load_dashboard_payload(&db).await.unwrap();
+
+    assert_eq!(payload.github_login.as_deref(), Some("alpha"));
+    assert_eq!(payload.failed_tasks_count, 0);
+}
+
+#[tokio::test]
 async fn dashboard_reports_last_sync_even_when_current_account_has_zero_stars() {
     let db = Db::in_memory().await.unwrap();
     let account_id = db.upsert_account("octo", "token").await.unwrap();
+    db.upsert_settings(SettingsInput {
+        github_client_id: None,
+        github_client_secret: None,
+        github_token: Some("token".to_string()),
+        active_account_id: Some(account_id),
+        chat_provider: None,
+        chat_base_url: None,
+        chat_api_key: None,
+        chat_model: None,
+        embedding_provider: None,
+        embedding_base_url: None,
+        embedding_api_key: None,
+        embedding_model: None,
+        input_price_per_million: None,
+        output_price_per_million: None,
+    })
+    .await
+    .unwrap();
     let repository_id = db
         .upsert_repository(sample_repository_input(account_id, 101, "octo", "old-star"))
         .await
@@ -967,10 +1252,154 @@ async fn dashboard_reports_last_sync_even_when_current_account_has_zero_stars() 
 }
 
 #[tokio::test]
+async fn dashboard_uses_explicit_active_account_not_latest_updated_account() {
+    let db = Db::in_memory().await.unwrap();
+    let alpha_id = db.upsert_account("alpha", "token-alpha").await.unwrap();
+    let beta_id = db.upsert_account("beta", "token-beta").await.unwrap();
+
+    db.upsert_settings(SettingsInput {
+        github_client_id: None,
+        github_client_secret: None,
+        github_token: Some("token-alpha".to_string()),
+        active_account_id: Some(alpha_id),
+        chat_provider: None,
+        chat_base_url: None,
+        chat_api_key: None,
+        chat_model: None,
+        embedding_provider: None,
+        embedding_base_url: None,
+        embedding_api_key: None,
+        embedding_model: None,
+        input_price_per_million: None,
+        output_price_per_million: None,
+    })
+    .await
+    .unwrap();
+
+    sqlx::query("UPDATE accounts SET updated_at = CURRENT_TIMESTAMP WHERE id = ?1")
+        .bind(beta_id)
+        .execute(db.pool())
+        .await
+        .unwrap();
+
+    let payload = load_dashboard_payload(&db).await.unwrap();
+
+    assert_eq!(payload.github_login.as_deref(), Some("alpha"));
+}
+
+#[tokio::test]
+async fn dashboard_and_task_center_are_empty_without_active_account() {
+    let db = Db::in_memory().await.unwrap();
+    let account_id = db.upsert_account("alpha", "token-alpha").await.unwrap();
+    db.upsert_settings(SettingsInput {
+        github_client_id: None,
+        github_client_secret: None,
+        github_token: Some("token-alpha".to_string()),
+        active_account_id: None,
+        chat_provider: None,
+        chat_base_url: None,
+        chat_api_key: None,
+        chat_model: None,
+        embedding_provider: None,
+        embedding_base_url: None,
+        embedding_api_key: None,
+        embedding_model: None,
+        input_price_per_million: None,
+        output_price_per_million: None,
+    })
+    .await
+    .unwrap();
+
+    let repository_id = db
+        .upsert_repository(sample_repository_input(account_id, 101, "alpha", "one"))
+        .await
+        .unwrap();
+    let task_id = db
+        .enqueue_task(NewTask {
+            kind: TaskKind::AnalyzeRepo,
+            payload: serde_json::json!({ "repository_id": repository_id }),
+        })
+        .await
+        .unwrap();
+    db.claim_task(task_id).await.unwrap();
+
+    let completed_task_id = db
+        .enqueue_task(NewTask {
+            kind: TaskKind::BuildRepoVectorIndex,
+            payload: serde_json::json!({ "repository_id": repository_id }),
+        })
+        .await
+        .unwrap();
+    db.claim_task(completed_task_id).await.unwrap();
+    db.mark_task_succeeded(completed_task_id).await.unwrap();
+    sqlx::query(
+        "UPDATE tasks SET completed_at = datetime('now', '-2 hours'), updated_at = datetime('now', '-2 hours') WHERE id = ?1",
+    )
+    .bind(completed_task_id)
+    .execute(db.pool())
+    .await
+    .unwrap();
+
+    let failed_task_id = db
+        .enqueue_task(NewTask {
+            kind: TaskKind::AnalyzeRepo,
+            payload: serde_json::json!({ "repository_id": repository_id }),
+        })
+        .await
+        .unwrap();
+    db.claim_task(failed_task_id).await.unwrap();
+    db.mark_task_failed(failed_task_id, "repo analysis failed")
+        .await
+        .unwrap();
+
+    let dashboard = load_dashboard_payload(&db).await.unwrap();
+    let task_center = get_task_center_payload(
+        &db,
+        TaskCenterInput {
+            filter: "all".to_string(),
+        },
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(dashboard.github_login, None);
+    assert_eq!(dashboard.repositories_count, 0);
+    assert_eq!(dashboard.running_repositories_count, 0);
+    assert_eq!(dashboard.pending_repositories_count, 0);
+    assert_eq!(dashboard.failed_repositories_count, 0);
+    assert_eq!(dashboard.failed_tasks_count, 0);
+    assert_eq!(dashboard.recent_completed_tasks_count, 0);
+
+    assert_eq!(task_center.overview.running_count, 0);
+    assert_eq!(task_center.overview.pending_count, 0);
+    assert_eq!(task_center.overview.failed_count, 0);
+    assert_eq!(task_center.overview.completed_recent_count, 0);
+    assert!(task_center.items.is_empty());
+}
+
+#[tokio::test]
 async fn repository_browse_detail_and_finder_scope_to_current_account() {
     let db = Db::in_memory().await.unwrap();
     let first_account_id = db.upsert_account("first", "token-1").await.unwrap();
     let second_account_id = db.upsert_account("second", "token-2").await.unwrap();
+    db.upsert_settings(SettingsInput {
+        github_client_id: None,
+        github_client_secret: None,
+        github_token: Some("token-2".to_string()),
+        active_account_id: Some(second_account_id),
+        chat_provider: None,
+        chat_base_url: None,
+        chat_api_key: None,
+        chat_model: None,
+        embedding_provider: None,
+        embedding_base_url: None,
+        embedding_api_key: None,
+        embedding_model: None,
+        input_price_per_million: None,
+        output_price_per_million: None,
+    })
+    .await
+    .unwrap();
 
     let mut legacy_repo = sample_repository_input(first_account_id, 101, "first", "legacy-ui");
     legacy_repo.description = Some("React UI component library from the old account".to_string());
@@ -1039,6 +1468,24 @@ async fn repository_browse_detail_and_finder_scope_to_current_account() {
 async fn repository_detail_helper_hydrates_repository_and_analysis_metadata() {
     let db = Db::in_memory().await.unwrap();
     let account_id = db.upsert_account("octo", "token").await.unwrap();
+    db.upsert_settings(SettingsInput {
+        github_client_id: None,
+        github_client_secret: None,
+        github_token: Some("token".to_string()),
+        active_account_id: Some(account_id),
+        chat_provider: None,
+        chat_base_url: None,
+        chat_api_key: None,
+        chat_model: None,
+        embedding_provider: None,
+        embedding_base_url: None,
+        embedding_api_key: None,
+        embedding_model: None,
+        input_price_per_million: None,
+        output_price_per_million: None,
+    })
+    .await
+    .unwrap();
     let repository_id = db
         .upsert_repository(sample_repository_input(
             account_id,
@@ -1075,7 +1522,25 @@ async fn repository_detail_helper_hydrates_repository_and_analysis_metadata() {
 #[tokio::test]
 async fn detail_and_analyze_helpers_error_when_repository_is_missing() {
     let db = Db::in_memory().await.unwrap();
-    db.upsert_account("octo", "token").await.unwrap();
+    let account_id = db.upsert_account("octo", "token").await.unwrap();
+    db.upsert_settings(SettingsInput {
+        github_client_id: None,
+        github_client_secret: None,
+        github_token: Some("token".to_string()),
+        active_account_id: Some(account_id),
+        chat_provider: None,
+        chat_base_url: None,
+        chat_api_key: None,
+        chat_model: None,
+        embedding_provider: None,
+        embedding_base_url: None,
+        embedding_api_key: None,
+        embedding_model: None,
+        input_price_per_million: None,
+        output_price_per_million: None,
+    })
+    .await
+    .unwrap();
 
     let detail_error = get_repository_detail_payload(&db, 999).await.unwrap_err();
     let analyze_error = analyze_repository_payload(&db, 999).await.unwrap_err();
@@ -1089,12 +1554,80 @@ async fn detail_and_analyze_helpers_error_when_repository_is_missing() {
 }
 
 #[tokio::test]
+async fn analyze_repository_helper_enqueues_analysis_without_running_ai_inline() {
+    let db = Db::in_memory().await.unwrap();
+    let account_id = db.upsert_account("octo", "token").await.unwrap();
+    db.upsert_settings(SettingsInput {
+        github_client_id: None,
+        github_client_secret: None,
+        github_token: Some("token".to_string()),
+        active_account_id: Some(account_id),
+        chat_provider: None,
+        chat_base_url: None,
+        chat_api_key: None,
+        chat_model: None,
+        embedding_provider: None,
+        embedding_base_url: None,
+        embedding_api_key: None,
+        embedding_model: None,
+        input_price_per_million: None,
+        output_price_per_million: None,
+    })
+    .await
+    .unwrap();
+    let repository_id = db
+        .upsert_repository(sample_repository_input(
+            account_id,
+            101,
+            "octo",
+            "startools",
+        ))
+        .await
+        .unwrap();
+
+    let payload = analyze_repository_payload(&db, repository_id)
+        .await
+        .unwrap();
+
+    assert!(!payload.analyzed);
+    assert_eq!(payload.repository_id, Some(repository_id));
+    assert_eq!(
+        payload.repository_full_name.as_deref(),
+        Some("octo/startools")
+    );
+    assert_eq!(payload.message, "Repository analysis queued.");
+    assert!(db.get_repo_analysis(repository_id).await.unwrap().is_none());
+
+    let task_center = get_task_center_payload(
+        &db,
+        TaskCenterInput {
+            filter: "all".to_string(),
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(task_center.overview.pending_count, 1);
+    assert_eq!(task_center.items[0].task_kind, "analyze_repo");
+    assert_eq!(task_center.items[0].repository_id, Some(repository_id));
+
+    let task = db
+        .claim_next_task_of_kinds(&[TaskKind::AnalyzeRepo])
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(task.payload["repository_id"], repository_id);
+    assert_eq!(task.payload["refresh_repository_metadata"], true);
+    assert_eq!(task.payload["force_vector_reindex"], true);
+}
+
+#[tokio::test]
 async fn settings_helper_ignores_blank_token_and_preserves_models() {
     let db = Db::in_memory().await.unwrap();
     db.upsert_settings(SettingsInput {
         github_client_id: None,
         github_client_secret: None,
         github_token: Some("   ".to_string()),
+        active_account_id: None,
         chat_provider: Some("openai-compatible".to_string()),
         chat_base_url: None,
         chat_api_key: None,
@@ -1128,12 +1661,123 @@ async fn settings_helper_ignores_blank_token_and_preserves_models() {
 }
 
 #[tokio::test]
+async fn settings_payload_only_reports_github_configured_when_token_and_active_account_are_present()
+{
+    let db = Db::in_memory().await.unwrap();
+    let account_id = db.upsert_account("alpha", "token-alpha").await.unwrap();
+
+    db.upsert_settings(SettingsInput {
+        github_client_id: None,
+        github_client_secret: None,
+        github_token: Some("token-alpha".to_string()),
+        active_account_id: None,
+        chat_provider: None,
+        chat_base_url: None,
+        chat_api_key: None,
+        chat_model: None,
+        embedding_provider: None,
+        embedding_base_url: None,
+        embedding_api_key: None,
+        embedding_model: None,
+        input_price_per_million: None,
+        output_price_per_million: None,
+    })
+    .await
+    .unwrap();
+
+    let payload = load_settings_payload(&db).await.unwrap();
+    assert!(!payload.github_configured);
+
+    db.upsert_settings(SettingsInput {
+        github_client_id: None,
+        github_client_secret: None,
+        github_token: Some("token-alpha".to_string()),
+        active_account_id: Some(account_id),
+        chat_provider: None,
+        chat_base_url: None,
+        chat_api_key: None,
+        chat_model: None,
+        embedding_provider: None,
+        embedding_base_url: None,
+        embedding_api_key: None,
+        embedding_model: None,
+        input_price_per_million: None,
+        output_price_per_million: None,
+    })
+    .await
+    .unwrap();
+
+    let payload = load_settings_payload(&db).await.unwrap();
+    assert!(payload.github_configured);
+}
+
+#[tokio::test]
+async fn settings_helper_clears_missing_active_account_reference() {
+    let db = Db::in_memory().await.unwrap();
+    db.upsert_settings(SettingsInput {
+        github_client_id: None,
+        github_client_secret: None,
+        github_token: Some("token-alpha".to_string()),
+        active_account_id: Some(999),
+        chat_provider: None,
+        chat_base_url: None,
+        chat_api_key: None,
+        chat_model: None,
+        embedding_provider: None,
+        embedding_base_url: None,
+        embedding_api_key: None,
+        embedding_model: None,
+        input_price_per_million: None,
+        output_price_per_million: None,
+    })
+    .await
+    .unwrap();
+
+    let payload = load_settings_payload(&db).await.unwrap();
+
+    assert!(!payload.github_configured);
+
+    let settings = db.get_settings().await.unwrap().unwrap();
+    assert_eq!(settings.github_token.as_deref(), Some("token-alpha"));
+    assert_eq!(settings.active_account_id, None);
+}
+
+#[tokio::test]
+async fn settings_helper_returns_chat_api_key_for_local_reveal() {
+    let db = Db::in_memory().await.unwrap();
+    db.upsert_settings(SettingsInput {
+        github_client_id: None,
+        github_client_secret: None,
+        github_token: None,
+        active_account_id: None,
+        chat_provider: Some("openai-compatible".to_string()),
+        chat_base_url: Some("https://api.example.test/v1".to_string()),
+        chat_api_key: Some("sk-local-chat".to_string()),
+        chat_model: Some("gpt-4.1-mini".to_string()),
+        embedding_provider: Some("local-fastembed".to_string()),
+        embedding_base_url: None,
+        embedding_api_key: None,
+        embedding_model: Some("intfloat/multilingual-e5-small".to_string()),
+        input_price_per_million: None,
+        output_price_per_million: None,
+    })
+    .await
+    .unwrap();
+
+    let payload = load_settings_payload(&db).await.unwrap();
+    let json = serde_json::to_value(payload).unwrap();
+
+    assert_eq!(json["chat_api_key"], "sk-local-chat");
+}
+
+#[tokio::test]
 async fn settings_helper_marks_local_fastembed_as_configured_without_api_key() {
     let db = Db::in_memory().await.unwrap();
     db.upsert_settings(SettingsInput {
         github_client_id: None,
         github_client_secret: None,
         github_token: None,
+        active_account_id: None,
         chat_provider: Some("openai-compatible".to_string()),
         chat_base_url: None,
         chat_api_key: Some("chat-key".to_string()),
@@ -1168,6 +1812,7 @@ async fn settings_helper_does_not_mark_unsupported_local_fastembed_model_as_conf
         github_client_id: None,
         github_client_secret: None,
         github_token: None,
+        active_account_id: None,
         chat_provider: None,
         chat_base_url: None,
         chat_api_key: None,
@@ -1202,6 +1847,7 @@ async fn settings_helper_includes_runtime_storage_usage_telemetry() {
         github_client_id: None,
         github_client_secret: None,
         github_token: None,
+        active_account_id: None,
         chat_provider: Some("openai-compatible".to_string()),
         chat_base_url: None,
         chat_api_key: Some("chat-key".to_string()),
@@ -1243,6 +1889,503 @@ async fn settings_helper_includes_runtime_storage_usage_telemetry() {
 }
 
 #[tokio::test]
+async fn settings_helper_marks_local_embedding_ready_when_model_cache_exists() {
+    let app_data_dir = unique_temp_path("local-ready-app-data");
+    let local_embedding_data_dir = app_data_dir.join("startools-data");
+    write_runtime_catalog(
+        &local_embedding_data_dir,
+        r#"{"models":[{"id":"intfloat/multilingual-e5-small","label":"Multilingual E5 Small","recommended":true}]}"#,
+    );
+    let account_paths = ensure_account_storage_initialized(&app_data_dir, "1000001")
+        .await
+        .unwrap();
+    let blobs_dir = local_embedding_cache_dir_from_data_dir(&local_embedding_data_dir)
+        .join("models--intfloat--multilingual-e5-small")
+        .join("blobs");
+    let db = Db::in_memory().await.unwrap();
+    db.upsert_settings(SettingsInput {
+        github_client_id: None,
+        github_client_secret: None,
+        github_token: None,
+        active_account_id: None,
+        chat_provider: Some("openai-compatible".to_string()),
+        chat_base_url: None,
+        chat_api_key: Some("chat-key".to_string()),
+        chat_model: Some("gpt-4.1-mini".to_string()),
+        embedding_provider: Some("local-fastembed".to_string()),
+        embedding_base_url: None,
+        embedding_api_key: None,
+        embedding_model: Some("intfloat/multilingual-e5-small".to_string()),
+        input_price_per_million: None,
+        output_price_per_million: None,
+    })
+    .await
+    .unwrap();
+    fs::create_dir_all(&blobs_dir).unwrap();
+    fs::create_dir_all(
+        blobs_dir
+            .parent()
+            .unwrap()
+            .join("snapshots")
+            .join("revision-1"),
+    )
+    .unwrap();
+    fs::write(
+        blobs_dir
+            .parent()
+            .unwrap()
+            .join("snapshots")
+            .join("revision-1")
+            .join("model.onnx"),
+        vec![3_u8; 7],
+    )
+    .unwrap();
+    fs::write(&account_paths.sqlite_path, vec![1_u8; 11]).unwrap();
+    fs::write(blobs_dir.join("part-1"), vec![2_u8; 7]).unwrap();
+
+    let payload = load_settings_payload_with_storage_paths_and_local_embedding_data_dir(
+        &db,
+        &account_paths.sqlite_path.to_string_lossy(),
+        &account_paths.vector_path.to_string_lossy(),
+        &local_embedding_data_dir,
+    )
+    .await
+    .unwrap();
+
+    assert!(payload.embedding_configured);
+    assert!(payload.local_embedding_ready);
+
+    fs::remove_dir_all(app_data_dir).unwrap();
+}
+
+#[tokio::test]
+async fn settings_helper_marks_removed_runtime_model_as_not_ready() {
+    let app_data_dir = unique_temp_path("local-not-ready-app-data");
+    let local_embedding_data_dir = app_data_dir.join("startools-data");
+    write_runtime_catalog(
+        &local_embedding_data_dir,
+        r#"{"models":[{"id":"BAAI/bge-m3","label":"BGE M3","recommended":true}]}"#,
+    );
+    let account_paths = ensure_account_storage_initialized(&app_data_dir, "1000001")
+        .await
+        .unwrap();
+    let blobs_dir = local_embedding_cache_dir_from_data_dir(&local_embedding_data_dir)
+        .join("models--intfloat--multilingual-e5-small")
+        .join("blobs");
+    let db = Db::in_memory().await.unwrap();
+    db.upsert_settings(SettingsInput {
+        github_client_id: None,
+        github_client_secret: None,
+        github_token: None,
+        active_account_id: None,
+        chat_provider: Some("openai-compatible".to_string()),
+        chat_base_url: None,
+        chat_api_key: Some("chat-key".to_string()),
+        chat_model: Some("gpt-4.1-mini".to_string()),
+        embedding_provider: Some("local-fastembed".to_string()),
+        embedding_base_url: None,
+        embedding_api_key: None,
+        embedding_model: Some("intfloat/multilingual-e5-small".to_string()),
+        input_price_per_million: None,
+        output_price_per_million: None,
+    })
+    .await
+    .unwrap();
+    fs::create_dir_all(&blobs_dir).unwrap();
+    fs::write(&account_paths.sqlite_path, vec![1_u8; 11]).unwrap();
+    fs::write(blobs_dir.join("part-1"), vec![2_u8; 7]).unwrap();
+
+    let payload = load_settings_payload_with_storage_paths_and_local_embedding_data_dir(
+        &db,
+        &account_paths.sqlite_path.to_string_lossy(),
+        &account_paths.vector_path.to_string_lossy(),
+        &local_embedding_data_dir,
+    )
+    .await
+    .unwrap();
+
+    assert!(payload.embedding_configured);
+    assert!(!payload.local_embedding_ready);
+
+    fs::remove_dir_all(app_data_dir).unwrap();
+}
+
+#[tokio::test]
+async fn save_settings_rejects_uninstalled_local_embedding_model() {
+    let root = unique_temp_path("save-local-uninstalled");
+    let local_embedding_data_dir = root.join("startools-data");
+    write_runtime_catalog(
+        &local_embedding_data_dir,
+        r#"{"models":[{"id":"intfloat/multilingual-e5-small","label":"Multilingual E5 Small","recommended":true}]}"#,
+    );
+    let sqlite_path = root.join("app.sqlite");
+    let vector_path = root.join("vectors");
+    let db = Db::in_memory().await.unwrap();
+
+    let error = save_settings_payload_with_storage_paths_and_local_embedding_data_dir(
+        &db,
+        &sqlite_path.to_string_lossy(),
+        &vector_path.to_string_lossy(),
+        &local_embedding_data_dir,
+        SettingsInput {
+            github_client_id: None,
+            github_client_secret: None,
+            github_token: None,
+            active_account_id: None,
+            chat_provider: Some("openai-compatible".to_string()),
+            chat_base_url: None,
+            chat_api_key: Some("chat-key".to_string()),
+            chat_model: Some("gpt-4.1-mini".to_string()),
+            embedding_provider: Some("local-fastembed".to_string()),
+            embedding_base_url: None,
+            embedding_api_key: None,
+            embedding_model: Some("intfloat/multilingual-e5-small".to_string()),
+            input_price_per_million: None,
+            output_price_per_million: None,
+        },
+    )
+    .await
+    .unwrap_err();
+
+    assert!(error
+        .to_string()
+        .contains("must be installed before it can be selected"));
+
+    let _ = fs::remove_dir_all(root);
+}
+
+#[tokio::test]
+async fn save_settings_accepts_installed_local_embedding_model() {
+    let root = unique_temp_path("save-local-installed");
+    let local_embedding_data_dir = root.join("startools-data");
+    write_runtime_catalog(
+        &local_embedding_data_dir,
+        r#"{"models":[{"id":"intfloat/multilingual-e5-small","label":"Multilingual E5 Small","recommended":true}]}"#,
+    );
+    let sqlite_path = root.join("app.sqlite");
+    let vector_path = root.join("vectors");
+    let blobs_dir = local_embedding_cache_dir_from_data_dir(&local_embedding_data_dir)
+        .join("models--intfloat--multilingual-e5-small")
+        .join("blobs");
+    fs::create_dir_all(&blobs_dir).unwrap();
+    fs::create_dir_all(
+        blobs_dir
+            .parent()
+            .unwrap()
+            .join("snapshots")
+            .join("revision-1"),
+    )
+    .unwrap();
+    fs::write(
+        blobs_dir
+            .parent()
+            .unwrap()
+            .join("snapshots")
+            .join("revision-1")
+            .join("model.onnx"),
+        vec![3_u8; 7],
+    )
+    .unwrap();
+    fs::write(blobs_dir.join("part-1"), vec![2_u8; 7]).unwrap();
+    let db = Db::in_memory().await.unwrap();
+
+    let payload = save_settings_payload_with_storage_paths_and_local_embedding_data_dir(
+        &db,
+        &sqlite_path.to_string_lossy(),
+        &vector_path.to_string_lossy(),
+        &local_embedding_data_dir,
+        SettingsInput {
+            github_client_id: None,
+            github_client_secret: None,
+            github_token: None,
+            active_account_id: None,
+            chat_provider: Some("openai-compatible".to_string()),
+            chat_base_url: None,
+            chat_api_key: Some("chat-key".to_string()),
+            chat_model: Some("gpt-4.1-mini".to_string()),
+            embedding_provider: Some("local-fastembed".to_string()),
+            embedding_base_url: None,
+            embedding_api_key: None,
+            embedding_model: Some("intfloat/multilingual-e5-small".to_string()),
+            input_price_per_million: None,
+            output_price_per_million: None,
+        },
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(
+        payload.embedding_model.as_deref(),
+        Some("intfloat/multilingual-e5-small")
+    );
+    assert!(payload.local_embedding_ready);
+
+    let _ = fs::remove_dir_all(root);
+}
+
+#[tokio::test]
+async fn saving_different_local_embedding_model_starts_vector_rebuild() {
+    let root = unique_temp_path("save-local-rebuild");
+    let local_embedding_data_dir = root.join("startools-data");
+    write_runtime_catalog(
+        &local_embedding_data_dir,
+        r#"{"models":[{"id":"intfloat/multilingual-e5-small","label":"Multilingual E5 Small","recommended":true},{"id":"intfloat/multilingual-e5-base","label":"Multilingual E5 Base","recommended":false}]}"#,
+    );
+    seed_installed_local_model(&local_embedding_data_dir, "intfloat/multilingual-e5-small");
+    seed_installed_local_model(&local_embedding_data_dir, "intfloat/multilingual-e5-base");
+
+    let controller_db = Db::controller_in_memory().await.unwrap();
+    controller_db
+        .upsert_settings(SettingsInput {
+            github_client_id: None,
+            github_client_secret: None,
+            github_token: None,
+            active_account_id: None,
+            chat_provider: Some("openai-compatible".to_string()),
+            chat_base_url: None,
+            chat_api_key: Some("chat-key".to_string()),
+            chat_model: Some("gpt-4.1-mini".to_string()),
+            embedding_provider: Some("local-fastembed".to_string()),
+            embedding_base_url: None,
+            embedding_api_key: None,
+            embedding_model: Some("intfloat/multilingual-e5-small".to_string()),
+            input_price_per_million: None,
+            output_price_per_million: None,
+        })
+        .await
+        .unwrap();
+    let controller_account_id = 1;
+    let account_db = Db::in_memory().await.unwrap();
+    let account_id = account_db.upsert_account("octo", "token").await.unwrap();
+    for github_id in [101, 102] {
+        let repository_id = account_db
+            .upsert_repository(sample_repository_input(
+                account_id, github_id, "octo", "repo",
+            ))
+            .await
+            .unwrap();
+        account_db
+            .upsert_repo_analysis(repository_id, &sample_output("Indexed repository", 90))
+            .await
+            .unwrap();
+    }
+
+    let state = AppState::with_mounted_account(
+        controller_db.clone(),
+        root.join("controller.sqlite").to_string_lossy(),
+        MountedAccountState::new(
+            controller_db.clone(),
+            controller_account_id,
+            account_db.clone(),
+            root.join("accounts/1000001/app.sqlite").to_string_lossy(),
+            root.join("accounts/1000001/vectors").to_string_lossy(),
+        ),
+    )
+    .with_local_embedding_data_dir(local_embedding_data_dir.clone());
+
+    let payload = save_settings_payload_for_state(
+        &state,
+        SettingsInput {
+            github_client_id: None,
+            github_client_secret: None,
+            github_token: None,
+            active_account_id: None,
+            chat_provider: None,
+            chat_base_url: None,
+            chat_api_key: None,
+            chat_model: None,
+            embedding_provider: Some("local-fastembed".to_string()),
+            embedding_base_url: None,
+            embedding_api_key: None,
+            embedding_model: Some("intfloat/multilingual-e5-base".to_string()),
+            input_price_per_million: None,
+            output_price_per_million: None,
+        },
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(payload.vector_index.status, "rebuilding");
+    assert_eq!(
+        payload.vector_index.embedding_model.as_deref(),
+        Some("intfloat/multilingual-e5-base")
+    );
+    assert_eq!(payload.vector_index.total_repositories, 2);
+
+    let (pending_count,): (i64,) = sqlx::query_as(
+        r#"SELECT COUNT(*)
+        FROM tasks
+        WHERE kind = 'build_repo_vector_index'
+          AND status = 'pending'
+          AND json_extract(payload_json, '$.embedding_provider') = 'local-fastembed'
+          AND json_extract(payload_json, '$.embedding_model') = 'intfloat/multilingual-e5-base'
+          AND json_extract(payload_json, '$.force') = 1"#,
+    )
+    .fetch_one(account_db.pool())
+    .await
+    .unwrap();
+    assert_eq!(pending_count, 2);
+
+    let _ = fs::remove_dir_all(root);
+}
+
+#[tokio::test]
+async fn saving_embedding_model_is_rejected_while_vector_rebuild_is_running() {
+    let root = unique_temp_path("save-local-rebuild-locked");
+    let local_embedding_data_dir = root.join("startools-data");
+    write_runtime_catalog(
+        &local_embedding_data_dir,
+        r#"{"models":[{"id":"intfloat/multilingual-e5-small","label":"Multilingual E5 Small","recommended":true},{"id":"intfloat/multilingual-e5-base","label":"Multilingual E5 Base","recommended":false}]}"#,
+    );
+    seed_installed_local_model(&local_embedding_data_dir, "intfloat/multilingual-e5-base");
+
+    let controller_db = Db::controller_in_memory().await.unwrap();
+    controller_db
+        .upsert_settings(SettingsInput {
+            github_client_id: None,
+            github_client_secret: None,
+            github_token: None,
+            active_account_id: None,
+            chat_provider: None,
+            chat_base_url: None,
+            chat_api_key: None,
+            chat_model: None,
+            embedding_provider: Some("local-fastembed".to_string()),
+            embedding_base_url: None,
+            embedding_api_key: None,
+            embedding_model: Some("intfloat/multilingual-e5-small".to_string()),
+            input_price_per_million: None,
+            output_price_per_million: None,
+        })
+        .await
+        .unwrap();
+    let controller_account_id = 1;
+    let account_db = Db::in_memory().await.unwrap();
+    account_db
+        .upsert_vector_index_state(VectorIndexStateInput {
+            embedding_provider: "local-fastembed".to_string(),
+            embedding_model: "intfloat/multilingual-e5-small".to_string(),
+            status: VectorIndexStatus::Rebuilding,
+            total_repositories: 2,
+            indexed_repositories: 1,
+            last_error: None,
+        })
+        .await
+        .unwrap();
+    let state = AppState::with_mounted_account(
+        controller_db.clone(),
+        root.join("controller.sqlite").to_string_lossy(),
+        MountedAccountState::new(
+            controller_db.clone(),
+            controller_account_id,
+            account_db,
+            root.join("accounts/1000001/app.sqlite").to_string_lossy(),
+            root.join("accounts/1000001/vectors").to_string_lossy(),
+        ),
+    )
+    .with_local_embedding_data_dir(local_embedding_data_dir.clone());
+
+    let error = save_settings_payload_for_state(
+        &state,
+        SettingsInput {
+            github_client_id: None,
+            github_client_secret: None,
+            github_token: None,
+            active_account_id: None,
+            chat_provider: None,
+            chat_base_url: None,
+            chat_api_key: None,
+            chat_model: None,
+            embedding_provider: Some("local-fastembed".to_string()),
+            embedding_base_url: None,
+            embedding_api_key: None,
+            embedding_model: Some("intfloat/multilingual-e5-base".to_string()),
+            input_price_per_million: None,
+            output_price_per_million: None,
+        },
+    )
+    .await
+    .unwrap_err();
+
+    assert!(error
+        .to_string()
+        .contains("vector index rebuild is running"));
+
+    let _ = fs::remove_dir_all(root);
+}
+
+#[tokio::test]
+async fn ai_finder_rejects_when_active_vector_index_is_rebuilding() {
+    let root = unique_temp_path("ai-finder-rebuild-blocked");
+    let local_embedding_data_dir = root.join("startools-data");
+    write_runtime_catalog(
+        &local_embedding_data_dir,
+        r#"{"models":[{"id":"intfloat/multilingual-e5-base","label":"Multilingual E5 Base","recommended":true}]}"#,
+    );
+    seed_installed_local_model(&local_embedding_data_dir, "intfloat/multilingual-e5-base");
+
+    let controller_db = Db::controller_in_memory().await.unwrap();
+    controller_db
+        .upsert_settings(SettingsInput {
+            github_client_id: None,
+            github_client_secret: None,
+            github_token: None,
+            active_account_id: None,
+            chat_provider: None,
+            chat_base_url: None,
+            chat_api_key: None,
+            chat_model: None,
+            embedding_provider: Some("local-fastembed".to_string()),
+            embedding_base_url: None,
+            embedding_api_key: None,
+            embedding_model: Some("intfloat/multilingual-e5-base".to_string()),
+            input_price_per_million: None,
+            output_price_per_million: None,
+        })
+        .await
+        .unwrap();
+    let account_db = Db::in_memory().await.unwrap();
+    account_db
+        .upsert_vector_index_state(VectorIndexStateInput {
+            embedding_provider: "local-fastembed".to_string(),
+            embedding_model: "intfloat/multilingual-e5-base".to_string(),
+            status: VectorIndexStatus::Rebuilding,
+            total_repositories: 10,
+            indexed_repositories: 4,
+            last_error: None,
+        })
+        .await
+        .unwrap();
+    let state = AppState::with_mounted_account(
+        controller_db.clone(),
+        root.join("controller.sqlite").to_string_lossy(),
+        MountedAccountState::new(
+            controller_db,
+            1,
+            account_db,
+            root.join("accounts/1000001/app.sqlite").to_string_lossy(),
+            root.join("accounts/1000001/vectors").to_string_lossy(),
+        ),
+    )
+    .with_local_embedding_data_dir(local_embedding_data_dir);
+
+    let error = run_ai_finder_command_payload_for_state(
+        &state,
+        AiFinderInput {
+            query: "react dashboard".to_string(),
+            clarification_answer: None,
+            locale: Some("en".to_string()),
+        },
+    )
+    .await
+    .unwrap_err();
+
+    assert!(error.to_string().contains("vector index is rebuilding"));
+
+    let _ = fs::remove_dir_all(root);
+}
+
+#[tokio::test]
 async fn settings_helper_preserves_sqlite_storage_usage_when_vector_usage_fails() {
     let sqlite_path = unique_temp_path("sqlite");
     let db = Db::in_memory().await.unwrap();
@@ -1250,6 +2393,7 @@ async fn settings_helper_preserves_sqlite_storage_usage_when_vector_usage_fails(
         github_client_id: None,
         github_client_secret: None,
         github_token: None,
+        active_account_id: None,
         chat_provider: Some("openai-compatible".to_string()),
         chat_base_url: None,
         chat_api_key: Some("chat-key".to_string()),
@@ -1284,4 +2428,394 @@ async fn settings_helper_preserves_sqlite_storage_usage_when_vector_usage_fails(
         .is_some_and(|value| value > 0));
 
     fs::remove_file(sqlite_path).unwrap();
+}
+
+#[tokio::test]
+async fn upsert_account_uses_github_user_id_as_stable_identity_key() {
+    let db = Db::controller_in_memory().await.unwrap();
+
+    let first_account_id = db
+        .upsert_account_identity(42, "octo", "token-alpha")
+        .await
+        .unwrap();
+    let second_account_id = db
+        .upsert_account_identity(42, "octo-renamed", "token-beta")
+        .await
+        .unwrap();
+
+    assert_eq!(first_account_id, second_account_id);
+
+    let account = db.account_by_github_user_id(42).await.unwrap().unwrap();
+    assert_eq!(account.id, first_account_id);
+    assert_eq!(account.github_login, "octo-renamed");
+    assert_eq!(account.github_user_id, 42);
+    assert_eq!(
+        db.github_token_for_account(first_account_id)
+            .await
+            .unwrap()
+            .as_deref(),
+        Some("token-beta")
+    );
+
+    let account_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM accounts")
+        .fetch_one(db.pool())
+        .await
+        .unwrap();
+    assert_eq!(account_count, 1);
+}
+
+#[tokio::test]
+async fn controller_settings_and_accounts_live_in_global_controller_store() {
+    let controller_db_path = unique_temp_path("controller-db.sqlite");
+    let runtime_db_path = unique_temp_path("runtime-db.sqlite");
+
+    let controller_db = Db::connect_controller(&controller_db_path).await.unwrap();
+    let runtime_db = Db::connect(&runtime_db_path).await.unwrap();
+
+    let account_id = controller_db
+        .upsert_account_identity(7, "controller-user", "controller-token")
+        .await
+        .unwrap();
+    controller_db
+        .upsert_settings(SettingsInput {
+            github_client_id: Some("Iv1.controller".to_string()),
+            github_client_secret: Some("controller-secret".to_string()),
+            github_token: Some("controller-token".to_string()),
+            active_account_id: Some(account_id),
+            chat_provider: None,
+            chat_base_url: None,
+            chat_api_key: None,
+            chat_model: None,
+            embedding_provider: None,
+            embedding_base_url: None,
+            embedding_api_key: None,
+            embedding_model: None,
+            input_price_per_million: None,
+            output_price_per_million: None,
+        })
+        .await
+        .unwrap();
+
+    let controller_settings = controller_db.get_settings().await.unwrap().unwrap();
+    assert_eq!(
+        controller_settings.github_client_id.as_deref(),
+        Some("Iv1.controller")
+    );
+    assert_eq!(
+        controller_settings.github_token.as_deref(),
+        Some("controller-token")
+    );
+    assert_eq!(controller_settings.active_account_id, Some(account_id));
+
+    let controller_account = controller_db
+        .account_by_github_user_id(7)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(controller_account.github_login, "controller-user");
+    let current_account = controller_db.current_account().await.unwrap().unwrap();
+    assert_eq!(current_account.id, account_id);
+    assert_eq!(current_account.github_user_id, 7);
+    assert_eq!(current_account.github_login, "controller-user");
+
+    let storage_key: String =
+        sqlx::query_scalar("SELECT storage_key FROM accounts WHERE github_user_id = 7")
+            .fetch_one(controller_db.pool())
+            .await
+            .unwrap();
+    assert_eq!(storage_key, "7");
+
+    let controller_metadata_exists: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'controller_metadata'",
+    )
+    .fetch_one(controller_db.pool())
+    .await
+    .unwrap();
+    assert_eq!(controller_metadata_exists, 1);
+
+    let runtime_settings = runtime_db.get_settings().await.unwrap();
+    assert_eq!(runtime_settings, None);
+
+    let runtime_account_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM accounts")
+        .fetch_one(runtime_db.pool())
+        .await
+        .unwrap();
+    assert_eq!(runtime_account_count, 0);
+
+    drop(runtime_db);
+    drop(controller_db);
+    remove_sqlite_file_set(&runtime_db_path);
+    remove_sqlite_file_set(&controller_db_path);
+}
+
+#[test]
+fn active_account_mounts_account_specific_sqlite_and_vector_paths() {
+    let app_data_dir = unique_temp_path("account-paths");
+    let expected_sqlite = app_data_dir
+        .join("accounts")
+        .join("1000001")
+        .join("app.sqlite");
+    let expected_vectors = app_data_dir
+        .join("accounts")
+        .join("1000001")
+        .join("vectors");
+
+    let resolved = resolve_account_storage_paths(&app_data_dir, "1000001");
+
+    assert_eq!(resolved.sqlite_path, expected_sqlite);
+    assert_eq!(resolved.vector_path, expected_vectors);
+}
+
+#[tokio::test]
+async fn sign_out_clears_session_and_keeps_account_storage() {
+    let controller_db = Db::controller_in_memory().await.unwrap();
+    let app_data_dir = unique_temp_path("sign-out-keeps-storage");
+    let account_paths = ensure_account_storage_initialized(&app_data_dir, "1000001")
+        .await
+        .unwrap();
+    let account_id = controller_db
+        .upsert_account_identity(1000001, "nicett", "token")
+        .await
+        .unwrap();
+    controller_db
+        .upsert_settings(SettingsInput {
+            github_client_id: None,
+            github_client_secret: None,
+            github_token: Some("token".to_string()),
+            active_account_id: Some(account_id),
+            chat_provider: None,
+            chat_base_url: None,
+            chat_api_key: None,
+            chat_model: None,
+            embedding_provider: None,
+            embedding_base_url: None,
+            embedding_api_key: None,
+            embedding_model: None,
+            input_price_per_million: None,
+            output_price_per_million: None,
+        })
+        .await
+        .unwrap();
+    let state = AppState::with_mounted_account(
+        controller_db.clone(),
+        "controller.sqlite",
+        MountedAccountState::new(
+            controller_db.clone(),
+            account_id,
+            Db::connect(&account_paths.sqlite_path).await.unwrap(),
+            account_paths.sqlite_path.to_string_lossy().into_owned(),
+            account_paths.vector_path.to_string_lossy().into_owned(),
+        ),
+    );
+
+    let payload = startools_lib::commands::sign_out_current_account_payload(&state)
+        .await
+        .unwrap();
+    let settings = controller_db.get_settings().await.unwrap().unwrap();
+
+    assert!(!payload.github_configured);
+    assert_eq!(settings.github_token, None);
+    assert_eq!(settings.active_account_id, None);
+    assert!(state.mounted_account().is_none());
+    assert!(account_paths.sqlite_path.exists());
+    assert!(account_paths.vector_path.exists());
+
+    let _ = fs::remove_file(account_paths.sqlite_path);
+    let _ = fs::remove_dir_all(account_paths.vector_path.parent().unwrap());
+}
+
+#[tokio::test]
+async fn purge_rejects_when_sync_is_running() {
+    let controller_db = Db::controller_in_memory().await.unwrap();
+    let account_db = Db::in_memory().await.unwrap();
+    let account_id = controller_db
+        .upsert_account_identity(1000001, "nicett", "token")
+        .await
+        .unwrap();
+    controller_db
+        .upsert_settings(SettingsInput {
+            github_client_id: None,
+            github_client_secret: None,
+            github_token: Some("token".to_string()),
+            active_account_id: Some(account_id),
+            chat_provider: None,
+            chat_base_url: None,
+            chat_api_key: None,
+            chat_model: None,
+            embedding_provider: None,
+            embedding_base_url: None,
+            embedding_api_key: None,
+            embedding_model: None,
+            input_price_per_million: None,
+            output_price_per_million: None,
+        })
+        .await
+        .unwrap();
+    account_db
+        .create_sync_run(NewSyncRun {
+            account_id,
+            trigger_source: SyncTriggerSource::Manual,
+        })
+        .await
+        .unwrap();
+    let state = AppState::with_mounted_account(
+        controller_db.clone(),
+        "controller.sqlite",
+        MountedAccountState::new(
+            controller_db,
+            account_id,
+            account_db,
+            "app.sqlite",
+            "vectors",
+        ),
+    );
+
+    let error = startools_lib::commands::purge_current_account_and_sign_out_payload(&state)
+        .await
+        .unwrap_err();
+
+    assert!(error.to_string().contains("running"));
+}
+
+#[tokio::test]
+async fn purge_rejects_when_repository_tasks_are_running() {
+    let controller_db = Db::controller_in_memory().await.unwrap();
+    let account_db = Db::in_memory().await.unwrap();
+    let account_id = controller_db
+        .upsert_account_identity(1000001, "nicett", "token")
+        .await
+        .unwrap();
+    controller_db
+        .upsert_settings(SettingsInput {
+            github_client_id: None,
+            github_client_secret: None,
+            github_token: Some("token".to_string()),
+            active_account_id: Some(account_id),
+            chat_provider: None,
+            chat_base_url: None,
+            chat_api_key: None,
+            chat_model: None,
+            embedding_provider: None,
+            embedding_base_url: None,
+            embedding_api_key: None,
+            embedding_model: None,
+            input_price_per_million: None,
+            output_price_per_million: None,
+        })
+        .await
+        .unwrap();
+    let task_id = account_db
+        .enqueue_task(NewTask {
+            kind: TaskKind::AnalyzeRepo,
+            payload: serde_json::json!({ "repository_id": 1 }),
+        })
+        .await
+        .unwrap();
+    account_db.claim_task(task_id).await.unwrap();
+    let state = AppState::with_mounted_account(
+        controller_db.clone(),
+        "controller.sqlite",
+        MountedAccountState::new(
+            controller_db,
+            account_id,
+            account_db,
+            "app.sqlite",
+            "vectors",
+        ),
+    );
+
+    let error = startools_lib::commands::purge_current_account_and_sign_out_payload(&state)
+        .await
+        .unwrap_err();
+
+    assert!(error.to_string().contains("running"));
+}
+
+#[tokio::test]
+async fn purge_deletes_active_account_storage_and_controller_row() {
+    let controller_db = Db::controller_in_memory().await.unwrap();
+    let app_data_dir = unique_temp_path("purge-account");
+    let account_paths = ensure_account_storage_initialized(&app_data_dir, "1000001")
+        .await
+        .unwrap();
+    let account_root = account_paths.vector_path.parent().unwrap().to_path_buf();
+    fs::write(account_root.join("marker.txt"), b"purge-me").unwrap();
+    fs::write(account_paths.vector_path.join("segment.bin"), b"vector").unwrap();
+    let account_id = controller_db
+        .upsert_account_identity(1000001, "nicett", "token")
+        .await
+        .unwrap();
+    controller_db
+        .upsert_settings(SettingsInput {
+            github_client_id: None,
+            github_client_secret: None,
+            github_token: Some("token".to_string()),
+            active_account_id: Some(account_id),
+            chat_provider: None,
+            chat_base_url: None,
+            chat_api_key: None,
+            chat_model: None,
+            embedding_provider: None,
+            embedding_base_url: None,
+            embedding_api_key: None,
+            embedding_model: None,
+            input_price_per_million: None,
+            output_price_per_million: None,
+        })
+        .await
+        .unwrap();
+    let state = AppState::with_mounted_account(
+        controller_db.clone(),
+        "controller.sqlite",
+        MountedAccountState::new(
+            controller_db.clone(),
+            account_id,
+            Db::connect(&account_paths.sqlite_path).await.unwrap(),
+            account_paths.sqlite_path.to_string_lossy().into_owned(),
+            account_paths.vector_path.to_string_lossy().into_owned(),
+        ),
+    );
+
+    let payload = startools_lib::commands::purge_current_account_and_sign_out_payload(&state)
+        .await
+        .unwrap();
+    let settings = controller_db.get_settings().await.unwrap().unwrap();
+
+    assert!(!payload.github_configured);
+    assert!(state.mounted_account().is_none());
+    assert!(!account_root.exists());
+    assert!(!account_paths.sqlite_path.exists());
+    assert!(!account_paths.vector_path.exists());
+    assert!(controller_db
+        .account_by_github_user_id(1000001)
+        .await
+        .unwrap()
+        .is_none());
+    assert_eq!(settings.github_token, None);
+    assert_eq!(settings.active_account_id, None);
+}
+
+#[tokio::test]
+async fn new_account_sign_in_creates_fresh_account_library_without_copying_legacy_data() {
+    let app_data_dir = unique_temp_path("fresh-account-storage");
+    let legacy_sqlite = app_data_dir.join("startools.sqlite");
+    let legacy_vectors = app_data_dir.join("startools-search.lancedb");
+
+    fs::create_dir_all(&legacy_vectors).unwrap();
+    fs::write(&legacy_sqlite, b"legacy-sqlite").unwrap();
+    fs::write(legacy_vectors.join("segment.bin"), b"legacy-vector").unwrap();
+
+    let paths = ensure_account_storage_initialized(&app_data_dir, "22222222")
+        .await
+        .unwrap();
+
+    assert!(paths.sqlite_path.exists());
+    assert!(paths.vector_path.exists());
+    assert!(legacy_sqlite.exists());
+    assert!(legacy_vectors.exists());
+
+    let _ = fs::remove_file(paths.sqlite_path);
+    let _ = fs::remove_dir_all(paths.vector_path.parent().unwrap());
+    let _ = fs::remove_file(legacy_sqlite);
+    let _ = fs::remove_dir_all(legacy_vectors);
 }

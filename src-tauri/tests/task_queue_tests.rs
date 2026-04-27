@@ -56,7 +56,9 @@ async fn failed_task_records_error_and_retry_count() {
         .unwrap();
     let task = db.claim_next_task().await.unwrap().unwrap();
 
-    db.mark_task_failed(task.id, "provider timeout").await.unwrap();
+    db.mark_task_failed(task.id, "provider timeout")
+        .await
+        .unwrap();
 
     let stored = db.get_task(task_id).await.unwrap().unwrap();
     assert_eq!(stored.status, TaskStatus::Failed);
@@ -201,7 +203,10 @@ async fn marking_pending_task_as_complete_returns_error() {
     let err = db.mark_task_succeeded(task_id).await.unwrap_err();
     assert!(err.to_string().contains("status = 'running'"));
 
-    let err = db.mark_task_failed(task_id, "provider timeout").await.unwrap_err();
+    let err = db
+        .mark_task_failed(task_id, "provider timeout")
+        .await
+        .unwrap_err();
     assert!(err.to_string().contains("status = 'running'"));
 }
 
@@ -212,6 +217,9 @@ async fn marking_missing_task_as_complete_returns_error() {
     let success_err = db.mark_task_succeeded(999_999).await.unwrap_err();
     assert!(success_err.to_string().contains("status = 'running'"));
 
-    let failure_err = db.mark_task_failed(999_999, "provider timeout").await.unwrap_err();
+    let failure_err = db
+        .mark_task_failed(999_999, "provider timeout")
+        .await
+        .unwrap_err();
     assert!(failure_err.to_string().contains("status = 'running'"));
 }

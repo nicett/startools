@@ -102,6 +102,7 @@ pub async fn run(pool: &SqlitePool) -> AppResult<()> {
             github_client_id TEXT,
             github_client_secret TEXT,
             github_token TEXT,
+            active_account_id INTEGER,
             chat_provider TEXT,
             chat_base_url TEXT,
             chat_api_key TEXT,
@@ -118,10 +119,25 @@ pub async fn run(pool: &SqlitePool) -> AppResult<()> {
             entity_type TEXT NOT NULL,
             entity_id INTEGER NOT NULL,
             document_kind TEXT NOT NULL,
+            embedding_provider TEXT NOT NULL DEFAULT 'legacy',
+            embedding_model TEXT NOT NULL DEFAULT 'legacy',
             vector_doc_id TEXT NOT NULL UNIQUE,
             source_text TEXT NOT NULL,
             indexed_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
-            UNIQUE(entity_type, entity_id, document_kind)
+            UNIQUE(entity_type, entity_id, document_kind, embedding_provider, embedding_model)
+        )"#,
+        r#"CREATE TABLE IF NOT EXISTS vector_indexes (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            embedding_provider TEXT NOT NULL,
+            embedding_model TEXT NOT NULL,
+            status TEXT NOT NULL CHECK (status IN ('missing', 'ready', 'rebuilding', 'failed')),
+            total_repositories INTEGER NOT NULL DEFAULT 0,
+            indexed_repositories INTEGER NOT NULL DEFAULT 0,
+            last_error TEXT,
+            started_at_ts INTEGER,
+            completed_at_ts INTEGER,
+            updated_at_ts INTEGER,
+            UNIQUE(embedding_provider, embedding_model)
         )"#,
         r#"CREATE TABLE IF NOT EXISTS collections (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -153,6 +169,7 @@ pub async fn run(pool: &SqlitePool) -> AppResult<()> {
         )"#,
         r#"CREATE TABLE IF NOT EXISTS sync_runs (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
+            account_id INTEGER,
             trigger_source TEXT NOT NULL CHECK (trigger_source IN ('startup', 'manual')),
             status TEXT NOT NULL CHECK (status IN ('pending', 'running', 'succeeded', 'failed', 'interrupted')),
             stage TEXT NOT NULL CHECK (stage IN (
@@ -239,6 +256,22 @@ pub async fn run(pool: &SqlitePool) -> AppResult<()> {
 
     ensure_column(pool, "accounts", "last_synced_at", "TEXT").await?;
     ensure_column(pool, "accounts", "last_synced_at_ts", "INTEGER").await?;
+    ensure_column(pool, "accounts", "github_user_id", "INTEGER").await?;
+    ensure_column(pool, "accounts", "storage_key", "TEXT").await?;
+    ensure_unique_index(
+        pool,
+        "idx_accounts_github_user_id_unique",
+        "accounts(github_user_id)",
+        None,
+    )
+    .await?;
+    ensure_unique_index(
+        pool,
+        "idx_accounts_storage_key_unique",
+        "accounts(storage_key)",
+        None,
+    )
+    .await?;
     ensure_column(
         pool,
         "repositories",
@@ -290,13 +323,42 @@ pub async fn run(pool: &SqlitePool) -> AppResult<()> {
     ensure_column(pool, "repositories", "has_pages", "INTEGER").await?;
     ensure_column(pool, "app_settings", "github_client_id", "TEXT").await?;
     ensure_column(pool, "app_settings", "github_client_secret", "TEXT").await?;
+    ensure_column(pool, "app_settings", "active_account_id", "INTEGER").await?;
+    ensure_column(pool, "sync_runs", "account_id", "INTEGER").await?;
     ensure_column(pool, "sync_runs", "started_at_ts", "INTEGER").await?;
     ensure_column(pool, "sync_runs", "finished_at_ts", "INTEGER").await?;
     ensure_column(pool, "sync_runs", "updated_at_ts", "INTEGER").await?;
     ensure_column(pool, "tasks", "updated_at_ts", "INTEGER").await?;
     ensure_task_kind_constraint(pool).await?;
+    ensure_vector_documents_model_scope(pool).await?;
+    backfill_active_account_id(pool).await?;
+    backfill_account_identity_columns(pool).await?;
     backfill_repository_metadata(pool).await?;
     backfill_internal_timestamp_columns(pool).await?;
+
+    Ok(())
+}
+
+async fn backfill_active_account_id(pool: &SqlitePool) -> AppResult<()> {
+    sqlx::query(
+        r#"UPDATE app_settings
+        SET active_account_id = (
+            SELECT id
+            FROM accounts
+            WHERE github_token = app_settings.github_token
+        )
+        WHERE active_account_id IS NULL
+          AND github_token IS NOT NULL
+          AND TRIM(github_token) <> ''
+          AND (
+              SELECT COUNT(*)
+              FROM accounts
+              WHERE github_token = app_settings.github_token
+          ) = 1"#,
+    )
+    .execute(pool)
+    .await
+    .map_err(|err| AppError::Storage(format!("backfill active account id: {err}")))?;
 
     Ok(())
 }
@@ -326,6 +388,20 @@ async fn backfill_internal_timestamp_columns(pool: &SqlitePool) -> AppResult<()>
             .await
             .map_err(|err| AppError::Storage(format!("backfill internal timestamps: {err}")))?;
     }
+
+    Ok(())
+}
+
+async fn backfill_account_identity_columns(pool: &SqlitePool) -> AppResult<()> {
+    sqlx::query(
+        r#"UPDATE accounts
+        SET storage_key = CAST(github_user_id AS TEXT)
+        WHERE github_user_id IS NOT NULL
+          AND storage_key IS NULL"#,
+    )
+    .execute(pool)
+    .await
+    .map_err(|err| AppError::Storage(format!("backfill account identity columns: {err}")))?;
 
     Ok(())
 }
@@ -409,6 +485,27 @@ async fn ensure_column(
     Ok(())
 }
 
+async fn ensure_unique_index(
+    pool: &SqlitePool,
+    index_name: &str,
+    target: &str,
+    predicate: Option<&str>,
+) -> AppResult<()> {
+    let create = match predicate {
+        Some(predicate) => {
+            format!("CREATE UNIQUE INDEX IF NOT EXISTS {index_name} ON {target} WHERE {predicate}")
+        }
+        None => format!("CREATE UNIQUE INDEX IF NOT EXISTS {index_name} ON {target}"),
+    };
+
+    sqlx::query(&create)
+        .execute(pool)
+        .await
+        .map_err(|err| AppError::Storage(format!("create unique index {index_name}: {err}")))?;
+
+    Ok(())
+}
+
 async fn table_columns(
     pool: &SqlitePool,
     table_name: &str,
@@ -423,6 +520,116 @@ async fn table_columns(
         .into_iter()
         .map(|(_, name, _, _, _, _)| name)
         .collect())
+}
+
+async fn ensure_vector_documents_model_scope(pool: &SqlitePool) -> AppResult<()> {
+    let create_sql = sqlx::query_as::<_, (Option<String>,)>(
+        "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'vector_documents'",
+    )
+    .fetch_optional(pool)
+    .await
+    .map_err(|err| AppError::Storage(format!("load vector_documents table schema: {err}")))?
+    .and_then(|(sql,)| sql);
+
+    let Some(create_sql) = create_sql else {
+        return Ok(());
+    };
+
+    let has_model_columns =
+        create_sql.contains("embedding_provider") && create_sql.contains("embedding_model");
+    let has_model_unique = create_sql.contains(
+        "UNIQUE(entity_type, entity_id, document_kind, embedding_provider, embedding_model)",
+    ) || create_sql.contains(
+        "UNIQUE (entity_type, entity_id, document_kind, embedding_provider, embedding_model)",
+    );
+    if has_model_columns && has_model_unique {
+        return Ok(());
+    }
+
+    let columns = table_columns(pool, "vector_documents").await?;
+    let select_provider = if columns.contains("embedding_provider") {
+        "COALESCE(embedding_provider, 'legacy')"
+    } else {
+        "'legacy'"
+    };
+    let select_model = if columns.contains("embedding_model") {
+        "COALESCE(embedding_model, 'legacy')"
+    } else {
+        "'legacy'"
+    };
+
+    let mut tx = pool.begin().await.map_err(|err| {
+        AppError::Storage(format!("begin vector_documents table migration: {err}"))
+    })?;
+
+    sqlx::query(
+        r#"CREATE TABLE vector_documents__rebuilt (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            entity_type TEXT NOT NULL,
+            entity_id INTEGER NOT NULL,
+            document_kind TEXT NOT NULL,
+            embedding_provider TEXT NOT NULL DEFAULT 'legacy',
+            embedding_model TEXT NOT NULL DEFAULT 'legacy',
+            vector_doc_id TEXT NOT NULL UNIQUE,
+            source_text TEXT NOT NULL,
+            indexed_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            UNIQUE(entity_type, entity_id, document_kind, embedding_provider, embedding_model)
+        )"#,
+    )
+    .execute(&mut *tx)
+    .await
+    .map_err(|err| AppError::Storage(format!("create rebuilt vector_documents table: {err}")))?;
+
+    let copy_sql = format!(
+        r#"INSERT OR IGNORE INTO vector_documents__rebuilt (
+            id,
+            entity_type,
+            entity_id,
+            document_kind,
+            embedding_provider,
+            embedding_model,
+            vector_doc_id,
+            source_text,
+            indexed_at
+        )
+        SELECT
+            id,
+            entity_type,
+            entity_id,
+            document_kind,
+            {select_provider},
+            {select_model},
+            vector_doc_id,
+            source_text,
+            indexed_at
+        FROM vector_documents"#
+    );
+    sqlx::query(&copy_sql)
+        .execute(&mut *tx)
+        .await
+        .map_err(|err| {
+            AppError::Storage(format!(
+                "copy vector_documents rows into rebuilt table: {err}"
+            ))
+        })?;
+
+    sqlx::query("DROP TABLE vector_documents")
+        .execute(&mut *tx)
+        .await
+        .map_err(|err| AppError::Storage(format!("drop old vector_documents table: {err}")))?;
+
+    sqlx::query("ALTER TABLE vector_documents__rebuilt RENAME TO vector_documents")
+        .execute(&mut *tx)
+        .await
+        .map_err(|err| {
+            AppError::Storage(format!("rename rebuilt vector_documents table: {err}"))
+        })?;
+
+    tx.commit().await.map_err(|err| {
+        AppError::Storage(format!("commit vector_documents table migration: {err}"))
+    })?;
+
+    Ok(())
 }
 
 async fn ensure_task_kind_constraint(pool: &SqlitePool) -> AppResult<()> {

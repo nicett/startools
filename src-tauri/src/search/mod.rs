@@ -1,6 +1,9 @@
 pub mod ai_finder;
 pub mod fastembed_store;
 pub mod lancedb_store;
+pub mod local_embedding_runtime;
+pub mod local_model_catalog;
+pub mod local_model_manager;
 pub mod models;
 pub mod repository_indexer;
 pub mod vector_store_factory;

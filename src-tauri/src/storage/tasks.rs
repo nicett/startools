@@ -193,13 +193,25 @@ impl Db {
 
         let recent_completed_tasks_count = sqlx::query_scalar::<_, i64>(
             r#"SELECT COUNT(*)
-            FROM tasks
-            WHERE status = 'succeeded'
-              AND completed_at >= datetime('now', '-24 hours')"#,
+            FROM tasks t
+            INNER JOIN repositories r
+                ON r.id = CASE
+                    WHEN json_valid(t.payload_json) THEN CAST(json_extract(t.payload_json, '$.repository_id') AS INTEGER)
+                    ELSE NULL
+                END
+            WHERE t.kind IN ('analyze_repo', 'build_repo_vector_index')
+              AND t.status = 'succeeded'
+              AND t.completed_at >= datetime('now', '-24 hours')
+              AND r.account_id = ?1"#,
         )
+        .bind(account_id)
         .fetch_one(self.pool())
         .await
-        .map_err(|err| AppError::Storage(format!("load recent completed task count: {err}")))?;
+        .map_err(|err| {
+            AppError::Storage(format!(
+                "load recent completed task count for account {account_id}: {err}"
+            ))
+        })?;
 
         Ok(DashboardProgressCounts {
             running_repositories_count,
@@ -209,29 +221,66 @@ impl Db {
         })
     }
 
-    pub async fn task_center_overview_counts(&self) -> AppResult<TaskCenterOverviewCounts> {
+    pub async fn task_center_overview_counts(
+        &self,
+        account_id: Option<i64>,
+    ) -> AppResult<TaskCenterOverviewCounts> {
+        let Some(account_id) = account_id else {
+            return Ok(TaskCenterOverviewCounts {
+                running_count: 0,
+                pending_count: 0,
+                failed_count: 0,
+                completed_recent_count: 0,
+            });
+        };
+
         let (running_count, pending_count, failed_count) = sqlx::query_as::<_, (i64, i64, i64)>(
             r#"SELECT
                     COALESCE(SUM(CASE WHEN status = 'running' THEN 1 ELSE 0 END), 0),
                     COALESCE(SUM(CASE WHEN status = 'pending' THEN 1 ELSE 0 END), 0),
                     COALESCE(SUM(CASE WHEN status = 'failed' THEN 1 ELSE 0 END), 0)
-                FROM tasks
-                WHERE kind IN ('analyze_repo', 'build_repo_vector_index')"#,
+                FROM (
+                    SELECT t.id, t.status
+                    FROM tasks t
+                    INNER JOIN repositories r
+                        ON r.id = CASE
+                            WHEN json_valid(t.payload_json) THEN CAST(json_extract(t.payload_json, '$.repository_id') AS INTEGER)
+                            ELSE NULL
+                        END
+                    WHERE t.kind IN ('analyze_repo', 'build_repo_vector_index')
+                      AND r.account_id = ?1
+                ) scoped_tasks"#,
         )
+        .bind(account_id)
         .fetch_one(self.pool())
         .await
-        .map_err(|err| AppError::Storage(format!("load task center overview counts: {err}")))?;
+        .map_err(|err| {
+            AppError::Storage(format!(
+                "load task center overview counts for account {account_id}: {err}"
+            ))
+        })?;
 
         let completed_recent_count = sqlx::query_scalar::<_, i64>(
             r#"SELECT COUNT(*)
-            FROM tasks
-            WHERE kind IN ('analyze_repo', 'build_repo_vector_index')
-              AND status = 'succeeded'
-              AND completed_at >= datetime('now', '-24 hours')"#,
+            FROM tasks t
+            INNER JOIN repositories r
+                ON r.id = CASE
+                    WHEN json_valid(t.payload_json) THEN CAST(json_extract(t.payload_json, '$.repository_id') AS INTEGER)
+                    ELSE NULL
+                END
+            WHERE t.kind IN ('analyze_repo', 'build_repo_vector_index')
+              AND t.status = 'succeeded'
+              AND t.completed_at >= datetime('now', '-24 hours')
+              AND r.account_id = ?1"#,
         )
+        .bind(account_id)
         .fetch_one(self.pool())
         .await
-        .map_err(|err| AppError::Storage(format!("load recent completed task count: {err}")))?;
+        .map_err(|err| {
+            AppError::Storage(format!(
+                "load recent completed task count for account {account_id}: {err}"
+            ))
+        })?;
 
         Ok(TaskCenterOverviewCounts {
             running_count,
@@ -243,16 +292,17 @@ impl Db {
 
     pub async fn task_center_rows(
         &self,
+        account_id: Option<i64>,
         filter: TaskCenterFilter,
     ) -> AppResult<Vec<TaskCenterRow>> {
+        let Some(account_id) = account_id else {
+            return Ok(Vec::new());
+        };
+
         let status_clause = match filter {
-            TaskCenterFilter::All => "WHERE t.kind IN ('analyze_repo', 'build_repo_vector_index')",
-            TaskCenterFilter::Running => {
-                "WHERE t.kind IN ('analyze_repo', 'build_repo_vector_index') AND t.status = 'running'"
-            }
-            TaskCenterFilter::Failed => {
-                "WHERE t.kind IN ('analyze_repo', 'build_repo_vector_index') AND t.status = 'failed'"
-            }
+            TaskCenterFilter::All => "",
+            TaskCenterFilter::Running => "AND t.status = 'running'",
+            TaskCenterFilter::Failed => "AND t.status = 'failed'",
         };
         let sql = format!(
             r#"SELECT
@@ -268,12 +318,14 @@ impl Db {
                 END AS repository_id,
                 r.full_name
             FROM tasks t
-            LEFT JOIN repositories r
+            INNER JOIN repositories r
                 ON r.id = CASE
                     WHEN json_valid(t.payload_json) THEN CAST(json_extract(t.payload_json, '$.repository_id') AS INTEGER)
                     ELSE NULL
                 END
-            {status_clause}
+            WHERE t.kind IN ('analyze_repo', 'build_repo_vector_index')
+              AND r.account_id = ?1
+              {status_clause}
             ORDER BY t.updated_at DESC, t.id DESC"#,
         );
 
@@ -290,9 +342,14 @@ impl Db {
                 Option<String>,
             ),
         >(&sql)
+        .bind(account_id)
         .fetch_all(self.pool())
         .await
-        .map_err(|err| AppError::Storage(format!("load task center rows: {err}")))?;
+        .map_err(|err| {
+            AppError::Storage(format!(
+                "load task center rows for account {account_id}: {err}"
+            ))
+        })?;
 
         Ok(rows
             .into_iter()
@@ -501,6 +558,17 @@ impl Db {
         })?;
 
         Ok(row.is_some())
+    }
+
+    pub async fn has_running_repository_tasks(&self) -> AppResult<bool> {
+        let count = sqlx::query_scalar::<_, i64>(
+            "SELECT COUNT(*) FROM tasks WHERE status = 'running' AND kind != 'sync_stars'",
+        )
+        .fetch_one(self.pool())
+        .await
+        .map_err(|err| AppError::Storage(format!("count running repository tasks: {err}")))?;
+
+        Ok(count > 0)
     }
 
     pub async fn mark_task_succeeded(&self, id: i64) -> AppResult<()> {

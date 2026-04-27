@@ -3,7 +3,7 @@ export const resources = {
     translation: {
       app: {
         title: "StarTools",
-        subtitle: "GitHub Repository Browser + AI Finder",
+        subtitle: "GitHub Repository Browser + AI Search",
         homeShellReady: "Home shell ready",
         homeShellStatus:
           "Open settings when you need to edit providers or run maintenance actions.",
@@ -31,9 +31,10 @@ export const resources = {
         testingChatConnection: "Testing chat connection",
         chatConnectionSucceeded: "Chat connection succeeded for {{provider}} / {{model}}",
         chatConnectionFailed: "Chat connection failed",
-        analyzingFirstStar: "Analyzing first synced star",
         analyzingRepository: "Analyzing {{name}}",
+        queueingRepositoryAnalysis: "Queueing analysis for {{name}}",
         repositoryAnalysisComplete: "Analyzed {{name}}",
+        repositoryAnalysisQueued: "Queued analysis for {{name}}",
         noRepositoriesToAnalyze: "No unanalyzed starred repositories.",
         repositoryAnalysisFailed: "Repository analysis failed",
       },
@@ -62,11 +63,11 @@ export const resources = {
           failures: "Failures",
         },
         mode: {
-          ai: "AI Find Project",
+          ai: "AI Search",
           browse: "Browse",
         },
         ai: {
-          title: "AI finder is coming next.",
+          title: "AI search is coming next.",
           description: "This shell keeps the home screen ready for the guided finder flow.",
           note:
             "GitHub sync, model settings, and test actions stay available while the finder panel lands in the next task.",
@@ -103,7 +104,7 @@ export const resources = {
         },
       },
       finder: {
-        runtimeUnavailable: "AI finder is available in the Tauri desktop app.",
+        runtimeUnavailable: "AI search is available in the Tauri desktop app.",
         searchMode: {
           basic: "Basic retrieval mode",
           basicDescription: "Searching local repository metadata only.",
@@ -122,12 +123,12 @@ export const resources = {
         empty: {
           noStarsTitle: "Sync GitHub stars first",
           noStarsDescription:
-            "AI Finder searches the repositories already synced to this machine.",
+            "AI Search searches the repositories already synced to this machine.",
         },
         results: {
           totalLabel: "Candidates",
           total: "{{count}} matches",
-          listLabel: "AI finder candidates",
+          listLabel: "AI search candidates",
           loading: "Finding matching projects...",
           emptyTitle: "No matching projects found",
           emptyDescription: "Try rewriting the description with a use case or technology clue.",
@@ -189,6 +190,7 @@ export const resources = {
           quality: "Quality score",
           activity: "Activity score",
           risk: "Risk level",
+          lastAnalyzed: "Last analyzed",
           noSummary: "No AI summary yet.",
         },
         github: {
@@ -338,6 +340,8 @@ export const resources = {
         chatApiKey: "Chat API key",
         chatApiKeyConfigured: "Chat API key configured",
         chatApiKeyNotConfigured: "Chat API key not configured",
+        showChatApiKey: "Show chat API key",
+        hideChatApiKey: "Hide chat API key",
         chatModelName: "Chat model",
         embeddingSection: "Semantic Search",
         embeddingProvider: "Embedding provider",
@@ -364,8 +368,6 @@ export const resources = {
         savingAiSettings: "Saving...",
         testChatConnection: "Test Chat Connection",
         testingChatConnection: "Testing...",
-        analyzeFirstStar: "Analyze First Star",
-        analyzingFirstStar: "Analyzing...",
       },
     },
   },
@@ -373,7 +375,7 @@ export const resources = {
     translation: {
       app: {
         title: "StarTools",
-        subtitle: "GitHub 仓库浏览器与 AI 找项目",
+        subtitle: "GitHub 仓库浏览器与 AI 搜索",
         homeShellReady: "主页框架已就绪",
         homeShellStatus: "需要调整模型或执行维护操作时再打开设置。",
         githubConnected: "GitHub 已连接",
@@ -396,7 +398,6 @@ export const resources = {
         testingChatConnection: "正在测试对话连接",
         chatConnectionSucceeded: "对话连接测试成功：{{provider}} / {{model}}",
         chatConnectionFailed: "对话连接测试失败",
-        analyzingFirstStar: "正在分析第一个已同步 Star",
         analyzingRepository: "正在分析 {{name}}",
         repositoryAnalysisComplete: "已完成分析：{{name}}",
         noRepositoriesToAnalyze: "没有待分析的已加星仓库。",
@@ -427,11 +428,11 @@ export const resources = {
           failures: "\u5931\u8d25\u4efb\u52a1",
         },
         mode: {
-          ai: "AI 找项目",
+          ai: "AI 搜索",
           browse: "浏览",
         },
         ai: {
-          title: "AI 找项目功能即将接入。",
+          title: "AI 搜索功能即将接入。",
           description: "这个主页框架已经为后续的引导式找项目流程准备好了。",
           note: "在找项目面板接入前，GitHub 同步、模型设置和测试操作都仍然可用。",
         },
@@ -464,7 +465,7 @@ export const resources = {
         },
       },
       finder: {
-        runtimeUnavailable: "AI 找项目功能仅在 Tauri 桌面应用中可用。",
+        runtimeUnavailable: "AI 搜索功能仅在 Tauri 桌面应用中可用。",
         query: {
           label: "描述你想构建或研究的内容",
           placeholder: "例如：我需要一个维护良好、文档完善的 Rust 桌面框架。",
@@ -483,7 +484,7 @@ export const resources = {
         results: {
           totalLabel: "AI 候选仓库",
           total: "{{count}} 个候选",
-          listLabel: "AI 找项目候选仓库",
+          listLabel: "AI 搜索候选仓库",
           loading: "正在查找匹配仓库...",
           emptyTitle: "没有找到候选仓库",
           emptyDescription: "尝试更宽泛的目标，或先同步更多 Star 仓库。",
@@ -525,6 +526,7 @@ export const resources = {
           quality: "质量分",
           activity: "活跃度分",
           risk: "风险等级",
+          lastAnalyzed: "上次分析时间",
           noSummary: "暂无 AI 摘要。",
         },
         github: {
@@ -683,8 +685,6 @@ export const resources = {
         savingAiSettings: "保存中...",
         testChatConnection: "测试对话连接",
         testingChatConnection: "测试中...",
-        analyzeFirstStar: "分析第一个 Star",
-        analyzingFirstStar: "分析中...",
       },
     },
   },
@@ -853,9 +853,13 @@ zhTasksObject["details"] = "详情";
 const enApp = resources.en.translation.app as Record<string, unknown>;
 enApp["githubSyncQueuedNeedsAi"] =
   "Upserted {{repositoriesUpserted}} repositories and added {{analysisTasksEnqueued}} analysis tasks. Configure AI to run them automatically.";
+enApp["queueingRepositoryAnalysis"] = "Queueing analysis for {{name}}";
+enApp["repositoryAnalysisQueued"] = "Queued analysis for {{name}}";
 const zhApp = resources["zh-CN"].translation.app as Record<string, unknown>;
 zhApp["githubSyncQueuedNeedsAi"] =
   "\u5df2\u5199\u5165 {{repositoriesUpserted}} \u4e2a\u4ed3\u5e93\uff0c\u5e76\u52a0\u5165 {{analysisTasksEnqueued}} \u4e2a\u5f85\u5206\u6790\u4efb\u52a1\u3002\u914d\u7f6e AI \u540e\u4f1a\u81ea\u52a8\u6267\u884c\u3002";
+zhApp["queueingRepositoryAnalysis"] = "\u6b63\u5728\u5c06 {{name}} \u52a0\u5165\u5206\u6790\u961f\u5217";
+zhApp["repositoryAnalysisQueued"] = "\u5df2\u5c06 {{name}} \u52a0\u5165\u5206\u6790\u961f\u5217";
 const enSync = resources.en.translation as Record<string, unknown>;
 enSync["sync"] = {
   title: "Sync center",
@@ -990,9 +994,29 @@ zhBrowseTopicFilters["topicMatches"] = "匹配主题";
 
 const enFinderHints = (resources.en.translation as Record<string, unknown>)["finder"] as Record<string, unknown>;
 enFinderHints["fallbackExpansionUsed"] = "English query expansion improved this Chinese search.";
+enFinderHints["localModelRequired"] =
+  "Install a local embedding model in Settings to enable semantic retrieval. Basic retrieval stays available.";
+enFinderHints["vectorIndexBlocked"] =
+  "Vector index is {{status}}. {{progress}}";
+enFinderHints["vectorIndexStatus"] = {
+  missing: "missing",
+  ready: "ready",
+  rebuilding: "rebuilding",
+  failed: "failed",
+};
 
 const zhFinderHints = (resources["zh-CN"].translation as Record<string, unknown>)["finder"] as Record<string, unknown>;
 zhFinderHints["fallbackExpansionUsed"] = "英文查询扩展提升了这次中文搜索的召回效果。";
+zhFinderHints["localModelRequired"] =
+  "\u8bf7\u5148\u5728\u8bbe\u7f6e\u4e2d\u5b89\u88c5\u672c\u5730\u5411\u91cf\u6a21\u578b\uff0c\u4ee5\u542f\u7528\u8bed\u4e49\u68c0\u7d22\u3002\u5f53\u524d\u4ecd\u53ef\u4f7f\u7528\u57fa\u7840\u68c0\u7d22\u3002";
+zhFinderHints["vectorIndexBlocked"] =
+  "\u5411\u91cf\u7d22\u5f15\u72b6\u6001\uff1a{{status}}\u3002{{progress}}";
+zhFinderHints["vectorIndexStatus"] = {
+  missing: "\u672a\u5efa\u7acb",
+  ready: "\u53ef\u7528",
+  rebuilding: "\u91cd\u5efa\u4e2d",
+  failed: "\u5931\u8d25",
+};
 const enTaskOverrides = (resources.en.translation as Record<string, unknown>)["tasks"] as Record<
   string,
   unknown
@@ -1015,6 +1039,37 @@ enSettings["storageSQLite"] = "SQLite database";
 enSettings["storageVector"] = "Vector search index";
 enSettings["storageTotal"] = "Total local storage";
 enSettings["storageUpdated"] = "Updated {{date}}";
+enSettings["accountStorageSection"] = "Account and Storage";
+enSettings["accountStorageNotice"] =
+  "Signing out keeps the local analysis and vector data for this account so the same account can reuse it on the next login.";
+enSettings["purgeWarning"] =
+  "Purging deletes the local analysis and vector data for the current account on this device.";
+enSettings["signOut"] = "Sign out";
+enSettings["purgeAndSignOut"] = "Purge and Sign out";
+enSettings["purgeConfirmLabel"] = 'Type "{{text}}" to continue';
+enSettings["signOutSuccess"] = "Signed out. Local data for this account was kept.";
+enSettings["purgeSuccess"] = "Purged local data for the current account and signed out.";
+enSettings["showChatApiKey"] = "Show chat API key";
+enSettings["hideChatApiKey"] = "Hide chat API key";
+enSettings["localEmbeddingCacheLocation"] = "Cache location";
+enSettings["localEmbeddingModel"] = "Local embedding model";
+enSettings["localEmbeddingOptionLabel"] = "{{label}} ({{status}})";
+enSettings["localEmbeddingRecommended"] = "Recommended";
+enSettings["localEmbeddingInstalled"] = "Installed";
+enSettings["localEmbeddingNotInstalled"] = "Not installed";
+enSettings["localEmbeddingInstallRequired"] =
+  "Install this model before saving it as the active local embedding model.";
+enSettings["localEmbeddingDownloadedBytes"] = "Downloaded: {{size}} / {{total}} ({{percent}}%)";
+enSettings["localEmbeddingTotalUnknown"] = "Unknown";
+enSettings["localEmbeddingPercentUnknown"] = "--";
+enSettings["localEmbeddingDownloadSpeed"] = "Speed: {{speed}}/s";
+enSettings["localEmbeddingSpeedPending"] = "Calculating";
+enSettings["localEmbeddingSelected"] = "Selected";
+enSettings["localEmbeddingSelect"] = "Select";
+enSettings["installLocalEmbeddingModel"] = "Install";
+enSettings["installingLocalEmbeddingModel"] = "Installing...";
+enSettings["deleteLocalEmbeddingModel"] = "Delete";
+enSettings["vectorIndexRebuilding"] = "Rebuilding vector index: {{indexed}} / {{total}}";
 
 const zhSettings = resources["zh-CN"].translation.settings as Record<string, unknown>;
 zhSettings["storageSection"] = "\u672c\u5730\u5b58\u50a8\u5360\u7528";
@@ -1022,6 +1077,41 @@ zhSettings["storageSQLite"] = "SQLite \u6570\u636e\u5e93";
 zhSettings["storageVector"] = "\u5411\u91cf\u68c0\u7d22\u7d22\u5f15";
 zhSettings["storageTotal"] = "\u672c\u5730\u603b\u5b58\u50a8";
 zhSettings["storageUpdated"] = "\u66f4\u65b0\u4e8e {{date}}";
+zhSettings["accountStorageSection"] = "\u8d26\u53f7\u4e0e\u5b58\u50a8";
+zhSettings["accountStorageNotice"] =
+  "\u9000\u51fa\u767b\u5f55\u4e0d\u4f1a\u5220\u9664\u5f53\u524d\u8d26\u53f7\u7684\u672c\u5730\u5206\u6790\u4e0e\u5411\u91cf\u6570\u636e\uff0c\u540c\u4e00\u8d26\u53f7\u4e0b\u6b21\u767b\u5f55\u65f6\u53ef\u76f4\u63a5\u590d\u7528\u3002";
+zhSettings["purgeWarning"] =
+  "\u6e05\u7406\u4f1a\u5220\u9664\u5f53\u524d\u8d26\u53f7\u5728\u672c\u673a\u7684\u672c\u5730\u5206\u6790\u4e0e\u5411\u91cf\u6570\u636e\u3002";
+zhSettings["signOut"] = "\u9000\u51fa\u767b\u5f55";
+zhSettings["purgeAndSignOut"] = "\u6e05\u7406\u5e76\u9000\u51fa";
+zhSettings["purgeConfirmLabel"] = '\u8f93\u5165\u201c{{text}}\u201d\u4ee5\u7ee7\u7eed';
+zhSettings["signOutSuccess"] =
+  "\u5df2\u9000\u51fa\u767b\u5f55\uff0c\u5f53\u524d\u8d26\u53f7\u7684\u672c\u5730\u6570\u636e\u5df2\u4fdd\u7559\u3002";
+zhSettings["purgeSuccess"] =
+  "\u5df2\u6e05\u7406\u5f53\u524d\u8d26\u53f7\u7684\u672c\u5730\u6570\u636e\u5e76\u9000\u51fa\u767b\u5f55\u3002";
+zhSettings["showChatApiKey"] = "\u663e\u793a\u5bf9\u8bdd API Key";
+zhSettings["hideChatApiKey"] = "\u9690\u85cf\u5bf9\u8bdd API Key";
+zhSettings["localEmbeddingCacheLocation"] = "\u7f13\u5b58\u4f4d\u7f6e";
+zhSettings["localEmbeddingModel"] = "\u672c\u5730\u5411\u91cf\u6a21\u578b";
+zhSettings["localEmbeddingOptionLabel"] = "{{label}}\uff08{{status}}\uff09";
+zhSettings["localEmbeddingRecommended"] = "\u63a8\u8350";
+zhSettings["localEmbeddingInstalled"] = "\u5df2\u5b89\u88c5";
+zhSettings["localEmbeddingNotInstalled"] = "\u672a\u5b89\u88c5";
+zhSettings["localEmbeddingInstallRequired"] =
+  "\u8bf7\u5148\u5b89\u88c5\u8be5\u6a21\u578b\uff0c\u518d\u5c06\u5b83\u4fdd\u5b58\u4e3a\u5f53\u524d\u672c\u5730\u5411\u91cf\u6a21\u578b\u3002";
+zhSettings["localEmbeddingDownloadedBytes"] =
+  "\u5df2\u4e0b\u8f7d\uff1a{{size}} / {{total}}\uff08{{percent}}%\uff09";
+zhSettings["localEmbeddingTotalUnknown"] = "\u672a\u77e5";
+zhSettings["localEmbeddingPercentUnknown"] = "--";
+zhSettings["localEmbeddingDownloadSpeed"] = "\u901f\u5ea6\uff1a{{speed}}/s";
+zhSettings["localEmbeddingSpeedPending"] = "\u8ba1\u7b97\u4e2d";
+zhSettings["localEmbeddingSelected"] = "\u5df2\u9009\u62e9";
+zhSettings["localEmbeddingSelect"] = "\u9009\u62e9";
+zhSettings["installLocalEmbeddingModel"] = "\u5b89\u88c5";
+zhSettings["installingLocalEmbeddingModel"] = "\u5b89\u88c5\u4e2d...";
+zhSettings["deleteLocalEmbeddingModel"] = "\u5220\u9664";
+zhSettings["vectorIndexRebuilding"] =
+  "\u6b63\u5728\u91cd\u5efa\u5411\u91cf\u7d22\u5f15\uff1a{{indexed}} / {{total}}";
 
 const enBrowseFilterOverrides = (
   (resources.en.translation as Record<string, unknown>)["browse"] as Record<string, unknown>

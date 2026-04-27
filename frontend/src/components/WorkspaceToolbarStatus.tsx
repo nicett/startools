@@ -24,7 +24,6 @@ interface WorkspaceToolbarStatusProps {
   onOpenFailedTasks: () => void;
   onOpenTaskCenter: () => void;
   onConnectGitHub: () => void;
-  onDisconnectGitHub: () => void;
   onSyncStars: () => void;
   pendingRepositoriesCount: number;
   repositoriesCount: number;
@@ -50,7 +49,6 @@ export function WorkspaceToolbarStatus({
   onOpenFailedTasks,
   onOpenTaskCenter,
   onConnectGitHub,
-  onDisconnectGitHub,
   onSyncStars,
   pendingRepositoriesCount,
   repositoriesCount,
@@ -70,7 +68,6 @@ export function WorkspaceToolbarStatus({
       : t("settings.connectGitHub");
   const openTaskCenterLabel = t("tasks.openCenter");
   const openFailedTasksLabel = t("tasks.openFailed");
-  const signOutLabel = currentLocale === "zh-CN" ? "\u9000\u51fa\u767b\u5f55" : "Sign out";
   const hasStatusLine = Boolean(currentStage || statusMessage);
 
   return (
@@ -99,9 +96,11 @@ export function WorkspaceToolbarStatus({
               {currentStage ? (
                 <span className="font-medium text-foreground">{currentStage}</span>
               ) : null}
+              {currentStage && statusMessage ? (
+                <span className="text-muted-foreground"> - </span>
+              ) : null}
               {statusMessage ? (
                 <span className="text-muted-foreground">
-                  {currentStage ? " - " : ""}
                   {statusMessage}
                 </span>
               ) : null}
@@ -148,17 +147,6 @@ export function WorkspaceToolbarStatus({
             )}
             <span>{primaryActionLabel}</span>
           </button>
-
-          {githubConfigured ? (
-            <button
-              className={secondaryActionButtonClassName}
-              disabled={isSigningIn || isSyncing}
-              onClick={onDisconnectGitHub}
-              type="button"
-            >
-              {signOutLabel}
-            </button>
-          ) : null}
 
           <button
             className={secondaryActionButtonClassName}

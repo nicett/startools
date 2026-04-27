@@ -39,6 +39,8 @@ pub struct VectorDocumentInput {
     pub document_kind: VectorDocumentKind,
     pub vector_doc_id: String,
     pub source_text: String,
+    pub embedding_provider: String,
+    pub embedding_model: String,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -48,4 +50,6 @@ pub struct VectorDocumentRow {
     pub document_kind: VectorDocumentKind,
     pub vector_doc_id: String,
     pub source_text: String,
+    pub embedding_provider: String,
+    pub embedding_model: String,
 }

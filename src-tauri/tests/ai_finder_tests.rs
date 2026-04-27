@@ -3,8 +3,11 @@ use startools_lib::error::{AppError, AppResult};
 use startools_lib::search::ai_finder::{
     run_ai_finder_payload, run_ai_finder_payload_with_vector_store, AiFinderInput,
 };
+use startools_lib::search::repository_indexer::repository_scope_from_vector_doc_id;
 use startools_lib::search::{VectorSearchHit, VectorStore, VectorUpsert};
-use startools_lib::storage::{repositories::RepositoryListInput, Db, RepositoryInput};
+use startools_lib::storage::{
+    repositories::RepositoryListInput, Db, RepositoryInput, SettingsInput,
+};
 use std::sync::{Arc, Mutex};
 
 fn sample_repository_input(
@@ -79,6 +82,24 @@ fn sample_output(summary: &str, quality_score: i64) -> startools_lib::ai::RepoAn
 async fn seeded_db() -> Db {
     let db = Db::in_memory().await.unwrap();
     let account_id = db.upsert_account("octo", "token").await.unwrap();
+    db.upsert_settings(SettingsInput {
+        github_client_id: None,
+        github_client_secret: None,
+        github_token: Some("token".to_string()),
+        active_account_id: Some(account_id),
+        chat_provider: None,
+        chat_base_url: None,
+        chat_api_key: None,
+        chat_model: None,
+        embedding_provider: None,
+        embedding_base_url: None,
+        embedding_api_key: None,
+        embedding_model: None,
+        input_price_per_million: None,
+        output_price_per_million: None,
+    })
+    .await
+    .unwrap();
 
     let react_repo = db
         .upsert_repository(sample_repository_input(
@@ -155,6 +176,7 @@ struct FakeVectorStore {
 #[derive(Clone, Default)]
 struct QueryCapturingVectorStore {
     queries: Arc<Mutex<Vec<String>>>,
+    limits: Arc<Mutex<Vec<usize>>>,
     hits_by_query: std::collections::HashMap<String, Vec<VectorSearchHit>>,
 }
 
@@ -184,6 +206,10 @@ impl VectorStore for QueryCapturingVectorStore {
             .lock()
             .map_err(|err| AppError::Search(format!("capture query: {err}")))?
             .push(query.to_string());
+        self.limits
+            .lock()
+            .map_err(|err| AppError::Search(format!("capture limit: {err}")))?
+            .push(limit);
         Ok(self
             .hits_by_query
             .get(query)
@@ -349,6 +375,259 @@ async fn ai_finder_can_return_semantic_matches_without_indexing_during_query() {
 }
 
 #[tokio::test]
+async fn ai_finder_ignores_semantic_hits_for_other_accounts() {
+    let db = Db::in_memory().await.unwrap();
+    let alpha_id = db.upsert_account("alpha", "token-alpha").await.unwrap();
+    let beta_id = db.upsert_account("beta", "token-beta").await.unwrap();
+    db.upsert_settings(SettingsInput {
+        github_client_id: None,
+        github_client_secret: None,
+        github_token: Some("token-alpha".to_string()),
+        active_account_id: Some(alpha_id),
+        chat_provider: None,
+        chat_base_url: None,
+        chat_api_key: None,
+        chat_model: None,
+        embedding_provider: None,
+        embedding_base_url: None,
+        embedding_api_key: None,
+        embedding_model: None,
+        input_price_per_million: None,
+        output_price_per_million: None,
+    })
+    .await
+    .unwrap();
+
+    let alpha_repo = db
+        .upsert_repository(sample_repository_input(
+            alpha_id,
+            101,
+            "alpha/ui-kit",
+            Some("Alpha UI kit"),
+            vec!["ui"],
+            Some("Rust"),
+            "2026-04-01T00:00:00Z",
+            "2026-04-10T00:00:00Z",
+        ))
+        .await
+        .unwrap();
+    db.upsert_repo_analysis(alpha_repo, &sample_output("Alpha UI analysis", 88))
+        .await
+        .unwrap();
+
+    let vector_store = FakeVectorStore {
+        upserts: Arc::new(Mutex::new(Vec::new())),
+        hits: vec![VectorSearchHit {
+            vector_doc_id: format!(
+                "account:{beta_id}:repository:{alpha_repo}:repo_analysis_summary"
+            ),
+            score: Some(0.98),
+        }],
+    };
+
+    let payload = run_ai_finder_payload_with_vector_store(
+        &db,
+        AiFinderInput {
+            query: "nonexistentsemanticterm".to_string(),
+            clarification_answer: None,
+            locale: Some("en".to_string()),
+        },
+        Some(&vector_store),
+    )
+    .await
+    .unwrap();
+
+    assert!(payload.candidates.is_empty());
+}
+
+#[tokio::test]
+async fn ai_finder_accepts_legacy_vector_ids_for_active_account_repositories() {
+    let db = seeded_db().await;
+    let account = db.current_account().await.unwrap().unwrap();
+    let repositories = db
+        .list_repositories(account.id, &RepositoryListInput::default())
+        .await
+        .unwrap();
+    let frameworkless_repository_id = repositories
+        .iter()
+        .find(|repository| repository.full_name == "octo/frameworkless-ui")
+        .map(|repository| repository.id)
+        .unwrap();
+
+    let vector_store = FakeVectorStore {
+        upserts: Arc::new(Mutex::new(Vec::new())),
+        hits: vec![VectorSearchHit {
+            vector_doc_id: format!(
+                "repository:{frameworkless_repository_id}:repo_analysis_summary"
+            ),
+            score: Some(0.91),
+        }],
+    };
+
+    let payload = run_ai_finder_payload_with_vector_store(
+        &db,
+        AiFinderInput {
+            query: "framework agnostic ui".to_string(),
+            clarification_answer: None,
+            locale: Some("en".to_string()),
+        },
+        Some(&vector_store),
+    )
+    .await
+    .unwrap();
+
+    assert!(payload
+        .candidates
+        .iter()
+        .any(|candidate| candidate.id == frameworkless_repository_id));
+}
+
+#[test]
+fn repository_scope_parser_handles_account_scoped_and_legacy_vector_ids() {
+    assert_eq!(
+        repository_scope_from_vector_doc_id("account:7:repository:42:repo_analysis_summary"),
+        Some((Some(7), 42))
+    );
+    assert_eq!(
+        repository_scope_from_vector_doc_id("repository:42:repo_analysis_summary"),
+        Some((None, 42))
+    );
+}
+
+#[tokio::test]
+async fn ai_finder_prefers_active_account_scoped_hit_over_foreign_scoped_duplicate() {
+    let db = seeded_db().await;
+    let account = db.current_account().await.unwrap().unwrap();
+    let repositories = db
+        .list_repositories(account.id, &RepositoryListInput::default())
+        .await
+        .unwrap();
+    let frameworkless_repository_id = repositories
+        .iter()
+        .find(|repository| repository.full_name == "octo/frameworkless-ui")
+        .map(|repository| repository.id)
+        .unwrap();
+    let foreign_account_id = account.id + 999;
+
+    let vector_store = FakeVectorStore {
+        upserts: Arc::new(Mutex::new(Vec::new())),
+        hits: vec![
+            VectorSearchHit {
+                vector_doc_id: format!(
+                    "account:{foreign_account_id}:repository:{frameworkless_repository_id}:repo_analysis_summary"
+                ),
+                score: Some(0.99),
+            },
+            VectorSearchHit {
+                vector_doc_id: format!(
+                    "account:{}:repository:{frameworkless_repository_id}:repo_analysis_summary",
+                    account.id
+                ),
+                score: Some(0.51),
+            },
+        ],
+    };
+
+    let payload = run_ai_finder_payload_with_vector_store(
+        &db,
+        AiFinderInput {
+            query: "nonexistentsemanticterm".to_string(),
+            clarification_answer: None,
+            locale: Some("en".to_string()),
+        },
+        Some(&vector_store),
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(payload.candidates.len(), 1);
+    assert_eq!(payload.candidates[0].id, frameworkless_repository_id);
+    assert!(payload.candidates[0].primary_reason.contains("51%"));
+    assert!(!payload.candidates[0].primary_reason.contains("99%"));
+}
+
+#[tokio::test]
+async fn ai_finder_overfetches_semantic_hits_before_account_filtering() {
+    let db = seeded_db().await;
+    let account = db.current_account().await.unwrap().unwrap();
+    let repositories = db
+        .list_repositories(account.id, &RepositoryListInput::default())
+        .await
+        .unwrap();
+    let frameworkless_repository_id = repositories
+        .iter()
+        .find(|repository| repository.full_name == "octo/frameworkless-ui")
+        .map(|repository| repository.id)
+        .unwrap();
+    let foreign_account_id = account.id + 999;
+
+    let mut hits = Vec::new();
+    for _ in 0..20 {
+        hits.push(VectorSearchHit {
+            vector_doc_id: format!(
+                "account:{foreign_account_id}:repository:{frameworkless_repository_id}:repo_analysis_summary"
+            ),
+            score: Some(0.99),
+        });
+    }
+    hits.push(VectorSearchHit {
+        vector_doc_id: format!(
+            "account:{}:repository:{frameworkless_repository_id}:repo_analysis_summary",
+            account.id
+        ),
+        score: Some(0.67),
+    });
+
+    let vector_store = FakeVectorStore {
+        upserts: Arc::new(Mutex::new(Vec::new())),
+        hits,
+    };
+
+    let payload = run_ai_finder_payload_with_vector_store(
+        &db,
+        AiFinderInput {
+            query: "nonexistentsemanticterm".to_string(),
+            clarification_answer: None,
+            locale: Some("en".to_string()),
+        },
+        Some(&vector_store),
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(payload.candidates.len(), 1);
+    assert_eq!(payload.candidates[0].id, frameworkless_repository_id);
+    assert!(payload.candidates[0].primary_reason.contains("67%"));
+}
+
+#[tokio::test]
+async fn ai_finder_semantic_fetch_limit_scales_with_candidate_count() {
+    let db = seeded_db().await;
+    let vector_store = QueryCapturingVectorStore {
+        queries: Arc::new(Mutex::new(Vec::new())),
+        limits: Arc::new(Mutex::new(Vec::new())),
+        hits_by_query: std::collections::HashMap::new(),
+    };
+
+    let payload = run_ai_finder_payload_with_vector_store(
+        &db,
+        AiFinderInput {
+            query: "nonexistentsemanticterm".to_string(),
+            clarification_answer: None,
+            locale: Some("en".to_string()),
+        },
+        Some(&vector_store),
+    )
+    .await
+    .unwrap();
+
+    assert!(payload.candidates.is_empty());
+
+    let limits = vector_store.limits.lock().unwrap();
+    assert_eq!(limits.as_slice(), &[25]);
+}
+
+#[tokio::test]
 async fn chinese_ai_finder_uses_english_expansion_when_direct_results_are_empty() {
     let db = seeded_db().await;
     let account = db.current_account().await.unwrap().unwrap();
@@ -375,6 +654,7 @@ async fn chinese_ai_finder_uses_english_expansion_when_direct_results_are_empty(
     );
     let vector_store = QueryCapturingVectorStore {
         queries: Arc::new(Mutex::new(Vec::new())),
+        limits: Arc::new(Mutex::new(Vec::new())),
         hits_by_query,
     };
 
@@ -485,6 +765,7 @@ async fn chinese_ai_finder_merges_primary_and_expansion_candidates() {
     );
     let vector_store = QueryCapturingVectorStore {
         queries: Arc::new(Mutex::new(Vec::new())),
+        limits: Arc::new(Mutex::new(Vec::new())),
         hits_by_query,
     };
 
@@ -511,6 +792,88 @@ async fn chinese_ai_finder_merges_primary_and_expansion_candidates() {
             .collect::<Vec<_>>(),
         vec!["octo/frameworkless-ui", "octo/react-components"]
     );
+
+    let queries = vector_store.queries.lock().unwrap();
+    assert_eq!(queries.as_slice(), [direct_query, expanded_query]);
+}
+
+#[tokio::test]
+async fn chinese_ai_finder_runs_english_expansion_even_when_direct_chinese_hit_is_strong() {
+    let db = seeded_db().await;
+    let account = db.current_account().await.unwrap().unwrap();
+    let chinese_repository_id = db
+        .upsert_repository(sample_repository_input(
+            account.id,
+            104,
+            "octo/chinese-ui-notes",
+            Some("\u{4e2d}\u{6587} UI \u{7ec4}\u{4ef6}\u{5e93}\u{8bf4}\u{660e}"),
+            vec!["ui"],
+            Some("TypeScript"),
+            "2026-04-04T10:00:00Z",
+            "2026-04-12T00:00:00Z",
+        ))
+        .await
+        .unwrap();
+    db.upsert_repo_analysis(
+        chinese_repository_id,
+        &sample_output(
+            "\u{4e2d}\u{6587} README \u{4ecb}\u{7ecd}\u{7684} UI \u{7ec4}\u{4ef6}\u{96c6}",
+            80,
+        ),
+    )
+    .await
+    .unwrap();
+
+    let repositories = db
+        .list_repositories(account.id, &RepositoryListInput::default())
+        .await
+        .unwrap();
+    let frameworkless_repository_id = repositories
+        .iter()
+        .find(|repository| repository.full_name == "octo/frameworkless-ui")
+        .map(|repository| repository.id)
+        .unwrap();
+
+    let direct_query = "\u{65e0}\u{6846}\u{67b6}UI\u{7ec4}\u{4ef6}";
+    let expanded_query = "framework agnostic ui primitives components";
+    let mut hits_by_query = std::collections::HashMap::new();
+    hits_by_query.insert(
+        direct_query.to_string(),
+        vec![VectorSearchHit {
+            vector_doc_id: format!("repository:{chinese_repository_id}:repo_analysis_summary"),
+            score: Some(0.98),
+        }],
+    );
+    hits_by_query.insert(
+        expanded_query.to_string(),
+        vec![VectorSearchHit {
+            vector_doc_id: format!(
+                "repository:{frameworkless_repository_id}:repo_analysis_summary"
+            ),
+            score: Some(0.91),
+        }],
+    );
+    let vector_store = QueryCapturingVectorStore {
+        queries: Arc::new(Mutex::new(Vec::new())),
+        limits: Arc::new(Mutex::new(Vec::new())),
+        hits_by_query,
+    };
+
+    let payload = run_ai_finder_payload_with_vector_store(
+        &db,
+        AiFinderInput {
+            query: direct_query.to_string(),
+            clarification_answer: None,
+            locale: Some("zh-CN".to_string()),
+        },
+        Some(&vector_store),
+    )
+    .await
+    .unwrap();
+
+    assert!(payload.query_expansion_used);
+    assert_eq!(payload.expanded_query.as_deref(), Some(expanded_query));
+    assert_eq!(payload.candidates[0].full_name, "octo/frameworkless-ui");
 
     let queries = vector_store.queries.lock().unwrap();
     assert_eq!(queries.as_slice(), [direct_query, expanded_query]);
@@ -544,6 +907,7 @@ async fn chinese_ai_finder_promotes_duplicate_repository_from_expansion_merge() 
     );
     let vector_store = QueryCapturingVectorStore {
         queries: Arc::new(Mutex::new(Vec::new())),
+        limits: Arc::new(Mutex::new(Vec::new())),
         hits_by_query,
     };
 

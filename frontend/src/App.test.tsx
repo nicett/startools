@@ -7,41 +7,98 @@ import i18n from "./i18n";
 import type {
   AiFinderCandidate,
   DashboardPayload,
+  LocalEmbeddingModelsPayload,
   RepositoryDetailPayload,
   RepositoryListItem,
   SettingsPayload,
+  SyncRequestPayload,
   TaskCenterPayload,
 } from "./types";
 
 const apiMocks = vi.hoisted(() => ({
-  analyzeFirstStar: vi.fn(),
   analyzeRepository: vi.fn(),
   getDashboard: vi.fn(),
+  getLocalEmbeddingModelInstallProgress: vi.fn(),
+  getLocalEmbeddingModels: vi.fn(),
   getRepositoryDetail: vi.fn(),
   getSyncCenter: vi.fn(),
   getTaskCenter: vi.fn(),
   getSettings: vi.fn(),
   hasTauriRuntime: vi.fn(),
   listRepositories: vi.fn(),
+  openExternalUrl: vi.fn(),
+  purgeCurrentAccountAndSignOut: vi.fn(),
   requestGitHubStarSync: vi.fn(),
   runAiFinder: vi.fn(),
   saveSettings: vi.fn(),
+  signOutCurrentAccount: vi.fn(),
   startGitHubLogin: vi.fn(),
-  syncGitHubStars: vi.fn(),
   testChatModel: vi.fn(),
+  deleteLocalEmbeddingModel: vi.fn(),
+  installLocalEmbeddingModel: vi.fn(),
 }));
 
 vi.mock("./lib/api", () => apiMocks);
+
+vi.mock("./components/SettingsPage", async () => {
+  const React = await import("react");
+  const actual = await vi.importActual<typeof import("./components/SettingsPage")>(
+    "./components/SettingsPage",
+  );
+
+  return {
+    ...actual,
+    SettingsPage: (
+      props: React.ComponentProps<typeof actual.SettingsPage> & {
+        onPurgeCurrentAccountAndSignOut?: () => void | Promise<void>;
+        onSignOutCurrentAccount?: () => void | Promise<void>;
+      },
+    ) => {
+      const [purgeInput, setPurgeInput] = React.useState("");
+
+      return (
+        <div>
+          <actual.SettingsPage {...props} />
+          {props.onSignOutCurrentAccount ? (
+            <button onClick={props.onSignOutCurrentAccount} type="button">
+              Sign out
+            </button>
+          ) : null}
+          {props.onPurgeCurrentAccountAndSignOut ? (
+            <>
+              <label htmlFor="purge-confirm-input">Type "CONFIRM" to continue</label>
+              <input
+                id="purge-confirm-input"
+                onChange={(event) => setPurgeInput(event.target.value)}
+                type="text"
+                value={purgeInput}
+              />
+              <button
+                disabled={purgeInput !== "CONFIRM"}
+                onClick={props.onPurgeCurrentAccountAndSignOut}
+                type="button"
+              >
+                Purge and Sign out
+              </button>
+            </>
+          ) : null}
+        </div>
+      );
+    },
+  };
+});
 
 const disconnectedSettings: SettingsPayload = {
   github_configured: false,
   chat_provider: null,
   chat_model: null,
+  chat_api_key: null,
   chat_configured: false,
   chat_base_url: null,
   embedding_provider: null,
   embedding_model: null,
   embedding_configured: false,
+  local_embedding_ready: false,
   embedding_base_url: null,
   input_price_per_million: null,
   output_price_per_million: null,
@@ -53,11 +110,36 @@ const disconnectedSettings: SettingsPayload = {
     total_bytes: 0,
     calculated_at: 1_745_366_400,
   },
+  vector_index: {
+    status: "missing",
+    embedding_provider: null,
+    embedding_model: null,
+    indexed_repositories: 0,
+    total_repositories: 0,
+    last_error: null,
+  },
 };
 
 const connectedSettings: SettingsPayload = {
   ...disconnectedSettings,
   github_configured: true,
+};
+
+const localEmbeddingModelsPayload: LocalEmbeddingModelsPayload = {
+  provider: "local-fastembed",
+  selected_model: "intfloat/multilingual-e5-small",
+  cache_dir: "C:/cache/fastembed-cache",
+  models: [
+    {
+      id: "intfloat/multilingual-e5-small",
+      label: "Multilingual E5 Small",
+      recommended: true,
+      installed: true,
+      downloaded_bytes: 1024,
+      total_bytes: 487_352_505,
+      selected: true,
+    },
+  ],
 };
 
 const emptyDashboard: DashboardPayload = {
@@ -153,6 +235,7 @@ const repositoryDetail: RepositoryDetailPayload = {
   has_pages: true,
   analysis_status: "ready",
   ai_summary: "Strong fit for desktop application research.",
+  analysis_updated_at_ts: 1_776_800_123,
   quality_score: 91,
   activity_score: 88,
   risk_level: "low",
@@ -203,6 +286,7 @@ describe("App home shell", () => {
     vi.resetAllMocks();
     apiMocks.hasTauriRuntime.mockReturnValue(false);
     apiMocks.getSettings.mockResolvedValue(disconnectedSettings);
+    apiMocks.getLocalEmbeddingModels.mockResolvedValue(localEmbeddingModelsPayload);
     apiMocks.getDashboard.mockResolvedValue(emptyDashboard);
     apiMocks.getSyncCenter.mockResolvedValue(syncCenterPayload);
     apiMocks.getTaskCenter.mockResolvedValue(taskCenterPayload);
@@ -237,30 +321,16 @@ describe("App home shell", () => {
       accepted: true,
       current_run_id: 10,
       message: "Sync started",
-    });
-    apiMocks.syncGitHubStars.mockResolvedValue({
-      pages_fetched: 1,
-      starred_seen: 12,
-      repositories_upserted: 12,
-      repositories_unstarred: 0,
-      analysis_tasks_enqueued: 3,
-    });
+    } satisfies SyncRequestPayload);
+    apiMocks.signOutCurrentAccount.mockResolvedValue(disconnectedSettings);
+    apiMocks.purgeCurrentAccountAndSignOut.mockResolvedValue(disconnectedSettings);
     apiMocks.testChatModel.mockResolvedValue({
       provider: "openai-compatible",
       model: "gpt-4o-mini",
       message: "ok",
     });
-    apiMocks.analyzeFirstStar.mockResolvedValue({
-      analyzed: false,
-      repository_id: null,
-      repository_full_name: null,
-      summary: null,
-      quality_score: null,
-      risk_level: null,
-      dashboard: emptyDashboard,
-      message: "No repositories to analyze.",
-    });
-
+    apiMocks.installLocalEmbeddingModel.mockResolvedValue(localEmbeddingModelsPayload);
+    apiMocks.deleteLocalEmbeddingModel.mockResolvedValue(localEmbeddingModelsPayload);
     window.localStorage.setItem("startools.locale", "en");
     await i18n.changeLanguage("en");
   });
@@ -269,19 +339,19 @@ describe("App home shell", () => {
     render(<App />);
 
     expect(
-      screen.getByRole("button", { name: "AI Find Project" }),
+      screen.getByRole("button", { name: "AI Search" }),
     ).toHaveAttribute("aria-pressed", "true");
     expect(
       screen.getByRole("textbox", { name: "Describe the project you forgot" }),
     ).toBeInTheDocument();
-    expect(screen.getByText("AI finder is available in the Tauri desktop app.")).toBeInTheDocument();
+    expect(screen.getByText("AI search is available in the Tauri desktop app.")).toBeInTheDocument();
   });
 
   it("renders a desktop client shell with persistent navigation and a scrollable content region", () => {
     render(<App />);
 
     const navigation = screen.getByRole("navigation", { name: "Primary" });
-    expect(within(navigation).getByRole("button", { name: "AI Find Project" })).toHaveAttribute(
+    expect(within(navigation).getByRole("button", { name: "AI Search" })).toHaveAttribute(
       "aria-pressed",
       "true",
     );
@@ -293,12 +363,14 @@ describe("App home shell", () => {
     expect(contentRegion).toHaveClass("overflow-y-auto");
     const toolbar = screen.getByRole("banner", { name: "Workspace toolbar" });
     expect(toolbar).toBeInTheDocument();
+    expect(toolbar.firstElementChild).not.toHaveClass("max-w-7xl");
+    expect(toolbar.firstElementChild).toHaveClass("w-full");
     const status = within(toolbar).getByRole("region", { name: "Workspace status" });
     expect(status).toBeInTheDocument();
     expect(within(status).getByRole("button", { name: "Connect GitHub" })).toBeInTheDocument();
     expect(within(toolbar).queryByRole("combobox", { name: "Language" })).not.toBeInTheDocument();
     expect(
-      within(toolbar).queryByText("GitHub Repository Browser + AI Finder"),
+      within(toolbar).queryByText("GitHub Repository Browser + AI Search"),
     ).not.toBeInTheDocument();
     expect(within(status).queryByText("Home shell ready")).not.toBeInTheDocument();
     expect(within(status).queryByText(/Open settings when/)).not.toBeInTheDocument();
@@ -436,7 +508,7 @@ describe("App home shell", () => {
 
     render(<App />);
 
-    const aiButton = screen.getByRole("button", { name: "AI Find Project" });
+    const aiButton = screen.getByRole("button", { name: "AI Search" });
     const browseButton = screen.getByRole("button", { name: "Browse" });
 
     await user.click(browseButton);
@@ -519,10 +591,46 @@ describe("App home shell", () => {
 
     await waitFor(() => expect(apiMocks.getRepositoryDetail).toHaveBeenCalledWith(42));
     expect(await screen.findByRole("heading", { name: "tauri-apps/tauri" })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "AI Find Project" })).toHaveAttribute(
+    expect(screen.getByRole("button", { name: "AI Search" })).toHaveAttribute(
       "aria-pressed",
       "true",
     );
+  });
+
+  it("renders runtime-provided local embedding model labels from the backend payload", async () => {
+    const user = userEvent.setup();
+    apiMocks.hasTauriRuntime.mockReturnValue(true);
+    apiMocks.getSettings.mockResolvedValue({
+      ...connectedSettings,
+      embedding_provider: "local-fastembed",
+      embedding_model: "BAAI/bge-m3",
+      embedding_configured: true,
+      local_embedding_ready: false,
+      embedding_base_url: null,
+    } satisfies SettingsPayload);
+    apiMocks.getLocalEmbeddingModels.mockResolvedValue({
+      provider: "local-fastembed",
+      selected_model: "BAAI/bge-m3",
+      cache_dir: "C:/cache/runtime-fastembed-cache",
+      models: [
+        {
+          id: "BAAI/bge-m3",
+          label: "Runtime Catalog BGE M3",
+          recommended: true,
+          installed: false,
+          downloaded_bytes: 0,
+          total_bytes: 487_352_505,
+          selected: true,
+        },
+      ],
+    } satisfies LocalEmbeddingModelsPayload);
+
+    render(<App />);
+
+    await user.click(screen.getByRole("button", { name: "Settings" }));
+
+    expect(await screen.findByText("Runtime Catalog BGE M3")).toBeInTheDocument();
+    expect(screen.getByText(/C:\/cache\/runtime-fastembed-cache/i)).toBeInTheDocument();
   });
 
   it("shows AI Finder basic retrieval messaging when embeddings are not configured", async () => {
@@ -557,14 +665,14 @@ describe("App home shell", () => {
         quality_score: 94,
       });
     apiMocks.analyzeRepository.mockResolvedValue({
-      analyzed: true,
+      analyzed: false,
       repository_id: 42,
       repository_full_name: "tauri-apps/tauri",
-      summary: "Updated repository analysis.",
-      quality_score: 94,
-      risk_level: "low",
-      dashboard: { ...connectedDashboard, total_tokens: 120 },
-      message: "Analyzed.",
+      summary: null,
+      quality_score: null,
+      risk_level: null,
+      dashboard: { ...connectedDashboard, pending_repositories_count: 1 },
+      message: "Repository analysis queued.",
     });
 
     render(<App />);
@@ -575,11 +683,9 @@ describe("App home shell", () => {
     await user.click(await screen.findByRole("button", { name: "Analyze repository" }));
 
     await waitFor(() => expect(apiMocks.analyzeRepository).toHaveBeenCalledWith(42));
-    await waitFor(() => expect(apiMocks.getRepositoryDetail).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(apiMocks.getRepositoryDetail).toHaveBeenCalledTimes(1));
     await waitFor(() => expect(apiMocks.listRepositories).toHaveBeenCalledTimes(2));
-    await waitFor(() =>
-      expect(screen.getAllByText("Updated repository analysis.").length).toBeGreaterThan(0),
-    );
+    await waitFor(() => expect(screen.getByText("Repository analysis queued.")).toBeInTheDocument());
   });
 
   it("routes the workspace status GitHub action to login when disconnected in Tauri mode", async () => {
@@ -611,28 +717,111 @@ describe("App home shell", () => {
     await waitFor(() => expect(status).toHaveTextContent("Sync started"));
   });
 
-  it("signs out GitHub from workspace status and returns to the disconnected state", async () => {
+  it("sign out keeps account data but clears the active session", async () => {
     const user = userEvent.setup();
     apiMocks.hasTauriRuntime.mockReturnValue(true);
     apiMocks.getSettings.mockResolvedValue(connectedSettings);
     apiMocks.getDashboard.mockResolvedValue(connectedDashboard);
-    apiMocks.saveSettings.mockResolvedValue({
-      ...connectedSettings,
-      github_configured: false,
-    });
+    apiMocks.signOutCurrentAccount.mockResolvedValue(disconnectedSettings);
 
     render(<App />);
 
+    await user.click(screen.getByRole("button", { name: "Settings" }));
+    const signOutButtons = screen.getAllByRole("button", { name: "Sign out" });
+    await user.click(signOutButtons[signOutButtons.length - 1]);
+
+    await waitFor(() => expect(apiMocks.signOutCurrentAccount).toHaveBeenCalledTimes(1));
     const status = await screen.findByRole("region", { name: "Workspace status" });
-    await user.click(within(status).getByRole("button", { name: "Sign out" }));
+    expect(await within(status).findByRole("button", { name: "Connect GitHub" })).toBeInTheDocument();
+    expect(within(status).getByText("Signed out")).toBeInTheDocument();
+  });
+
+  it("purge command refreshes the app into an unsigned state", async () => {
+    const user = userEvent.setup();
+    apiMocks.hasTauriRuntime.mockReturnValue(true);
+    apiMocks.getSettings.mockResolvedValue(connectedSettings);
+    apiMocks.getDashboard.mockResolvedValue(connectedDashboard);
+    apiMocks.purgeCurrentAccountAndSignOut.mockResolvedValue(disconnectedSettings);
+
+    render(<App />);
+
+    await user.click(screen.getByRole("button", { name: "Settings" }));
+    const confirmInputs = screen.getAllByLabelText(/CONFIRM/i);
+    await user.type(confirmInputs[confirmInputs.length - 1], "CONFIRM");
+    const purgeButtons = screen.getAllByRole("button", { name: "Purge and Sign out" });
+    await user.click(purgeButtons[purgeButtons.length - 1]);
+
+    await waitFor(() => expect(apiMocks.purgeCurrentAccountAndSignOut).toHaveBeenCalledTimes(1));
+    const status = await screen.findByRole("region", { name: "Workspace status" });
+    expect(await within(status).findByRole("button", { name: "Connect GitHub" })).toBeInTheDocument();
+    expect(within(status).getByText("Purged local data for the current account and signed out.")).toBeInTheDocument();
+  });
+
+  it("signs out GitHub from workspace status and returns to the disconnected state", async () => {
+    const user = userEvent.setup();
+    apiMocks.hasTauriRuntime.mockReturnValue(true);
+    apiMocks.getSettings
+      .mockResolvedValueOnce(connectedSettings)
+      .mockResolvedValueOnce(disconnectedSettings);
+    apiMocks.getDashboard
+      .mockResolvedValueOnce(connectedDashboard)
+      .mockResolvedValueOnce(emptyDashboard);
+    apiMocks.getSyncCenter
+      .mockResolvedValueOnce(syncCenterPayload)
+      .mockResolvedValueOnce(syncCenterPayload);
+    apiMocks.signOutCurrentAccount.mockResolvedValue(disconnectedSettings);
+
+    render(<App />);
+
+    await user.click(screen.getByRole("button", { name: "Settings" }));
+    const signOutButtons = screen.getAllByRole("button", { name: "Sign out" });
+    await user.click(signOutButtons[signOutButtons.length - 1]);
 
     await waitFor(() =>
-      expect(apiMocks.saveSettings).toHaveBeenCalledWith({ github_token: "" }),
+      expect(apiMocks.signOutCurrentAccount).toHaveBeenCalledTimes(1),
     );
+    const status = await screen.findByRole("region", { name: "Workspace status" });
     expect(await within(status).findByText(/^GitHub$/)).toBeInTheDocument();
     expect(within(status).queryByText("GitHub: Not connected")).not.toBeInTheDocument();
     expect(within(status).getByRole("button", { name: "Connect GitHub" })).toBeInTheDocument();
     expect(within(status).queryByRole("button", { name: "Sync Stars" })).not.toBeInTheDocument();
+  });
+
+  it("signs out by clearing both token and active account and refreshes disconnected data", async () => {
+    const user = userEvent.setup();
+    apiMocks.hasTauriRuntime.mockReturnValue(true);
+    apiMocks.getSettings
+      .mockResolvedValueOnce(connectedSettings)
+      .mockResolvedValueOnce(disconnectedSettings);
+    apiMocks.getDashboard
+      .mockResolvedValueOnce(connectedDashboard)
+      .mockResolvedValueOnce(emptyDashboard);
+    apiMocks.getSyncCenter
+      .mockResolvedValueOnce(syncCenterPayload)
+      .mockResolvedValueOnce(syncCenterPayload);
+    apiMocks.listRepositories.mockResolvedValue({
+      total: 1,
+      repositories: [browseRepository],
+    });
+    apiMocks.signOutCurrentAccount.mockResolvedValue(disconnectedSettings);
+
+    render(<App />);
+
+    await user.click(screen.getByRole("button", { name: "Browse" }));
+    expect(await screen.findByText("tauri-apps/tauri")).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Settings" }));
+    const signOutButtons = screen.getAllByRole("button", { name: "Sign out" });
+    await user.click(signOutButtons[signOutButtons.length - 1]);
+
+    await waitFor(() => expect(apiMocks.signOutCurrentAccount).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(apiMocks.getDashboard).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(apiMocks.getSyncCenter).toHaveBeenCalledTimes(2));
+    await waitFor(() =>
+      expect(screen.queryByText("tauri-apps/tauri")).not.toBeInTheDocument(),
+    );
+    const status = await screen.findByRole("region", { name: "Workspace status" });
+    expect(within(status).getByRole("button", { name: "Connect GitHub" })).toBeInTheDocument();
   });
 
   it("does not repeat a generic connected stage message in workspace status", async () => {
@@ -669,7 +858,7 @@ describe("App home shell", () => {
     expect(within(status).queryByText("2026-04-18T10:00:00Z")).not.toBeInTheDocument();
     expect(within(status).getByRole("button", { name: "Sync Stars" })).toBeInTheDocument();
     expect(within(status).queryByRole("button", { name: "Switch account" })).not.toBeInTheDocument();
-    expect(within(status).getByRole("button", { name: "Sign out" })).toBeInTheDocument();
+    expect(within(status).queryByRole("button", { name: "Sign out" })).not.toBeInTheDocument();
     expect(within(status).getByText("Stars")).toBeInTheDocument();
     expect(within(status).getByText("699")).toBeInTheDocument();
     expect(within(status).getByText("Running")).toBeInTheDocument();

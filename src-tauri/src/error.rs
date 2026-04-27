@@ -31,7 +31,10 @@ impl From<AppError> for CommandError {
             AppError::Config(_) => "config",
         };
 
-        Self { kind: kind.to_string(), message: value.to_string() }
+        Self {
+            kind: kind.to_string(),
+            message: value.to_string(),
+        }
     }
 }
 

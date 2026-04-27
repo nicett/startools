@@ -12,9 +12,12 @@ pub mod tasks;
 
 use std::fs;
 
-use app_state::AppState;
+use app_state::{AppState, MountedAccountState};
 use tasks::runner::spawn_repository_task_worker;
 use tauri::Manager;
+
+const BOOTSTRAP_ACCOUNT_GITHUB_USER_ID: i64 = 1000001;
+const BOOTSTRAP_ACCOUNT_GITHUB_LOGIN: &str = "nicett";
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -23,32 +26,80 @@ pub fn run() {
             let app_data_dir = app.path().app_local_data_dir()?;
             fs::create_dir_all(&app_data_dir)?;
 
-            let db_path = app_data_dir.join("startools.sqlite");
-            let vector_db_path = app_data_dir.join("startools-search.lancedb");
-            let db = tauri::async_runtime::block_on(storage::Db::connect(&db_path))
-                .map_err(|err| -> Box<dyn std::error::Error> { Box::new(err) })?;
+            let controller_db_path = app_data_dir.join("controller.sqlite");
+            let controller_db = tauri::async_runtime::block_on(storage::Db::connect_controller(
+                &controller_db_path,
+            ))
+            .map_err(|err| -> Box<dyn std::error::Error> { Box::new(err) })?;
 
-            let state = AppState::new(
-                db,
-                db_path.to_string_lossy().into_owned(),
-                vector_db_path.to_string_lossy().into_owned(),
-            );
+            let bootstrap_paths = storage::account_bootstrap::bootstrap_account_storage(
+                &app_data_dir,
+                BOOTSTRAP_ACCOUNT_GITHUB_USER_ID,
+                BOOTSTRAP_ACCOUNT_GITHUB_LOGIN,
+            )
+            .map_err(|err| -> Box<dyn std::error::Error> { Box::new(err) })?;
+            tauri::async_runtime::block_on(
+                storage::account_bootstrap::seed_controller_from_account_storage_if_needed(
+                    &controller_db,
+                    &bootstrap_paths.account_sqlite_path,
+                    BOOTSTRAP_ACCOUNT_GITHUB_USER_ID,
+                    BOOTSTRAP_ACCOUNT_GITHUB_LOGIN,
+                ),
+            )
+            .map_err(|err| -> Box<dyn std::error::Error> { Box::new(err) })?;
+
+            let mounted_account = tauri::async_runtime::block_on(async {
+                let current_account = controller_db.current_account().await?;
+                let Some(account) = current_account else {
+                    return Ok::<Option<MountedAccountState>, crate::error::AppError>(None);
+                };
+
+                if account.github_user_id <= 0 {
+                    return Ok(None);
+                }
+
+                let storage_paths = storage::repositories::ensure_account_storage_initialized(
+                    &app_data_dir,
+                    &account.github_user_id.to_string(),
+                )
+                .await?;
+                let db = storage::Db::connect(&storage_paths.sqlite_path).await?;
+                Ok(Some(MountedAccountState::new(
+                    controller_db.clone(),
+                    account.id,
+                    db,
+                    storage_paths.sqlite_path.to_string_lossy().into_owned(),
+                    storage_paths.vector_path.to_string_lossy().into_owned(),
+                )))
+            })
+            .map_err(|err| -> Box<dyn std::error::Error> { Box::new(err) })?;
+
+            let state = if let Some(mounted_account) = mounted_account {
+                AppState::with_mounted_account(
+                    controller_db,
+                    controller_db_path.to_string_lossy().into_owned(),
+                    mounted_account,
+                )
+            } else {
+                AppState::controller_only(
+                    controller_db,
+                    controller_db_path.to_string_lossy().into_owned(),
+                )
+            };
             spawn_repository_task_worker(state.clone());
             let startup_state = state.clone();
             tauri::async_runtime::spawn(async move {
-                if let Err(error) = startup_state
-                    .sync_supervisor
-                    .recover_interrupted_runs()
-                    .await
-                {
-                    eprintln!("recover sync runs failed: {error}");
-                }
-                if let Err(error) = startup_state
-                    .sync_supervisor
-                    .request_sync(storage::SyncTriggerSource::Startup)
-                    .await
-                {
-                    eprintln!("startup sync request skipped: {error}");
+                if let Some(account) = startup_state.mounted_account() {
+                    if let Err(error) = account.sync_supervisor.recover_interrupted_runs().await {
+                        eprintln!("recover sync runs failed: {error}");
+                    }
+                    if let Err(error) = account
+                        .sync_supervisor
+                        .request_sync(storage::SyncTriggerSource::Startup)
+                        .await
+                    {
+                        eprintln!("startup sync request skipped: {error}");
+                    }
                 }
             });
             app.manage(state);
@@ -59,13 +110,18 @@ pub fn run() {
             commands::get_task_center,
             commands::get_sync_center,
             commands::get_settings,
+            commands::get_local_embedding_models,
+            commands::get_local_embedding_model_install_progress,
             commands::save_settings,
             commands::start_github_login,
+            commands::sign_out_current_account,
             commands::request_github_star_sync,
             commands::sync_github_stars,
             commands::test_chat_model,
-            commands::analyze_first_star,
+            commands::install_local_embedding_model,
+            commands::delete_local_embedding_model,
             commands::analyze_repository,
+            commands::open_external_url,
             commands::list_repositories,
             commands::get_repository_detail,
             commands::semantic_search,

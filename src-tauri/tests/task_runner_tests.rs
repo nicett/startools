@@ -1,11 +1,16 @@
 use async_trait::async_trait;
 use serde_json::json;
 use startools_lib::ai::{AiResponse, RepoAnalysisInput, RepoAnalysisOutput, RepoAnalyzer};
+use startools_lib::app_state::AppState;
 use startools_lib::domain::{TaskKind, TaskStatus, UsageRecord};
 use startools_lib::error::{AppError, AppResult};
-use startools_lib::search::{VectorSearchHit, VectorStore, VectorUpsert};
+use startools_lib::github::{GitHubLicense, GitHubOwner, GitHubRepository};
+use startools_lib::search::{VectorDocumentKind, VectorSearchHit, VectorStore, VectorUpsert};
+use startools_lib::storage::search::{VectorIndexStateInput, VectorIndexStatus};
 use startools_lib::storage::{Db, NewTask, RepositoryInput};
-use startools_lib::tasks::runner::run_next_repository_task;
+use startools_lib::tasks::runner::{
+    run_next_repository_task, run_next_repository_task_with_refresher, RepositoryMetadataRefresher,
+};
 use std::sync::{Arc, Mutex};
 
 fn sample_repository_input(account_id: i64, github_id: i64) -> RepositoryInput {
@@ -99,6 +104,49 @@ impl RepoAnalyzer for MockAnalyzer {
 }
 
 #[derive(Clone, Default)]
+struct RecordingAnalyzer {
+    inputs: Arc<Mutex<Vec<RepoAnalysisInput>>>,
+}
+
+#[async_trait]
+impl RepoAnalyzer for RecordingAnalyzer {
+    fn provider(&self) -> &str {
+        "mock"
+    }
+
+    fn model(&self) -> &str {
+        "mock"
+    }
+
+    async fn analyze_repo(
+        &self,
+        input: RepoAnalysisInput,
+    ) -> AppResult<AiResponse<RepoAnalysisOutput>> {
+        self.inputs
+            .lock()
+            .map_err(|err| AppError::Ai(format!("capture analysis input: {err}")))?
+            .push(input);
+        Ok(AiResponse {
+            output: sample_output("Fresh desktop app framework", 95),
+            usage: Some(sample_usage()),
+            raw_usage_json: Some(json!({ "total_tokens": 150 })),
+        })
+    }
+}
+
+#[derive(Clone)]
+struct FakeRepositoryRefresher {
+    repository: GitHubRepository,
+}
+
+#[async_trait]
+impl RepositoryMetadataRefresher for FakeRepositoryRefresher {
+    async fn refresh_repository(&self, _full_name: &str) -> AppResult<GitHubRepository> {
+        Ok(self.repository.clone())
+    }
+}
+
+#[derive(Clone, Default)]
 struct FakeVectorStore {
     upserts: Arc<Mutex<Vec<VectorUpsert>>>,
 }
@@ -133,6 +181,51 @@ async fn seed_repo_with_analysis(db: &Db, github_id: i64) -> i64 {
     repository_id
 }
 
+fn refreshed_github_repository(github_id: i64) -> GitHubRepository {
+    GitHubRepository {
+        id: github_id,
+        name: "tauri".to_string(),
+        full_name: "tauri-apps/tauri".to_string(),
+        owner: GitHubOwner {
+            login: "tauri-apps".to_string(),
+            owner_type: Some("Organization".to_string()),
+        },
+        description: Some("Fresh GitHub metadata before analysis".to_string()),
+        language: Some("Rust".to_string()),
+        stargazers_count: 999,
+        forks_count: 25,
+        watchers_count: 999,
+        html_url: "https://github.com/tauri-apps/tauri".to_string(),
+        visibility: Some("public".to_string()),
+        archived: Some(false),
+        disabled: Some(false),
+        fork: Some(false),
+        default_branch: Some("dev".to_string()),
+        homepage: Some("https://tauri.app".to_string()),
+        open_issues_count: Some(11),
+        size: Some(4567),
+        has_issues: Some(true),
+        has_discussions: Some(true),
+        has_wiki: Some(false),
+        has_pages: Some(true),
+        topics: vec!["desktop".to_string(), "fresh".to_string()],
+        license: Some(GitHubLicense {
+            spdx_id: "Apache-2.0".to_string(),
+        }),
+        created_at: "2020-01-01T00:00:00Z".to_string(),
+        updated_at: "2026-04-20T12:00:00Z".to_string(),
+        pushed_at: Some("2026-04-21T12:00:00Z".to_string()),
+    }
+}
+
+#[tokio::test]
+async fn no_active_account_leaves_account_storage_unmounted() {
+    let controller_db = Db::controller_in_memory().await.unwrap();
+    let state = AppState::controller_only(controller_db, "controller.sqlite");
+
+    assert!(state.mounted_account().is_none());
+}
+
 #[tokio::test]
 async fn run_next_repository_task_processes_analysis_and_enqueues_vector_index() {
     let db = Db::in_memory().await.unwrap();
@@ -154,11 +247,10 @@ async fn run_next_repository_task_processes_analysis_and_enqueues_vector_index()
     assert_eq!(outcome.status, TaskStatus::Succeeded);
     assert!(outcome.error.is_none());
     assert!(db.get_repo_analysis(repository_id).await.unwrap().is_some());
-    assert!(
-        db.has_active_repository_task(TaskKind::BuildRepoVectorIndex, repository_id)
-            .await
-            .unwrap()
-    );
+    assert!(db
+        .has_active_repository_task(TaskKind::BuildRepoVectorIndex, repository_id)
+        .await
+        .unwrap());
 
     let task = db.get_task(task_id).await.unwrap().unwrap();
     assert_eq!(task.status, TaskStatus::Succeeded);
@@ -218,4 +310,164 @@ async fn run_next_repository_task_processes_vector_index_when_store_is_available
 
     let task = db.get_task(task_id).await.unwrap().unwrap();
     assert_eq!(task.status, TaskStatus::Succeeded);
+}
+
+#[tokio::test]
+async fn build_vector_index_task_uses_payload_embedding_model_scope() {
+    let db = Db::in_memory().await.unwrap();
+    let repository_id = seed_repo_with_analysis(&db, 144).await;
+    db.enqueue_task(NewTask {
+        kind: TaskKind::BuildRepoVectorIndex,
+        payload: json!({
+            "repository_id": repository_id,
+            "force": true,
+            "embedding_provider": "local-fastembed",
+            "embedding_model": "intfloat/multilingual-e5-base"
+        }),
+    })
+    .await
+    .unwrap();
+    let vector_store = FakeVectorStore::default();
+
+    let outcome = run_next_repository_task(&db, None, Some(&vector_store))
+        .await
+        .unwrap()
+        .unwrap();
+
+    assert_eq!(outcome.status, TaskStatus::Succeeded);
+    let docs = db
+        .vector_documents_for_entity_and_model(
+            "repository",
+            repository_id,
+            "local-fastembed",
+            "intfloat/multilingual-e5-base",
+        )
+        .await
+        .unwrap();
+    assert_eq!(docs.len(), 1);
+    assert_eq!(
+        docs[0].document_kind,
+        VectorDocumentKind::RepoAnalysisSummary
+    );
+    assert!(docs[0]
+        .vector_doc_id
+        .starts_with("local-fastembed:intfloat__multilingual-e5-base:"));
+}
+
+#[tokio::test]
+async fn analyze_repo_task_refreshes_github_metadata_before_reanalysis() {
+    let db = Db::in_memory().await.unwrap();
+    let repository_id = seed_repo(&db, 45).await;
+    db.enqueue_task(NewTask {
+        kind: TaskKind::AnalyzeRepo,
+        payload: json!({
+            "repository_id": repository_id,
+            "refresh_repository_metadata": true,
+            "force_vector_reindex": true
+        }),
+    })
+    .await
+    .unwrap();
+    let analyzer = RecordingAnalyzer::default();
+    let refresher = FakeRepositoryRefresher {
+        repository: refreshed_github_repository(45),
+    };
+
+    let outcome =
+        run_next_repository_task_with_refresher(&db, Some(&analyzer), None, Some(&refresher))
+            .await
+            .unwrap()
+            .unwrap();
+
+    assert_eq!(outcome.kind, TaskKind::AnalyzeRepo);
+    assert_eq!(outcome.status, TaskStatus::Succeeded);
+
+    let repository = db.get_repository(repository_id).await.unwrap().unwrap();
+    assert_eq!(
+        repository.description.as_deref(),
+        Some("Fresh GitHub metadata before analysis")
+    );
+    assert_eq!(repository.stargazers_count, 999);
+    assert_eq!(repository.topics, vec!["desktop", "fresh"]);
+
+    let inputs = analyzer.inputs.lock().unwrap();
+    assert_eq!(
+        inputs[0].description.as_deref(),
+        Some("Fresh GitHub metadata before analysis")
+    );
+}
+
+#[tokio::test]
+async fn forced_vector_index_task_upserts_even_when_source_text_is_current() {
+    let db = Db::in_memory().await.unwrap();
+    let repository_id = seed_repo_with_analysis(&db, 46).await;
+    let vector_store = FakeVectorStore::default();
+
+    db.enqueue_task(NewTask {
+        kind: TaskKind::BuildRepoVectorIndex,
+        payload: json!({ "repository_id": repository_id }),
+    })
+    .await
+    .unwrap();
+    run_next_repository_task(&db, None, Some(&vector_store))
+        .await
+        .unwrap();
+
+    db.enqueue_task(NewTask {
+        kind: TaskKind::BuildRepoVectorIndex,
+        payload: json!({ "repository_id": repository_id, "force": true }),
+    })
+    .await
+    .unwrap();
+
+    let outcome = run_next_repository_task(&db, None, Some(&vector_store))
+        .await
+        .unwrap()
+        .unwrap();
+
+    assert_eq!(outcome.kind, TaskKind::BuildRepoVectorIndex);
+    assert_eq!(outcome.status, TaskStatus::Succeeded);
+    assert_eq!(vector_store.upserts.lock().unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn vector_index_rebuild_marks_ready_after_last_repository_index_task() {
+    let db = Db::in_memory().await.unwrap();
+    let repository_id = seed_repo_with_analysis(&db, 146).await;
+    db.upsert_vector_index_state(VectorIndexStateInput {
+        embedding_provider: "local-fastembed".to_string(),
+        embedding_model: "intfloat/multilingual-e5-base".to_string(),
+        status: VectorIndexStatus::Rebuilding,
+        total_repositories: 1,
+        indexed_repositories: 0,
+        last_error: None,
+    })
+    .await
+    .unwrap();
+    db.enqueue_task(NewTask {
+        kind: TaskKind::BuildRepoVectorIndex,
+        payload: json!({
+            "repository_id": repository_id,
+            "force": true,
+            "embedding_provider": "local-fastembed",
+            "embedding_model": "intfloat/multilingual-e5-base"
+        }),
+    })
+    .await
+    .unwrap();
+    let vector_store = FakeVectorStore::default();
+
+    let outcome = run_next_repository_task(&db, None, Some(&vector_store))
+        .await
+        .unwrap()
+        .unwrap();
+
+    assert_eq!(outcome.status, TaskStatus::Succeeded);
+    let state = db
+        .vector_index_state("local-fastembed", "intfloat/multilingual-e5-base")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(state.status, VectorIndexStatus::Ready);
+    assert_eq!(state.indexed_repositories, 1);
 }

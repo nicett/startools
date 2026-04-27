@@ -1,18 +1,20 @@
-use std::sync::Arc;
+use async_trait::async_trait;
 use futures::future::join_all;
+use std::sync::Arc;
 use tokio::time::{sleep, Duration};
 
 use crate::{
     ai::{rig_chat_config_from_settings, RepoAnalyzer, RigRepoAnalyzer},
-    analysis::analyze_repository,
+    analysis::analyze_repository_with_index_options,
     app_state::AppState,
     domain::{TaskKind, TaskStatus},
     error::{AppError, AppResult},
+    github::{GitHubClient, GitHubRepository},
     search::{
-        build_vector_store_from_settings, repository_indexer::build_repository_vector_index,
-        VectorStore,
+        build_vector_store_from_settings,
+        repository_indexer::build_repository_vector_index_for_model, VectorStore,
     },
-    storage::{AppSettings, Db, StoredTask},
+    storage::{AppSettings, Db, RepositoryInput, StoredTask},
 };
 
 pub trait TaskHandler: Send + Sync {
@@ -25,6 +27,22 @@ pub struct TaskRunOutcome {
     pub kind: TaskKind,
     pub status: TaskStatus,
     pub error: Option<String>,
+}
+
+#[async_trait]
+pub trait RepositoryMetadataRefresher: Send + Sync {
+    async fn refresh_repository(&self, full_name: &str) -> AppResult<GitHubRepository>;
+}
+
+struct GitHubRepositoryRefresher {
+    client: GitHubClient,
+}
+
+#[async_trait]
+impl RepositoryMetadataRefresher for GitHubRepositoryRefresher {
+    async fn refresh_repository(&self, full_name: &str) -> AppResult<GitHubRepository> {
+        self.client.fetch_repository(full_name).await
+    }
 }
 
 #[doc(hidden)]
@@ -47,6 +65,15 @@ pub async fn run_next_repository_task(
     analyzer: Option<&dyn RepoAnalyzer>,
     vector_store: Option<&dyn VectorStore>,
 ) -> AppResult<Option<TaskRunOutcome>> {
+    run_next_repository_task_with_refresher(db, analyzer, vector_store, None).await
+}
+
+pub async fn run_next_repository_task_with_refresher(
+    db: &Db,
+    analyzer: Option<&dyn RepoAnalyzer>,
+    vector_store: Option<&dyn VectorStore>,
+    refresher: Option<&dyn RepositoryMetadataRefresher>,
+) -> AppResult<Option<TaskRunOutcome>> {
     let supported_kinds =
         supported_repository_task_kinds(analyzer.is_some(), vector_store.is_some());
     if supported_kinds.is_empty() {
@@ -58,7 +85,7 @@ pub async fn run_next_repository_task(
         return Ok(None);
     };
 
-    run_claimed_repository_task(db, analyzer, vector_store, task)
+    run_claimed_repository_task(db, analyzer, vector_store, refresher, task)
         .await
         .map(Some)
 }
@@ -72,19 +99,26 @@ pub fn spawn_repository_task_worker(state: AppState) {
 }
 
 async fn run_repository_task_worker(state: AppState) -> AppResult<()> {
-    recover_tasks(&state.db).await?;
+    if let Some(account) = state.mounted_account() {
+        recover_tasks(&account.db).await?;
+    }
 
     loop {
-        let settings = state.db.get_settings().await?;
+        let Some(account) = state.mounted_account() else {
+            sleep(TASK_WORKER_POLL_INTERVAL).await;
+            continue;
+        };
+
+        let settings = state.controller_db.get_settings().await?;
         let analyzer = configured_analyzer(settings.as_ref())?;
         let vector_store =
-            configured_vector_store(settings.as_ref(), &state.vector_db_path).await?;
+            configured_vector_store(settings.as_ref(), &account.vector_db_path).await?;
         let supported_kinds =
             supported_repository_task_kinds(analyzer.is_some(), vector_store.is_some());
         let analyzer = analyzer.as_ref().map(|value| value as &dyn RepoAnalyzer);
         let vector_store = vector_store.as_ref().map(|value| value.as_ref());
         let claimed_tasks = claim_repository_tasks_up_to_limit(
-            &state.db,
+            &account.db,
             &supported_kinds,
             REPOSITORY_TASK_CONCURRENCY,
         )
@@ -95,17 +129,21 @@ async fn run_repository_task_worker(state: AppState) -> AppResult<()> {
                 sleep(TASK_WORKER_POLL_INTERVAL).await;
             }
             Ok(batch) => {
-                let RepositoryTaskClaimBatch {
-                    tasks,
-                    claim_error,
-                } = batch;
+                let RepositoryTaskClaimBatch { tasks, claim_error } = batch;
                 let mut should_backoff = claim_error.is_some();
                 if let Some(error) = claim_error {
                     eprintln!("repository task claim batch failed after partial claim: {error}");
                 }
 
                 for result in join_all(tasks.into_iter().map(|task| {
-                    run_claimed_repository_task(&state.db, analyzer, vector_store, task)
+                    run_claimed_repository_task_with_settings_db(
+                        &account.db,
+                        &state.controller_db,
+                        analyzer,
+                        vector_store,
+                        None,
+                        task,
+                    )
                 }))
                 .await
                 {
@@ -175,8 +213,25 @@ pub async fn run_claimed_repository_task(
     db: &Db,
     analyzer: Option<&dyn RepoAnalyzer>,
     vector_store: Option<&dyn VectorStore>,
+    refresher: Option<&dyn RepositoryMetadataRefresher>,
     task: StoredTask,
 ) -> AppResult<TaskRunOutcome> {
+    run_claimed_repository_task_with_settings_db(db, db, analyzer, vector_store, refresher, task)
+        .await
+}
+
+async fn run_claimed_repository_task_with_settings_db(
+    db: &Db,
+    settings_db: &Db,
+    analyzer: Option<&dyn RepoAnalyzer>,
+    vector_store: Option<&dyn VectorStore>,
+    refresher: Option<&dyn RepositoryMetadataRefresher>,
+    task: StoredTask,
+) -> AppResult<TaskRunOutcome> {
+    let vector_index_key = match task.kind {
+        TaskKind::BuildRepoVectorIndex => vector_index_key_from_task(&task),
+        _ => None,
+    };
     let result = match task.kind {
         TaskKind::AnalyzeRepo => {
             let analyzer = analyzer.ok_or_else(|| {
@@ -185,7 +240,17 @@ pub async fn run_claimed_repository_task(
                 )
             })?;
             let repository_id = repository_id_from_task(&task)?;
-            analyze_repository(db, analyzer, repository_id).await
+            if bool_from_task(&task, "refresh_repository_metadata") {
+                refresh_repository_metadata_for_analysis(db, settings_db, repository_id, refresher)
+                    .await?;
+            }
+            analyze_repository_with_index_options(
+                db,
+                analyzer,
+                repository_id,
+                bool_from_task(&task, "force_vector_reindex"),
+            )
+            .await
         }
         TaskKind::BuildRepoVectorIndex => {
             let vector_store = vector_store.ok_or_else(|| {
@@ -194,7 +259,19 @@ pub async fn run_claimed_repository_task(
                 )
             })?;
             let repository_id = repository_id_from_task(&task)?;
-            build_repository_vector_index(db, vector_store, repository_id).await
+            let embedding_provider = optional_string_from_task(&task, "embedding_provider")
+                .unwrap_or_else(|| "legacy".to_string());
+            let embedding_model = optional_string_from_task(&task, "embedding_model")
+                .unwrap_or_else(|| "legacy".to_string());
+            build_repository_vector_index_for_model(
+                db,
+                vector_store,
+                repository_id,
+                &embedding_provider,
+                &embedding_model,
+                bool_from_task(&task, "force"),
+            )
+            .await
         }
         other => Err(AppError::Storage(format!(
             "run_claimed_repository_task does not support task kind {:?}",
@@ -205,6 +282,17 @@ pub async fn run_claimed_repository_task(
     match result {
         Ok(()) => {
             db.mark_task_succeeded(task.id).await?;
+            if let Some((embedding_provider, embedding_model)) = vector_index_key.as_ref() {
+                db.increment_vector_index_progress(embedding_provider, embedding_model)
+                    .await?;
+                if !db
+                    .has_pending_or_running_vector_index_tasks(embedding_provider, embedding_model)
+                    .await?
+                {
+                    db.mark_vector_index_ready(embedding_provider, embedding_model)
+                        .await?;
+                }
+            }
             Ok(TaskRunOutcome {
                 task_id: task.id,
                 kind: task.kind,
@@ -215,6 +303,10 @@ pub async fn run_claimed_repository_task(
         Err(error) => {
             let message = error.to_string();
             db.mark_task_failed(task.id, &message).await?;
+            if let Some((embedding_provider, embedding_model)) = vector_index_key.as_ref() {
+                db.mark_vector_index_failed(embedding_provider, embedding_model, &message)
+                    .await?;
+            }
             Ok(TaskRunOutcome {
                 task_id: task.id,
                 kind: task.kind,
@@ -223,6 +315,79 @@ pub async fn run_claimed_repository_task(
             })
         }
     }
+}
+
+async fn refresh_repository_metadata_for_analysis(
+    db: &Db,
+    settings_db: &Db,
+    repository_id: i64,
+    refresher: Option<&dyn RepositoryMetadataRefresher>,
+) -> AppResult<()> {
+    let existing = db
+        .get_repository(repository_id)
+        .await?
+        .ok_or_else(|| AppError::Storage(format!("repository {repository_id} not found")))?;
+    let fetched = if let Some(refresher) = refresher {
+        refresher.refresh_repository(&existing.full_name).await?
+    } else {
+        let token = settings_db
+            .github_token_for_account(existing.account_id)
+            .await?
+            .ok_or_else(|| {
+                AppError::Config(format!(
+                    "GitHub token is unavailable for account {}",
+                    existing.account_id
+                ))
+            })?;
+        let refresher = GitHubRepositoryRefresher {
+            client: GitHubClient::new(token),
+        };
+        refresher.refresh_repository(&existing.full_name).await?
+    };
+
+    if fetched.id != existing.github_id {
+        return Err(AppError::GitHub(format!(
+            "GitHub repository refresh returned id {}, expected {}",
+            fetched.id, existing.github_id
+        )));
+    }
+
+    db.upsert_repository(RepositoryInput {
+        account_id: existing.account_id,
+        github_id: fetched.id,
+        name: fetched.name,
+        full_name: fetched.full_name,
+        owner_login: fetched.owner.login,
+        owner_type: fetched.owner.owner_type,
+        description: fetched.description,
+        topics: fetched.topics,
+        language: fetched.language,
+        license: fetched.license.map(|license| license.spdx_id),
+        visibility: fetched.visibility,
+        archived: fetched.archived,
+        disabled: fetched.disabled,
+        is_fork: fetched.fork,
+        default_branch: fetched.default_branch,
+        homepage: fetched.homepage,
+        stargazers_count: fetched.stargazers_count,
+        watchers_count: fetched.watchers_count,
+        forks_count: fetched.forks_count,
+        open_issues_count: fetched.open_issues_count,
+        size: fetched.size,
+        starred_at: existing.starred_at,
+        created_at: Some(fetched.created_at),
+        updated_at: Some(fetched.updated_at),
+        pushed_at: fetched.pushed_at,
+        has_issues: fetched.has_issues,
+        has_discussions: fetched.has_discussions,
+        has_wiki: fetched.has_wiki,
+        has_pages: fetched.has_pages,
+        html_url: fetched.html_url,
+        is_starred: existing.is_starred,
+    })
+    .await?;
+
+    Ok(())
 }
 
 fn supported_repository_task_kinds(
@@ -249,6 +414,29 @@ fn repository_id_from_task(task: &StoredTask) -> AppResult<i64> {
                 task.id
             ))
         })
+}
+
+fn bool_from_task(task: &StoredTask, field: &str) -> bool {
+    task.payload
+        .get(field)
+        .and_then(|value| value.as_bool())
+        .unwrap_or(false)
+}
+
+fn optional_string_from_task(task: &StoredTask, field: &str) -> Option<String> {
+    task.payload
+        .get(field)
+        .and_then(|value| value.as_str())
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string)
+}
+
+fn vector_index_key_from_task(task: &StoredTask) -> Option<(String, String)> {
+    Some((
+        optional_string_from_task(task, "embedding_provider")?,
+        optional_string_from_task(task, "embedding_model")?,
+    ))
 }
 
 fn configured_analyzer(settings: Option<&AppSettings>) -> AppResult<Option<RigRepoAnalyzer>> {

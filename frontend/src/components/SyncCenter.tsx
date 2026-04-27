@@ -1,7 +1,8 @@
+import { useState } from "react";
 import { useTranslation } from "react-i18next";
 
 import { normalizeLocale } from "../i18n/locale";
-import { formatUnixTimestamp } from "../lib/formatters";
+import { formatUnixTimestamp, formatUnixTimestampWithSeconds } from "../lib/formatters";
 import type { SyncCenterPayload, SyncRun } from "../types";
 
 interface SyncCenterProps {
@@ -142,6 +143,8 @@ function RunDetails({
   t: (key: string, values?: Record<string, number | string>) => string;
   locale: ReturnType<typeof normalizeLocale>;
 }) {
+  const [isOpen, setIsOpen] = useState(false);
+
   if (!run) {
     return (
       <div className="grid gap-2 rounded-md border bg-background p-3">
@@ -152,54 +155,80 @@ function RunDetails({
   }
 
   return (
-    <details className="group rounded-md border bg-background px-3 py-2">
+    <details
+      className="group rounded-md border bg-background px-3 py-2"
+      onToggle={(event) => setIsOpen(event.currentTarget.open)}
+      open={isOpen}
+    >
       <summary className="cursor-pointer list-none text-sm font-medium outline-none">
-        <span className="inline-flex items-center gap-2">
+        <span className="flex flex-wrap items-center gap-2">
           <StatusPill run={run} t={t} />
           <span>{title}</span>
           <span className="text-muted-foreground">{t(`sync.stages.${run.stage}`)}</span>
+          <span className="text-muted-foreground">{formatRunRange(run, locale, t)}</span>
         </span>
       </summary>
 
-      <div className="mt-3 grid gap-3">
-        <dl className="grid gap-2 text-sm md:grid-cols-3">
-          <DetailRow
-            label={t("sync.run.startedAt")}
-            value={formatUnixTimestamp(run.started_at_ts, locale)}
-          />
-          <DetailRow
-            label={t("sync.run.finishedAt")}
-            value={formatUnixTimestamp(run.finished_at_ts, locale, t("sync.run.open"))}
-          />
-          <DetailRow
-            label={t("sync.run.error")}
-            value={run.error_message ?? t("sync.run.noError")}
-          />
-        </dl>
+      {isOpen ? (
+        <div className="mt-3 grid gap-3">
+          <dl className="grid gap-2 text-sm md:grid-cols-3">
+            <DetailRow
+              label={t("sync.run.startedAt")}
+              value={formatUnixTimestampWithSeconds(run.started_at_ts, locale)}
+            />
+            <DetailRow
+              label={t("sync.run.finishedAt")}
+              value={formatUnixTimestampWithSeconds(
+                run.finished_at_ts,
+                locale,
+                t("sync.run.open"),
+              )}
+            />
+            <DetailRow
+              label={t("sync.run.error")}
+              value={run.error_message ?? t("sync.run.noError")}
+            />
+          </dl>
 
-        <div className="grid gap-2">
-          <p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
-            {t("sync.changes.title")}
-          </p>
-          {run.changes.length > 0 ? (
-            <ul className="grid gap-2">
-              {run.changes.map((change) => (
-                <li key={`${run.id}-${change.github_id}`} className="rounded-md border px-3 py-2">
-                  <p className="font-medium">{change.repository_full_name}</p>
-                  <p className="text-xs text-muted-foreground">
-                    {t(`sync.changeKinds.${change.change_kind}`)}
-                  </p>
-                  <p className="text-sm">{change.change_summary}</p>
-                </li>
-              ))}
-            </ul>
-          ) : (
-            <p className="text-sm text-muted-foreground">{t("sync.changes.empty")}</p>
-          )}
+          <div className="grid gap-2">
+            <p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+              {t("sync.changes.title")}
+            </p>
+            {run.changes.length > 0 ? (
+              <ul className="grid gap-2">
+                {run.changes.map((change) => (
+                  <li key={`${run.id}-${change.github_id}`} className="rounded-md border px-3 py-2">
+                    <p className="font-medium">{change.repository_full_name}</p>
+                    <p className="text-xs text-muted-foreground">
+                      {t(`sync.changeKinds.${change.change_kind}`)}
+                    </p>
+                    <p className="text-sm">{change.change_summary}</p>
+                  </li>
+                ))}
+              </ul>
+            ) : (
+              <p className="text-sm text-muted-foreground">{t("sync.changes.empty")}</p>
+            )}
+          </div>
         </div>
-      </div>
+      ) : null}
     </details>
   );
+}
+
+function formatRunRange(
+  run: SyncRun,
+  locale: ReturnType<typeof normalizeLocale>,
+  t: (key: string, values?: Record<string, number | string>) => string,
+) {
+  const startedAt = formatUnixTimestampWithSeconds(run.started_at_ts, locale);
+  const finishedAt = formatUnixTimestampWithSeconds(
+    run.finished_at_ts,
+    locale,
+    t("sync.run.open"),
+  );
+
+  return `${startedAt} --- ${finishedAt}`;
 }
 
 function StatusPill({

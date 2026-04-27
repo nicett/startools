@@ -7,6 +7,12 @@ use sqlx::{
 use startools_lib::storage::repositories::RepositoryListInput;
 use startools_lib::storage::{AppSettings, Db, RepositoryInput, SettingsInput, UsageInput};
 
+fn remove_sqlite_file_set(path: &std::path::Path) {
+    let _ = fs::remove_file(path);
+    let _ = fs::remove_file(path.with_extension("sqlite-wal"));
+    let _ = fs::remove_file(path.with_extension("sqlite-shm"));
+}
+
 fn sample_repository_input(account_id: i64, github_id: i64) -> RepositoryInput {
     RepositoryInput {
         account_id,
@@ -68,12 +74,43 @@ fn sample_output(summary: &str, quality_score: i64) -> startools_lib::ai::RepoAn
 }
 
 #[tokio::test]
+async fn file_database_uses_wal_and_long_busy_timeout() {
+    let db_path = std::env::temp_dir().join(format!(
+        "startools-db-config-{}.sqlite",
+        uuid::Uuid::new_v4()
+    ));
+
+    let db = Db::connect(&db_path).await.unwrap();
+
+    let journal_mode: String = sqlx::query_scalar("PRAGMA journal_mode")
+        .fetch_one(db.pool())
+        .await
+        .unwrap();
+    let busy_timeout_ms: i64 = sqlx::query_scalar("PRAGMA busy_timeout")
+        .fetch_one(db.pool())
+        .await
+        .unwrap();
+    let synchronous: i64 = sqlx::query_scalar("PRAGMA synchronous")
+        .fetch_one(db.pool())
+        .await
+        .unwrap();
+
+    assert_eq!(journal_mode.to_ascii_lowercase(), "wal");
+    assert_eq!(busy_timeout_ms, 30_000);
+    assert_eq!(synchronous, 1);
+
+    drop(db);
+    remove_sqlite_file_set(&db_path);
+}
+
+#[tokio::test]
 async fn settings_round_trip_stores_local_plaintext_credentials() {
     let db = Db::in_memory().await.unwrap();
     db.upsert_settings(SettingsInput {
         github_client_id: Some("Iv1.local".to_string()),
         github_client_secret: Some("ghs_local".to_string()),
         github_token: Some("gho_local".to_string()),
+        active_account_id: None,
         chat_provider: Some("openai-compatible".to_string()),
         chat_base_url: Some("https://api.example.test/v1".to_string()),
         chat_api_key: Some("sk-local".to_string()),
@@ -310,6 +347,127 @@ async fn migrations_upgrade_existing_repository_table_and_create_metadata_tables
 }
 
 #[tokio::test]
+async fn migration_backfills_active_account_id_only_for_unambiguous_token_match() {
+    let unique_db_path = std::env::temp_dir().join(format!(
+        "startools-active-account-unique-{}.sqlite",
+        uuid::Uuid::new_v4()
+    ));
+    let unique_options = SqliteConnectOptions::new()
+        .filename(&unique_db_path)
+        .create_if_missing(true);
+    let unique_pool = SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect_with(unique_options)
+        .await
+        .unwrap();
+
+    sqlx::query(
+        r#"CREATE TABLE accounts (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            github_login TEXT NOT NULL UNIQUE,
+            github_token TEXT NOT NULL,
+            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+        )"#,
+    )
+    .execute(&unique_pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        r#"CREATE TABLE app_settings (
+            id INTEGER PRIMARY KEY CHECK (id = 1),
+            github_token TEXT
+        )"#,
+    )
+    .execute(&unique_pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        r#"INSERT INTO accounts (id, github_login, github_token)
+        VALUES
+            (1, 'alpha', 'token-alpha'),
+            (2, 'beta', 'token-beta')"#,
+    )
+    .execute(&unique_pool)
+    .await
+    .unwrap();
+    sqlx::query("INSERT INTO app_settings (id, github_token) VALUES (1, 'token-beta')")
+        .execute(&unique_pool)
+        .await
+        .unwrap();
+    unique_pool.close().await;
+
+    let unique_db = Db::connect(&unique_db_path).await.unwrap();
+    let unique_active_account_id: Option<i64> =
+        sqlx::query_scalar("SELECT active_account_id FROM app_settings WHERE id = 1")
+            .fetch_one(unique_db.pool())
+            .await
+            .unwrap();
+    assert_eq!(unique_active_account_id, Some(2));
+    drop(unique_db);
+    remove_sqlite_file_set(&unique_db_path);
+
+    let ambiguous_db_path = std::env::temp_dir().join(format!(
+        "startools-active-account-ambiguous-{}.sqlite",
+        uuid::Uuid::new_v4()
+    ));
+    let ambiguous_options = SqliteConnectOptions::new()
+        .filename(&ambiguous_db_path)
+        .create_if_missing(true);
+    let ambiguous_pool = SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect_with(ambiguous_options)
+        .await
+        .unwrap();
+
+    sqlx::query(
+        r#"CREATE TABLE accounts (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            github_login TEXT NOT NULL UNIQUE,
+            github_token TEXT NOT NULL,
+            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+        )"#,
+    )
+    .execute(&ambiguous_pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        r#"CREATE TABLE app_settings (
+            id INTEGER PRIMARY KEY CHECK (id = 1),
+            github_token TEXT
+        )"#,
+    )
+    .execute(&ambiguous_pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        r#"INSERT INTO accounts (id, github_login, github_token)
+        VALUES
+            (1, 'alpha', 'shared-token'),
+            (2, 'beta', 'shared-token')"#,
+    )
+    .execute(&ambiguous_pool)
+    .await
+    .unwrap();
+    sqlx::query("INSERT INTO app_settings (id, github_token) VALUES (1, 'shared-token')")
+        .execute(&ambiguous_pool)
+        .await
+        .unwrap();
+    ambiguous_pool.close().await;
+
+    let ambiguous_db = Db::connect(&ambiguous_db_path).await.unwrap();
+    let ambiguous_active_account_id: Option<i64> =
+        sqlx::query_scalar("SELECT active_account_id FROM app_settings WHERE id = 1")
+            .fetch_one(ambiguous_db.pool())
+            .await
+            .unwrap();
+    assert_eq!(ambiguous_active_account_id, None);
+    drop(ambiguous_db);
+    remove_sqlite_file_set(&ambiguous_db_path);
+}
+
+#[tokio::test]
 async fn usage_records_sum_cost() {
     let db = Db::in_memory().await.unwrap();
     db.insert_usage(UsageInput {
@@ -372,6 +530,7 @@ fn app_settings_serialization_omits_secrets_and_debug_redacts_them() {
         github_client_id: Some("Iv1.local".to_string()),
         github_client_secret: Some("ghs_local".to_string()),
         github_token: Some("gho_local".to_string()),
+        active_account_id: None,
         chat_provider: Some("openai-compatible".to_string()),
         chat_base_url: Some("https://api.example.test/v1".to_string()),
         chat_api_key: Some("sk-local".to_string()),

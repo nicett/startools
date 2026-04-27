@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
-use tauri::{AppHandle, State};
+use tauri::{AppHandle, Manager, State};
 use tauri_plugin_opener::OpenerExt;
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
@@ -10,8 +10,8 @@ use tokio::{
 use url::Url;
 
 use crate::ai::{rig_chat_config_from_settings, RigChatConfig, RigRepoAnalyzer};
-use crate::analysis::analyze_repository as run_repository_analysis;
-use crate::app_state::AppState;
+use crate::app_state::{AppState, MountedAccountState};
+use crate::domain::TaskKind;
 use crate::error::{AppError, AppResult, CommandError};
 use crate::github::{
     create_login_session, GitHubClient, GitHubOAuthClient, SyncRequestResult, SyncSupervisor,
@@ -20,17 +20,28 @@ pub use crate::search::ai_finder::{
     AiFinderCandidatePayload, AiFinderInput, AiFinderPayload, AiFinderReasonGroupPayload,
 };
 use crate::search::fastembed_store::is_supported_fastembed_model;
+use crate::search::local_embedding_runtime::{
+    local_embedding_cache_dir_from_data_dir, local_embedding_data_dir,
+};
+use crate::search::local_model_manager::{
+    delete_local_model_cache_for_app_data_dir, install_local_model,
+    local_model_statuses_for_app_data_dir, supported_local_models_for_app_data_dir,
+};
 use crate::search::{
     ai_finder::{
         run_ai_finder_payload as run_rule_based_ai_finder_payload,
         run_ai_finder_payload_with_vector_store,
     },
-    build_vector_store_from_settings, VectorStore,
+    build_vector_store_from_settings,
+    repository_indexer::enqueue_repository_vector_index_for_model,
+    VectorStore,
 };
-use crate::storage::repositories::RepositoryBrowseRow;
+use crate::storage::repositories::AccountRow;
 pub use crate::storage::repositories::RepositoryListInput;
+use crate::storage::repositories::{ensure_account_storage_initialized, RepositoryBrowseRow};
+use crate::storage::search::{VectorIndexStateInput, VectorIndexStatus, VectorIndexStatusRow};
 use crate::storage::tasks::{TaskCenterFilter, TaskCenterOverviewCounts, TaskCenterRow};
-use crate::storage::{AppSettings, Db, SettingsInput};
+use crate::storage::{AppSettings, Db, NewTask, SettingsInput};
 use crate::system::storage_usage::{calculate_storage_usage, StorageUsageSnapshot};
 
 const GITHUB_CALLBACK_ADDR: &str = "127.0.0.1:38081";
@@ -64,16 +75,29 @@ pub struct SettingsPayload {
     pub github_configured: bool,
     pub chat_provider: Option<String>,
     pub chat_model: Option<String>,
+    pub chat_api_key: Option<String>,
     pub chat_configured: bool,
     pub chat_base_url: Option<String>,
     pub embedding_provider: Option<String>,
     pub embedding_model: Option<String>,
     pub embedding_configured: bool,
+    pub local_embedding_ready: bool,
     pub embedding_base_url: Option<String>,
     pub input_price_per_million: Option<f64>,
     pub output_price_per_million: Option<f64>,
     pub local_credentials_notice: String,
     pub storage_usage: StorageUsagePayload,
+    pub vector_index: VectorIndexPayload,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct VectorIndexPayload {
+    pub status: String,
+    pub embedding_provider: Option<String>,
+    pub embedding_model: Option<String>,
+    pub indexed_repositories: i64,
+    pub total_repositories: i64,
+    pub last_error: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -105,6 +129,33 @@ pub struct ChatTestPayload {
     pub provider: String,
     pub model: String,
     pub message: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LocalEmbeddingModelPayload {
+    pub id: String,
+    pub label: String,
+    pub recommended: bool,
+    pub installed: bool,
+    pub downloaded_bytes: u64,
+    pub total_bytes: Option<u64>,
+    pub selected: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LocalEmbeddingModelsPayload {
+    pub provider: String,
+    pub selected_model: Option<String>,
+    pub cache_dir: String,
+    pub models: Vec<LocalEmbeddingModelPayload>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LocalEmbeddingModelInstallProgressPayload {
+    pub model_id: String,
+    pub installed: bool,
+    pub downloaded_bytes: u64,
+    pub total_bytes: Option<u64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -221,6 +272,7 @@ pub struct RepositoryDetailPayload {
     pub has_pages: bool,
     pub analysis_status: String,
     pub ai_summary: Option<String>,
+    pub analysis_updated_at_ts: Option<i64>,
     pub quality_score: Option<i64>,
     pub activity_score: Option<i64>,
     pub risk_level: Option<String>,
@@ -241,16 +293,45 @@ impl SettingsPayload {
             github_configured: false,
             chat_provider: None,
             chat_model: None,
+            chat_api_key: None,
             chat_configured: false,
             chat_base_url: None,
             embedding_provider: None,
             embedding_model: None,
             embedding_configured: false,
+            local_embedding_ready: false,
             embedding_base_url: None,
             input_price_per_million: None,
             output_price_per_million: None,
             local_credentials_notice: "Credentials are stored locally on this machine and are not uploaded to an application backend.".to_string(),
             storage_usage: StorageUsagePayload::empty(),
+            vector_index: VectorIndexPayload::missing(None, None),
+        }
+    }
+}
+
+impl VectorIndexPayload {
+    fn missing(embedding_provider: Option<String>, embedding_model: Option<String>) -> Self {
+        Self {
+            status: VectorIndexStatus::Missing.as_str().to_string(),
+            embedding_provider,
+            embedding_model,
+            indexed_repositories: 0,
+            total_repositories: 0,
+            last_error: None,
+        }
+    }
+}
+
+impl From<VectorIndexStatusRow> for VectorIndexPayload {
+    fn from(row: VectorIndexStatusRow) -> Self {
+        Self {
+            status: row.status.as_str().to_string(),
+            embedding_provider: Some(row.embedding_provider),
+            embedding_model: Some(row.embedding_model),
+            indexed_repositories: row.indexed_repositories,
+            total_repositories: row.total_repositories,
+            last_error: row.last_error,
         }
     }
 }
@@ -284,15 +365,10 @@ pub async fn load_dashboard_payload(db: &Db) -> AppResult<DashboardPayload> {
         .fetch_one(db.pool())
         .await
         .map_err(|err| AppError::Storage(format!("count collections: {err}")))?;
-    let failed_tasks_count =
-        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM tasks WHERE status = 'failed'")
-            .fetch_one(db.pool())
-            .await
-            .map_err(|err| AppError::Storage(format!("count failed tasks: {err}")))?;
     let current_account = db.current_account().await?;
-    let progress_counts = db
-        .dashboard_progress_counts(current_account.as_ref().map(|account| account.id))
-        .await?;
+    let account_id = current_account.as_ref().map(|account| account.id);
+    let progress_counts = db.dashboard_progress_counts(account_id).await?;
+    let failed_tasks_count = db.task_center_overview_counts(account_id).await?;
     let (github_login, repositories_count, last_synced_at_ts) = match current_account {
         Some(account) => {
             let repositories_count = sqlx::query_scalar::<_, i64>(
@@ -320,7 +396,7 @@ pub async fn load_dashboard_payload(db: &Db) -> AppResult<DashboardPayload> {
     Ok(DashboardPayload {
         collections_count,
         repositories_count,
-        failed_tasks_count,
+        failed_tasks_count: failed_tasks_count.failed_count,
         running_repositories_count: progress_counts.running_repositories_count,
         pending_repositories_count: progress_counts.pending_repositories_count,
         failed_repositories_count: progress_counts.failed_repositories_count,
@@ -333,7 +409,14 @@ pub async fn load_dashboard_payload(db: &Db) -> AppResult<DashboardPayload> {
 }
 
 pub async fn load_settings_payload(db: &Db) -> AppResult<SettingsPayload> {
-    build_settings_payload(db.get_settings().await?, StorageUsagePayload::empty())
+    let _ = db.current_account().await?;
+    build_settings_payload(
+        db.get_settings().await?,
+        StorageUsagePayload::empty(),
+        None,
+        Some(db),
+    )
+    .await
 }
 
 pub async fn load_settings_payload_with_storage_paths(
@@ -341,16 +424,39 @@ pub async fn load_settings_payload_with_storage_paths(
     sqlite_db_path: &str,
     vector_db_path: &str,
 ) -> AppResult<SettingsPayload> {
+    let _ = db.current_account().await?;
     let settings = db.get_settings().await?;
     let storage_usage = calculate_storage_usage(sqlite_db_path, vector_db_path)
         .map(StorageUsagePayload::from)
         .unwrap_or_else(|_| StorageUsagePayload::empty());
-    build_settings_payload(settings, storage_usage)
+    build_settings_payload(settings, storage_usage, None, Some(db)).await
 }
 
-fn build_settings_payload(
+pub async fn load_settings_payload_with_storage_paths_and_local_embedding_data_dir(
+    db: &Db,
+    sqlite_db_path: &str,
+    vector_db_path: &str,
+    local_embedding_data_dir: &std::path::Path,
+) -> AppResult<SettingsPayload> {
+    let _ = db.current_account().await?;
+    let settings = db.get_settings().await?;
+    let storage_usage = calculate_storage_usage(sqlite_db_path, vector_db_path)
+        .map(StorageUsagePayload::from)
+        .unwrap_or_else(|_| StorageUsagePayload::empty());
+    build_settings_payload(
+        settings,
+        storage_usage,
+        Some(local_embedding_data_dir),
+        Some(db),
+    )
+    .await
+}
+
+async fn build_settings_payload(
     settings: Option<AppSettings>,
     storage_usage: StorageUsagePayload,
+    local_embedding_data_dir_override: Option<&std::path::Path>,
+    account_db: Option<&Db>,
 ) -> AppResult<SettingsPayload> {
     Ok(match settings {
         Some(settings) => {
@@ -358,7 +464,8 @@ fn build_settings_payload(
                 .github_token
                 .as_deref()
                 .map(str::trim)
-                .is_some_and(|token| !token.is_empty());
+                .is_some_and(|token| !token.is_empty())
+                && settings.active_account_id.is_some();
             let chat_configured = settings
                 .chat_api_key
                 .as_deref()
@@ -374,6 +481,12 @@ fn build_settings_payload(
                     .as_deref()
                     .map(str::trim)
                     .is_some_and(|model| !model.is_empty());
+            let chat_api_key = settings
+                .chat_api_key
+                .as_deref()
+                .map(str::trim)
+                .filter(|key| !key.is_empty())
+                .map(str::to_string);
             let embedding_provider = settings
                 .embedding_provider
                 .as_deref()
@@ -396,20 +509,32 @@ fn build_settings_payload(
                 Some(_) => embedding_model.is_some() && embedding_api_key.is_some(),
                 None => false,
             };
+            let local_embedding_ready = local_embedding_ready_for_catalog_model(
+                embedding_provider,
+                embedding_model,
+                local_embedding_data_dir_override,
+            )
+            .await;
+            let vector_index =
+                vector_index_payload_for_settings(account_db, embedding_provider, embedding_model)
+                    .await?;
             SettingsPayload {
                 github_configured,
                 chat_provider: settings.chat_provider,
                 chat_model: settings.chat_model,
+                chat_api_key,
                 chat_configured,
                 chat_base_url: settings.chat_base_url,
                 embedding_provider: settings.embedding_provider,
                 embedding_model: settings.embedding_model,
                 embedding_configured,
+                local_embedding_ready,
                 embedding_base_url: settings.embedding_base_url,
                 input_price_per_million: settings.input_price_per_million,
                 output_price_per_million: settings.output_price_per_million,
                 local_credentials_notice: SettingsPayload::empty().local_credentials_notice,
                 storage_usage,
+                vector_index,
             }
         }
         None => SettingsPayload {
@@ -419,10 +544,762 @@ fn build_settings_payload(
     })
 }
 
+async fn vector_index_payload_for_settings(
+    account_db: Option<&Db>,
+    embedding_provider: Option<&str>,
+    embedding_model: Option<&str>,
+) -> AppResult<VectorIndexPayload> {
+    let provider = embedding_provider.map(str::to_string);
+    let model = embedding_model.map(str::to_string);
+    let (Some(db), Some(provider_ref), Some(model_ref)) =
+        (account_db, embedding_provider, embedding_model)
+    else {
+        return Ok(VectorIndexPayload::missing(provider, model));
+    };
+
+    match db.vector_index_state(provider_ref, model_ref).await? {
+        Some(row) => Ok(VectorIndexPayload::from(row)),
+        None => Ok(VectorIndexPayload::missing(provider, model)),
+    }
+}
+
+async fn local_embedding_ready_for_catalog_model(
+    embedding_provider: Option<&str>,
+    embedding_model: Option<&str>,
+    local_embedding_data_dir_override: Option<&std::path::Path>,
+) -> bool {
+    let Some(model_id) = embedding_model else {
+        return false;
+    };
+    let Some(provider) = embedding_provider else {
+        return false;
+    };
+    if !matches!(provider, "local-fastembed" | "local_fastembed")
+        || !is_supported_fastembed_model(model_id)
+    {
+        return false;
+    }
+
+    let data_dir = match local_embedding_data_dir_override {
+        Some(path) => path.to_path_buf(),
+        None => match local_embedding_data_dir() {
+            Ok(path) => path,
+            Err(_) => return false,
+        },
+    };
+    let cache_dir = local_embedding_cache_dir_from_data_dir(&data_dir);
+    local_model_statuses_for_app_data_dir(&data_dir, &cache_dir)
+        .await
+        .map(|statuses| {
+            statuses
+                .into_iter()
+                .any(|status| status.id == model_id && status.installed)
+        })
+        .unwrap_or(false)
+}
+
 fn sanitize_command_error(error: AppError, message: &str) -> CommandError {
     let mut error = CommandError::from(error);
     error.message = message.to_string();
     error
+}
+
+fn mounted_account(state: &AppState) -> Option<MountedAccountState> {
+    state.mounted_account()
+}
+
+fn account_db_required(state: &AppState) -> AppResult<Db> {
+    mounted_account(state)
+        .map(|account| account.db)
+        .ok_or_else(|| AppError::Config("GitHub account is not configured".to_string()))
+}
+
+fn sync_supervisor_required(state: &AppState) -> AppResult<SyncSupervisor> {
+    mounted_account(state)
+        .map(|account| account.sync_supervisor)
+        .ok_or_else(|| AppError::Config("GitHub account is not configured".to_string()))
+}
+
+fn mounted_storage_paths(state: &AppState) -> (String, String) {
+    mounted_account(state)
+        .map(|account| (account.sqlite_db_path, account.vector_db_path))
+        .unwrap_or_else(|| ("".to_string(), "".to_string()))
+}
+
+async fn mount_active_account_into_state(
+    state: &AppState,
+    app_data_dir: &std::path::Path,
+) -> AppResult<()> {
+    let account = current_account_required_from_controller(state).await?;
+    let storage_paths =
+        ensure_account_storage_initialized(app_data_dir, &account.github_user_id.to_string())
+            .await?;
+    let db = Db::connect(&storage_paths.sqlite_path).await?;
+    state.replace_mounted_account(Some(MountedAccountState::new(
+        state.controller_db.clone(),
+        account.id,
+        db,
+        storage_paths.sqlite_path.to_string_lossy().into_owned(),
+        storage_paths.vector_path.to_string_lossy().into_owned(),
+    )));
+    Ok(())
+}
+
+async fn current_account_required_from_controller(state: &AppState) -> AppResult<AccountRow> {
+    state
+        .controller_db
+        .current_account()
+        .await?
+        .ok_or_else(|| AppError::Config("GitHub account is not configured".to_string()))
+}
+
+async fn load_dashboard_payload_for_state(state: &AppState) -> AppResult<DashboardPayload> {
+    let current_account = state.controller_db.current_account().await?;
+    let Some(account_db) = mounted_account(state).map(|account| account.db) else {
+        let (github_login, last_synced_at_ts) = current_account
+            .map(|account| (Some(account.github_login), account.last_synced_at_ts))
+            .unwrap_or((None, None));
+        return Ok(DashboardPayload {
+            collections_count: 0,
+            repositories_count: 0,
+            failed_tasks_count: 0,
+            running_repositories_count: 0,
+            pending_repositories_count: 0,
+            failed_repositories_count: 0,
+            recent_completed_tasks_count: 0,
+            total_tokens: 0,
+            estimated_cost_usd: 0.0,
+            github_login,
+            last_synced_at_ts,
+        });
+    };
+
+    let usage = account_db.usage_totals().await?;
+    let collections_count = sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM collections")
+        .fetch_one(account_db.pool())
+        .await
+        .map_err(|err| AppError::Storage(format!("count collections: {err}")))?;
+    let account_id = current_account.as_ref().map(|account| account.id);
+    let progress_counts = account_db.dashboard_progress_counts(account_id).await?;
+    let failed_tasks_count = account_db.task_center_overview_counts(account_id).await?;
+    let (github_login, repositories_count, last_synced_at_ts) = match current_account {
+        Some(account) => {
+            let repositories_count = sqlx::query_scalar::<_, i64>(
+                "SELECT COUNT(*) FROM repositories WHERE account_id = ?1 AND is_starred = 1",
+            )
+            .bind(account.id)
+            .fetch_one(account_db.pool())
+            .await
+            .map_err(|err| {
+                AppError::Storage(format!(
+                    "count starred repositories for account {}: {err}",
+                    account.id
+                ))
+            })?;
+
+            (
+                Some(account.github_login),
+                repositories_count,
+                account.last_synced_at_ts,
+            )
+        }
+        None => (None, 0, None),
+    };
+
+    Ok(DashboardPayload {
+        collections_count,
+        repositories_count,
+        failed_tasks_count: failed_tasks_count.failed_count,
+        running_repositories_count: progress_counts.running_repositories_count,
+        pending_repositories_count: progress_counts.pending_repositories_count,
+        failed_repositories_count: progress_counts.failed_repositories_count,
+        recent_completed_tasks_count: progress_counts.recent_completed_tasks_count,
+        total_tokens: usage.total_tokens,
+        estimated_cost_usd: usage.estimated_cost_usd,
+        github_login,
+        last_synced_at_ts,
+    })
+}
+
+async fn load_settings_payload_for_state(state: &AppState) -> AppResult<SettingsPayload> {
+    let (sqlite_db_path, vector_db_path) = mounted_storage_paths(state);
+    let _ = state.controller_db.current_account().await?;
+    let settings = state.controller_db.get_settings().await?;
+    let storage_usage = calculate_storage_usage(&sqlite_db_path, &vector_db_path)
+        .map(StorageUsagePayload::from)
+        .unwrap_or_else(|_| StorageUsagePayload::empty());
+    let local_embedding_data_dir = state.local_embedding_data_dir();
+    let mounted = mounted_account(state);
+    build_settings_payload(
+        settings,
+        storage_usage,
+        Some(local_embedding_data_dir.as_path()),
+        mounted.as_ref().map(|account| &account.db),
+    )
+    .await
+}
+
+fn normalize_local_embedding_provider(provider: Option<&str>) -> String {
+    match provider.map(str::trim) {
+        Some("local-fastembed") | Some("local_fastembed") => "local-fastembed".to_string(),
+        _ => "local-fastembed".to_string(),
+    }
+}
+
+fn selected_local_embedding_model(settings: Option<&AppSettings>) -> Option<String> {
+    let settings = settings?;
+    match settings.embedding_provider.as_deref().map(str::trim) {
+        Some("local-fastembed") | Some("local_fastembed") => settings
+            .embedding_model
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_string),
+        _ => None,
+    }
+}
+
+async fn local_embedding_models_payload_from_settings(
+    settings: Option<&AppSettings>,
+    app_data_dir: &std::path::Path,
+    cache_dir: &std::path::Path,
+) -> AppResult<LocalEmbeddingModelsPayload> {
+    let supported_models = supported_local_models_for_app_data_dir(app_data_dir).await?;
+    let statuses = local_model_statuses_for_app_data_dir(app_data_dir, cache_dir).await?;
+    let supported_model_ids = supported_models
+        .iter()
+        .map(|model| model.id.as_str())
+        .collect::<std::collections::BTreeSet<_>>();
+    let selected_model = selected_local_embedding_model(settings)
+        .filter(|model_id| supported_model_ids.contains(model_id.as_str()));
+    let status_by_id = statuses
+        .into_iter()
+        .map(|status| (status.id.clone(), status))
+        .collect::<std::collections::HashMap<_, _>>();
+
+    Ok(LocalEmbeddingModelsPayload {
+        provider: normalize_local_embedding_provider(
+            settings.and_then(|value| value.embedding_provider.as_deref()),
+        ),
+        selected_model: selected_model.clone(),
+        cache_dir: cache_dir.to_string_lossy().into_owned(),
+        models: supported_models
+            .into_iter()
+            .map(|model| {
+                let status = status_by_id.get(&model.id);
+                LocalEmbeddingModelPayload {
+                    id: model.id.clone(),
+                    label: model.label.clone(),
+                    recommended: model.recommended,
+                    installed: status.is_some_and(|value| value.installed),
+                    downloaded_bytes: status.map(|value| value.downloaded_bytes).unwrap_or(0),
+                    total_bytes: model
+                        .total_bytes
+                        .or_else(|| status.and_then(|value| value.total_bytes)),
+                    selected: selected_model.as_deref() == Some(model.id.as_str()),
+                }
+            })
+            .collect(),
+    })
+}
+
+fn local_embedding_cache_dir_for_state(state: &AppState) -> std::path::PathBuf {
+    local_embedding_cache_dir_from_data_dir(&state.local_embedding_data_dir())
+}
+
+pub async fn get_local_embedding_models_payload_for_state(
+    state: &AppState,
+) -> AppResult<LocalEmbeddingModelsPayload> {
+    let settings = state.controller_db.get_settings().await?;
+    let local_embedding_data_dir = state.local_embedding_data_dir();
+    let cache_dir = local_embedding_cache_dir_for_state(state);
+    local_embedding_models_payload_from_settings(
+        settings.as_ref(),
+        &local_embedding_data_dir,
+        &cache_dir,
+    )
+    .await
+}
+
+pub async fn get_local_embedding_model_install_progress_payload_for_state(
+    state: &AppState,
+    model_id: &str,
+) -> AppResult<LocalEmbeddingModelInstallProgressPayload> {
+    let model_id = model_id.trim();
+    let local_embedding_data_dir = state.local_embedding_data_dir();
+    let cache_dir = local_embedding_cache_dir_for_state(state);
+    let status = local_model_statuses_for_app_data_dir(&local_embedding_data_dir, &cache_dir)
+        .await?
+        .into_iter()
+        .find(|status| status.id == model_id)
+        .ok_or_else(|| {
+            AppError::Config(format!("unsupported local embedding model '{model_id}'"))
+        })?;
+
+    Ok(LocalEmbeddingModelInstallProgressPayload {
+        model_id: status.id,
+        installed: status.installed,
+        downloaded_bytes: status.downloaded_bytes,
+        total_bytes: status.total_bytes,
+    })
+}
+
+pub async fn install_local_embedding_model_payload_for_state(
+    state: &AppState,
+    model_id: &str,
+) -> AppResult<LocalEmbeddingModelsPayload> {
+    let local_embedding_data_dir = state.local_embedding_data_dir();
+    let cache_dir = local_embedding_cache_dir_for_state(state);
+    install_local_model(model_id, &local_embedding_data_dir, &cache_dir).await?;
+    let settings = state.controller_db.get_settings().await?;
+    local_embedding_models_payload_from_settings(
+        settings.as_ref(),
+        &local_embedding_data_dir,
+        &cache_dir,
+    )
+    .await
+}
+
+pub async fn delete_local_embedding_model_payload_for_state(
+    state: &AppState,
+    model_id: &str,
+) -> AppResult<LocalEmbeddingModelsPayload> {
+    let local_embedding_data_dir = state.local_embedding_data_dir();
+    let cache_dir = local_embedding_cache_dir_for_state(state);
+    delete_local_model_cache_for_app_data_dir(model_id, &local_embedding_data_dir, &cache_dir)
+        .await?;
+    let settings = state.controller_db.get_settings().await?;
+    local_embedding_models_payload_from_settings(
+        settings.as_ref(),
+        &local_embedding_data_dir,
+        &cache_dir,
+    )
+    .await
+}
+
+pub async fn sign_out_current_account_payload(state: &AppState) -> AppResult<SettingsPayload> {
+    state.controller_db.clear_github_session().await?;
+    state.replace_mounted_account(None);
+    load_settings_payload_for_state(state).await
+}
+
+async fn delete_account_storage_root(account_root: &std::path::Path) -> AppResult<()> {
+    let mut last_error = None;
+    for attempt in 0..5 {
+        match std::fs::remove_dir_all(account_root) {
+            Ok(()) => return Ok(()),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(err) if attempt < 4 => {
+                last_error = Some(err);
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            Err(err) => {
+                return Err(AppError::Storage(format!("delete account storage: {err}")));
+            }
+        }
+    }
+
+    let err = last_error.expect("retry loop stores the last deletion error");
+    Err(AppError::Storage(format!("delete account storage: {err}")))
+}
+
+pub async fn purge_current_account_and_sign_out_payload(
+    state: &AppState,
+) -> AppResult<SettingsPayload> {
+    let current_account = current_account_required_from_controller(state).await?;
+    let mounted = mounted_account(state)
+        .ok_or_else(|| AppError::Config("GitHub account is not configured".to_string()))?;
+    if mounted.db.has_running_sync(current_account.id).await? {
+        return Err(AppError::Config(
+            "Cannot purge account while sync is still running".to_string(),
+        ));
+    }
+    if mounted.db.has_running_repository_tasks().await? {
+        return Err(AppError::Config(
+            "Cannot purge account while repository tasks are still running".to_string(),
+        ));
+    }
+
+    let account_root = std::path::Path::new(&mounted.sqlite_db_path)
+        .parent()
+        .ok_or_else(|| AppError::Storage("resolve account root".to_string()))?
+        .to_path_buf();
+
+    // Release the mounted runtime handles before deleting the account directory on disk.
+    state.replace_mounted_account(None);
+    mounted.db.pool().close().await;
+    drop(mounted);
+
+    delete_account_storage_root(&account_root).await?;
+    state
+        .controller_db
+        .delete_account_by_id(current_account.id)
+        .await?;
+    state.controller_db.clear_github_session().await?;
+    load_settings_payload_for_state(state).await
+}
+
+pub async fn save_settings_payload_for_state(
+    state: &AppState,
+    input: SettingsInput,
+) -> AppResult<SettingsPayload> {
+    let (sqlite_db_path, vector_db_path) = mounted_storage_paths(state);
+    let local_embedding_data_dir = state.local_embedding_data_dir();
+    let previous = state.controller_db.get_settings().await?;
+    let merged = normalize_settings_for_persist(merge_settings(previous.clone(), input));
+    validate_local_embedding_settings_for_persist(&merged, &local_embedding_data_dir).await?;
+
+    let embedding_changed =
+        embedding_key_from_settings(previous.as_ref()) != embedding_key_from_input(&merged);
+    let mounted = mounted_account(state);
+    let target_embedding = embedding_key_from_input(&merged);
+
+    if embedding_changed {
+        if let Some(account) = mounted.as_ref() {
+            if account.db.has_rebuilding_vector_index().await? {
+                return Err(AppError::Config(
+                    "Cannot change embedding model while vector index rebuild is running"
+                        .to_string(),
+                ));
+            }
+        }
+    }
+
+    state.controller_db.upsert_settings(merged).await?;
+
+    if embedding_changed {
+        if let (Some(account), Some((provider, model))) = (mounted.as_ref(), target_embedding) {
+            start_vector_index_rebuild(&account.db, &provider, &model).await?;
+        }
+    }
+
+    let _ = state.controller_db.current_account().await?;
+    let settings = state.controller_db.get_settings().await?;
+    let storage_usage = calculate_storage_usage(&sqlite_db_path, &vector_db_path)
+        .map(StorageUsagePayload::from)
+        .unwrap_or_else(|_| StorageUsagePayload::empty());
+    build_settings_payload(
+        settings,
+        storage_usage,
+        Some(local_embedding_data_dir.as_path()),
+        mounted.as_ref().map(|account| &account.db),
+    )
+    .await
+}
+
+fn embedding_key_from_settings(settings: Option<&AppSettings>) -> Option<(String, String)> {
+    let settings = settings?;
+    let provider = non_empty(settings.embedding_provider.as_deref())?;
+    let model = non_empty(settings.embedding_model.as_deref())?;
+    Some((provider.to_string(), model.to_string()))
+}
+
+fn embedding_key_from_input(input: &SettingsInput) -> Option<(String, String)> {
+    let provider = non_empty(input.embedding_provider.as_deref())?;
+    let model = non_empty(input.embedding_model.as_deref())?;
+    Some((provider.to_string(), model.to_string()))
+}
+
+async fn start_vector_index_rebuild(
+    db: &Db,
+    embedding_provider: &str,
+    embedding_model: &str,
+) -> AppResult<()> {
+    let repository_ids = analyzed_repository_ids(db).await?;
+    db.delete_vector_documents_for_model(embedding_provider, embedding_model)
+        .await?;
+
+    if repository_ids.is_empty() {
+        db.upsert_vector_index_state(VectorIndexStateInput {
+            embedding_provider: embedding_provider.to_string(),
+            embedding_model: embedding_model.to_string(),
+            status: VectorIndexStatus::Ready,
+            total_repositories: 0,
+            indexed_repositories: 0,
+            last_error: None,
+        })
+        .await?;
+        return Ok(());
+    }
+
+    db.upsert_vector_index_state(VectorIndexStateInput {
+        embedding_provider: embedding_provider.to_string(),
+        embedding_model: embedding_model.to_string(),
+        status: VectorIndexStatus::Rebuilding,
+        total_repositories: repository_ids.len() as i64,
+        indexed_repositories: 0,
+        last_error: None,
+    })
+    .await?;
+
+    for repository_id in repository_ids {
+        enqueue_repository_vector_index_for_model(
+            db,
+            repository_id,
+            embedding_provider,
+            embedding_model,
+            true,
+        )
+        .await?;
+    }
+
+    Ok(())
+}
+
+async fn analyzed_repository_ids(db: &Db) -> AppResult<Vec<i64>> {
+    sqlx::query_as::<_, (i64,)>(
+        "SELECT repository_id FROM repo_analyses ORDER BY repository_id ASC",
+    )
+    .fetch_all(db.pool())
+    .await
+    .map_err(|err| AppError::Storage(format!("list analyzed repositories: {err}")))
+    .map(|rows| rows.into_iter().map(|(id,)| id).collect())
+}
+
+async fn list_repositories_payload_for_state(
+    state: &AppState,
+    input: RepositoryListInput,
+) -> AppResult<RepositoryListPayload> {
+    let Some(account_db) = mounted_account(state).map(|account| account.db) else {
+        return Ok(RepositoryListPayload {
+            total: 0,
+            repositories: vec![],
+        });
+    };
+    let Some(account) = state.controller_db.current_account().await? else {
+        return Ok(RepositoryListPayload {
+            total: 0,
+            repositories: vec![],
+        });
+    };
+    let repositories = account_db
+        .list_repositories(account.id, &input)
+        .await?
+        .into_iter()
+        .map(RepositoryListItemPayload::from)
+        .collect::<Vec<_>>();
+
+    Ok(RepositoryListPayload {
+        total: repositories.len() as i64,
+        repositories,
+    })
+}
+
+async fn get_repository_detail_payload_for_state(
+    state: &AppState,
+    repository_id: i64,
+) -> AppResult<RepositoryDetailPayload> {
+    let account = current_account_required_from_controller(state).await?;
+    let repository_db = account_db_required(state)?;
+    let repository = repository_db
+        .get_repository_for_account(account.id, repository_id)
+        .await?
+        .ok_or_else(|| AppError::Storage(format!("repository {repository_id} not found")))?;
+    let analysis = repository_db.get_repo_analysis(repository_id).await?;
+
+    Ok(RepositoryDetailPayload {
+        id: repository.id,
+        github_id: repository.github_id,
+        name: repository.name,
+        full_name: repository.full_name,
+        owner_login: repository.owner_login,
+        description: repository.description,
+        topics: repository.topics,
+        primary_language: repository.language,
+        license: repository.license,
+        visibility: repository.visibility,
+        archived: repository.archived.unwrap_or(false),
+        disabled: repository.disabled.unwrap_or(false),
+        is_fork: repository.is_fork.unwrap_or(false),
+        default_branch: repository.default_branch,
+        homepage: repository.homepage,
+        html_url: repository.html_url,
+        stars: repository.stargazers_count,
+        watchers: repository.watchers_count,
+        forks: repository.forks_count,
+        open_issues_count: repository.open_issues_count.unwrap_or(0),
+        size: repository.size,
+        starred_at: repository.starred_at,
+        created_at: repository.created_at,
+        updated_at: repository.updated_at,
+        pushed_at: repository.pushed_at,
+        has_issues: repository.has_issues.unwrap_or(false),
+        has_discussions: repository.has_discussions.unwrap_or(false),
+        has_wiki: repository.has_wiki.unwrap_or(false),
+        has_pages: repository.has_pages.unwrap_or(false),
+        analysis_status: if analysis.is_some() {
+            "ready".to_string()
+        } else {
+            "pending".to_string()
+        },
+        ai_summary: analysis.as_ref().map(|analysis| analysis.summary.clone()),
+        analysis_updated_at_ts: analysis.as_ref().map(|analysis| analysis.updated_at_ts),
+        quality_score: analysis.as_ref().map(|analysis| analysis.quality_score),
+        activity_score: analysis.as_ref().map(|analysis| analysis.activity_score),
+        risk_level: analysis.map(|analysis| analysis.risk_level),
+    })
+}
+
+async fn analyze_repository_payload_for_state(
+    state: &AppState,
+    repository_id: i64,
+) -> AppResult<AnalyzeRepositoryPayload> {
+    let account = current_account_required_from_controller(state).await?;
+    let repository_db = account_db_required(state)?;
+    let repository = repository_db
+        .get_repository_for_account(account.id, repository_id)
+        .await?
+        .ok_or_else(|| AppError::Storage(format!("repository {repository_id} not found")))?;
+    let already_queued = repository_db
+        .has_active_repository_task(TaskKind::AnalyzeRepo, repository.id)
+        .await?;
+
+    let message = if already_queued {
+        "Repository analysis already queued."
+    } else {
+        repository_db
+            .enqueue_task(NewTask {
+                kind: TaskKind::AnalyzeRepo,
+                payload: serde_json::json!({
+                    "repository_id": repository.id,
+                    "refresh_repository_metadata": true,
+                    "force_vector_reindex": true,
+                }),
+            })
+            .await?;
+        "Repository analysis queued."
+    };
+
+    Ok(AnalyzeRepositoryPayload {
+        analyzed: false,
+        repository_id: Some(repository.id),
+        repository_full_name: Some(repository.full_name),
+        summary: None,
+        quality_score: None,
+        risk_level: None,
+        dashboard: load_dashboard_payload_for_state(state).await?,
+        message: message.to_string(),
+    })
+}
+
+async fn get_task_center_payload_for_state(
+    state: &AppState,
+    input: TaskCenterInput,
+) -> AppResult<TaskCenterPayload> {
+    let filter = parse_task_center_filter(&input.filter)?;
+    let current_account = state.controller_db.current_account().await?;
+    let Some(account_db) = mounted_account(state).map(|account| account.db) else {
+        return Ok(TaskCenterPayload {
+            overview: TaskCenterOverviewPayload {
+                running_count: 0,
+                pending_count: 0,
+                failed_count: 0,
+                completed_recent_count: 0,
+                active_stage_label: active_stage_label(&TaskCenterOverviewCounts {
+                    running_count: 0,
+                    pending_count: 0,
+                    failed_count: 0,
+                    completed_recent_count: 0,
+                }),
+            },
+            items: vec![],
+        });
+    };
+    let account_id = current_account.as_ref().map(|account| account.id);
+    let overview = account_db.task_center_overview_counts(account_id).await?;
+    let items = account_db.task_center_rows(account_id, filter).await?;
+
+    Ok(TaskCenterPayload {
+        overview: TaskCenterOverviewPayload {
+            running_count: overview.running_count,
+            pending_count: overview.pending_count,
+            failed_count: overview.failed_count,
+            completed_recent_count: overview.completed_recent_count,
+            active_stage_label: active_stage_label(&overview),
+        },
+        items: items
+            .into_iter()
+            .map(
+                |TaskCenterRow {
+                     task_id,
+                     task_kind,
+                     task_label,
+                     task_detail,
+                     repository_id,
+                     repository_full_name,
+                     status,
+                     updated_at_ts,
+                     last_error,
+                 }| TaskCenterItemPayload {
+                    task_id,
+                    task_kind,
+                    task_label,
+                    task_detail,
+                    repository_id,
+                    repository_full_name,
+                    status,
+                    updated_at_ts,
+                    last_error,
+                },
+            )
+            .collect(),
+    })
+}
+
+async fn load_sync_center_payload_for_state(state: &AppState) -> AppResult<SyncCenterPayload> {
+    let Some(account_db) = mounted_account(state).map(|account| account.db) else {
+        return Ok(SyncCenterPayload {
+            current: None,
+            latest: None,
+            history: Vec::new(),
+        });
+    };
+
+    let snapshot = match state.controller_db.current_account().await? {
+        Some(account) => {
+            account_db
+                .sync_center_snapshot_for_account(account.id)
+                .await?
+        }
+        None => crate::storage::sync_runs::SyncCenterSnapshot {
+            current: None,
+            latest: None,
+            history: Vec::new(),
+        },
+    };
+    Ok(SyncCenterPayload {
+        current: snapshot.current,
+        latest: snapshot.latest,
+        history: snapshot.history,
+    })
+}
+
+pub async fn run_ai_finder_command_payload_for_state(
+    state: &AppState,
+    input: AiFinderInput,
+) -> AppResult<AiFinderPayload> {
+    let account = mounted_account(state)
+        .ok_or_else(|| AppError::Config("GitHub account is not configured".to_string()))?;
+    let settings = state.controller_db.get_settings().await?;
+    run_ai_finder_command_payload(&account.db, &account.vector_db_path, settings, input).await
+}
+
+fn validate_external_url(url: &str) -> AppResult<Url> {
+    let parsed =
+        Url::parse(url).map_err(|err| AppError::Config(format!("Invalid external URL: {err}")))?;
+    match parsed.scheme() {
+        "http" | "https" => Ok(parsed),
+        scheme => Err(AppError::Config(format!(
+            "Unsupported external URL scheme: {scheme}"
+        ))),
+    }
+}
+
+fn open_external_url_payload(app: &AppHandle, url: &str) -> AppResult<()> {
+    let parsed = validate_external_url(url)?;
+    app.opener()
+        .open_url(parsed.as_str(), None::<&str>)
+        .map_err(|err| AppError::Config(format!("Failed to open external URL: {err}")))
 }
 
 fn callback_locale(accept_language: Option<&str>) -> &'static str {
@@ -484,15 +1361,64 @@ pub async fn semantic_search_payloads(query: &str) -> AppResult<Vec<SearchResult
     Ok(vec![])
 }
 
-async fn save_settings_payload_with_storage_paths(
+pub async fn save_settings_payload_with_storage_paths_and_local_embedding_data_dir(
     db: &Db,
     sqlite_db_path: &str,
     vector_db_path: &str,
+    local_embedding_data_dir: &std::path::Path,
     input: SettingsInput,
 ) -> AppResult<SettingsPayload> {
-    let merged = merge_settings(db.get_settings().await?, input);
+    let merged = normalize_settings_for_persist(merge_settings(db.get_settings().await?, input));
+    validate_local_embedding_settings_for_persist(&merged, local_embedding_data_dir).await?;
     db.upsert_settings(merged).await?;
-    load_settings_payload_with_storage_paths(db, sqlite_db_path, vector_db_path).await
+    let _ = db.current_account().await?;
+    let settings = db.get_settings().await?;
+    let storage_usage = calculate_storage_usage(sqlite_db_path, vector_db_path)
+        .map(StorageUsagePayload::from)
+        .unwrap_or_else(|_| StorageUsagePayload::empty());
+    build_settings_payload(
+        settings,
+        storage_usage,
+        Some(local_embedding_data_dir),
+        Some(db),
+    )
+    .await
+}
+
+async fn validate_local_embedding_settings_for_persist(
+    input: &SettingsInput,
+    local_embedding_data_dir: &std::path::Path,
+) -> AppResult<()> {
+    let Some(provider) = input.embedding_provider.as_deref().map(str::trim) else {
+        return Ok(());
+    };
+    if !matches!(provider, "local-fastembed" | "local_fastembed") {
+        return Ok(());
+    }
+
+    let model_id = input
+        .embedding_model
+        .as_deref()
+        .map(str::trim)
+        .filter(|model| !model.is_empty())
+        .ok_or_else(|| {
+            AppError::Config(
+                "local embedding model must be installed before it can be selected".to_string(),
+            )
+        })?;
+    let cache_dir = local_embedding_cache_dir_from_data_dir(local_embedding_data_dir);
+    let installed = local_model_statuses_for_app_data_dir(local_embedding_data_dir, &cache_dir)
+        .await?
+        .into_iter()
+        .any(|status| status.id == model_id && status.installed);
+
+    if installed {
+        Ok(())
+    } else {
+        Err(AppError::Config(format!(
+            "local embedding model '{model_id}' must be installed before it can be selected"
+        )))
+    }
 }
 
 async fn chat_config_from_db(db: &Db) -> AppResult<RigChatConfig> {
@@ -513,15 +1439,35 @@ async fn vector_store_from_settings(
 async fn run_ai_finder_command_payload(
     db: &Db,
     vector_db_path: &str,
+    settings: Option<AppSettings>,
     input: AiFinderInput,
 ) -> AppResult<AiFinderPayload> {
-    let vector_store = vector_store_from_settings(db.get_settings().await?, vector_db_path).await?;
+    guard_active_vector_index_ready(db, settings.as_ref()).await?;
+    let vector_store = vector_store_from_settings(settings, vector_db_path).await?;
 
     if let Some(vector_store) = vector_store.as_ref() {
         run_ai_finder_payload_with_vector_store(db, input, Some(vector_store.as_ref())).await
     } else {
         run_rule_based_ai_finder_payload(db, input).await
     }
+}
+
+async fn guard_active_vector_index_ready(db: &Db, settings: Option<&AppSettings>) -> AppResult<()> {
+    let Some((provider, model)) = embedding_key_from_settings(settings) else {
+        return Ok(());
+    };
+    let Some(state) = db.vector_index_state(&provider, &model).await? else {
+        return Ok(());
+    };
+    if state.status == VectorIndexStatus::Ready {
+        return Ok(());
+    }
+
+    Err(AppError::Config(format!(
+        "Active vector index is {}; vector index is {} and must finish before AI search can run",
+        state.status.as_str(),
+        state.status.as_str()
+    )))
 }
 
 async fn test_chat_model_payload(db: &Db) -> AppResult<ChatTestPayload> {
@@ -532,53 +1478,6 @@ async fn test_chat_model_payload(db: &Db) -> AppResult<ChatTestPayload> {
         provider: config.provider,
         model: config.model,
         message,
-    })
-}
-
-async fn analyze_first_star_payload(db: &Db) -> AppResult<AnalyzeRepositoryPayload> {
-    let config = chat_config_from_db(db).await?;
-    let Some(account) = db.current_account().await? else {
-        return Ok(AnalyzeRepositoryPayload {
-            analyzed: false,
-            repository_id: None,
-            repository_full_name: None,
-            summary: None,
-            quality_score: None,
-            risk_level: None,
-            dashboard: load_dashboard_payload(db).await?,
-            message: "No unanalyzed starred repositories.".to_string(),
-        });
-    };
-    let Some(repo) = db.first_unanalyzed_starred_repository(account.id).await? else {
-        return Ok(AnalyzeRepositoryPayload {
-            analyzed: false,
-            repository_id: None,
-            repository_full_name: None,
-            summary: None,
-            quality_score: None,
-            risk_level: None,
-            dashboard: load_dashboard_payload(db).await?,
-            message: "No unanalyzed starred repositories.".to_string(),
-        });
-    };
-
-    let repository_id = repo.id;
-    let repository_full_name = repo.full_name.clone();
-    let analyzer = RigRepoAnalyzer::new(config);
-    run_repository_analysis(db, &analyzer, repository_id).await?;
-    let analysis = db.get_repo_analysis(repository_id).await?.ok_or_else(|| {
-        AppError::Storage(format!("repository analysis {repository_id} was not saved"))
-    })?;
-
-    Ok(AnalyzeRepositoryPayload {
-        analyzed: true,
-        repository_id: Some(repository_id),
-        repository_full_name: Some(repository_full_name),
-        summary: Some(analysis.summary),
-        quality_score: Some(analysis.quality_score),
-        risk_level: Some(analysis.risk_level),
-        dashboard: load_dashboard_payload(db).await?,
-        message: "Repository analysis complete.".to_string(),
     })
 }
 
@@ -671,6 +1570,7 @@ pub async fn get_repository_detail_payload(
             "pending".to_string()
         },
         ai_summary: analysis.as_ref().map(|analysis| analysis.summary.clone()),
+        analysis_updated_at_ts: analysis.as_ref().map(|analysis| analysis.updated_at_ts),
         quality_score: analysis.as_ref().map(|analysis| analysis.quality_score),
         activity_score: analysis.as_ref().map(|analysis| analysis.activity_score),
         risk_level: analysis.map(|analysis| analysis.risk_level),
@@ -686,25 +1586,34 @@ pub async fn analyze_repository_payload(
         .get_repository_for_account(account.id, repository_id)
         .await?
         .ok_or_else(|| AppError::Storage(format!("repository {repository_id} not found")))?;
-    let config = chat_config_from_db(db).await?;
-    let analyzer = RigRepoAnalyzer::new(config);
-    run_repository_analysis(db, &analyzer, repository.id).await?;
-    let analysis = db.get_repo_analysis(repository.id).await?.ok_or_else(|| {
-        AppError::Storage(format!(
-            "repository analysis {} was not saved",
-            repository.id
-        ))
-    })?;
+    let already_queued = db
+        .has_active_repository_task(TaskKind::AnalyzeRepo, repository.id)
+        .await?;
+
+    let message = if already_queued {
+        "Repository analysis already queued."
+    } else {
+        db.enqueue_task(NewTask {
+            kind: TaskKind::AnalyzeRepo,
+            payload: serde_json::json!({
+                "repository_id": repository.id,
+                "refresh_repository_metadata": true,
+                "force_vector_reindex": true,
+            }),
+        })
+        .await?;
+        "Repository analysis queued."
+    };
 
     Ok(AnalyzeRepositoryPayload {
-        analyzed: true,
+        analyzed: false,
         repository_id: Some(repository.id),
         repository_full_name: Some(repository.full_name),
-        summary: Some(analysis.summary),
-        quality_score: Some(analysis.quality_score),
-        risk_level: Some(analysis.risk_level),
+        summary: None,
+        quality_score: None,
+        risk_level: None,
         dashboard: load_dashboard_payload(db).await?,
-        message: "Repository analysis complete.".to_string(),
+        message: message.to_string(),
     })
 }
 
@@ -731,7 +1640,11 @@ async fn request_sync_payload(
 }
 
 async fn github_login_payload(app: &AppHandle, state: &AppState) -> AppResult<GitHubLoginPayload> {
-    let settings = state.db.get_settings().await?;
+    let app_data_dir = app
+        .path()
+        .app_local_data_dir()
+        .map_err(|err| AppError::Config(format!("resolve app data directory: {err}")))?;
+    let settings = state.controller_db.get_settings().await?;
     let (client_id, client_secret) =
         resolve_github_oauth_credentials(settings, embedded_github_oauth_config()).ok_or_else(
             || AppError::Config("GitHub sign-in is unavailable in this build".to_string()),
@@ -757,14 +1670,8 @@ async fn github_login_payload(app: &AppHandle, state: &AppState) -> AppResult<Gi
 
     let (mut stream, callback) = accept_github_callback(listener).await?;
     let accept_language = callback.accept_language.clone();
-    let outcome = finish_github_login(
-        &state.db,
-        &state.sync_supervisor,
-        &oauth_client,
-        &session,
-        callback,
-    )
-    .await;
+    let outcome =
+        finish_github_login(state, &app_data_dir, &oauth_client, &session, callback).await;
 
     let (status_code, body) = match &outcome {
         Ok(_) => (200, github_callback_html(true, accept_language.as_deref())),
@@ -776,8 +1683,8 @@ async fn github_login_payload(app: &AppHandle, state: &AppState) -> AppResult<Gi
 }
 
 async fn finish_github_login(
-    db: &Db,
-    supervisor: &SyncSupervisor,
+    state: &AppState,
+    app_data_dir: &std::path::Path,
     oauth_client: &GitHubOAuthClient,
     session: &crate::github::GitHubLoginSession,
     callback: GitHubCallbackQuery,
@@ -799,13 +1706,13 @@ async fn finish_github_login(
         .ok_or_else(|| {
             AppError::GitHub("GitHub login failed: missing authorization code".to_string())
         })?;
-    let state = callback
+    let callback_state = callback
         .state
         .as_deref()
         .filter(|state| !state.trim().is_empty())
         .ok_or_else(|| AppError::GitHub("GitHub login failed: missing state".to_string()))?;
 
-    if state != session.state {
+    if callback_state != session.state {
         return Err(AppError::GitHub(
             "GitHub login failed: state validation failed".to_string(),
         ));
@@ -816,12 +1723,29 @@ async fn finish_github_login(
         .await?;
     let client = GitHubClient::new(access_token.access_token.clone());
     let user = client.fetch_current_user().await?;
+    let adopt_account_id = state
+        .controller_db
+        .current_account()
+        .await?
+        .filter(|account| account.github_user_id == 0)
+        .map(|account| account.id);
+    let account_id = state
+        .controller_db
+        .upsert_account_identity_with_adoption(
+            user.id,
+            &user.login,
+            client.token(),
+            adopt_account_id,
+        )
+        .await?;
+    let _paths = ensure_account_storage_initialized(app_data_dir, &user.id.to_string()).await?;
     persist_settings_patch(
-        db,
+        &state.controller_db,
         SettingsInput {
             github_client_id: None,
             github_client_secret: None,
             github_token: Some(access_token.access_token),
+            active_account_id: Some(account_id),
             chat_provider: None,
             chat_base_url: None,
             chat_api_key: None,
@@ -835,9 +1759,9 @@ async fn finish_github_login(
         },
     )
     .await?;
-    db.upsert_account(&user.login, client.token()).await?;
-    let sync = request_sync_payload(supervisor, crate::storage::SyncTriggerSource::Manual).await?;
-
+    mount_active_account_into_state(state, app_data_dir).await?;
+    let supervisor = sync_supervisor_required(state)?;
+    let sync = request_sync_payload(&supervisor, crate::storage::SyncTriggerSource::Manual).await?;
     Ok(GitHubLoginPayload {
         github_login: user.login,
         sync,
@@ -944,8 +1868,21 @@ async fn write_html_response(
 }
 
 async fn persist_settings_patch(db: &Db, patch: SettingsInput) -> AppResult<()> {
-    let merged = merge_settings(db.get_settings().await?, patch);
+    let merged = normalize_settings_for_persist(merge_settings(db.get_settings().await?, patch));
     db.upsert_settings(merged).await
+}
+
+fn normalize_settings_for_persist(mut input: SettingsInput) -> SettingsInput {
+    if input
+        .github_token
+        .as_deref()
+        .is_some_and(|token| token.trim().is_empty())
+    {
+        input.github_token = Some(String::new());
+        input.active_account_id = None;
+    }
+
+    input
 }
 
 fn merge_settings(existing: Option<AppSettings>, patch: SettingsInput) -> SettingsInput {
@@ -953,6 +1890,7 @@ fn merge_settings(existing: Option<AppSettings>, patch: SettingsInput) -> Settin
         github_client_id: None,
         github_client_secret: None,
         github_token: None,
+        active_account_id: None,
         chat_provider: None,
         chat_base_url: None,
         chat_api_key: None,
@@ -969,6 +1907,7 @@ fn merge_settings(existing: Option<AppSettings>, patch: SettingsInput) -> Settin
         github_client_id: patch.github_client_id.or(existing.github_client_id),
         github_client_secret: patch.github_client_secret.or(existing.github_client_secret),
         github_token: patch.github_token.or(existing.github_token),
+        active_account_id: patch.active_account_id.or(existing.active_account_id),
         chat_provider: patch.chat_provider.or(existing.chat_provider),
         chat_base_url: patch.chat_base_url.or(existing.chat_base_url),
         chat_api_key: patch.chat_api_key.or(existing.chat_api_key),
@@ -1020,8 +1959,10 @@ pub async fn get_task_center_payload(
     input: TaskCenterInput,
 ) -> AppResult<TaskCenterPayload> {
     let filter = parse_task_center_filter(&input.filter)?;
-    let overview = db.task_center_overview_counts().await?;
-    let items = db.task_center_rows(filter).await?;
+    let current_account = db.current_account().await?;
+    let account_id = current_account.as_ref().map(|account| account.id);
+    let overview = db.task_center_overview_counts(account_id).await?;
+    let items = db.task_center_rows(account_id, filter).await?;
 
     Ok(TaskCenterPayload {
         overview: TaskCenterOverviewPayload {
@@ -1061,7 +2002,14 @@ pub async fn get_task_center_payload(
 }
 
 pub async fn load_sync_center_payload(db: &Db) -> AppResult<SyncCenterPayload> {
-    let snapshot = db.sync_center_snapshot().await?;
+    let snapshot = match db.current_account().await? {
+        Some(account) => db.sync_center_snapshot_for_account(account.id).await?,
+        None => crate::storage::sync_runs::SyncCenterSnapshot {
+            current: None,
+            latest: None,
+            history: Vec::new(),
+        },
+    };
     Ok(SyncCenterPayload {
         current: snapshot.current,
         latest: snapshot.latest,
@@ -1071,7 +2019,7 @@ pub async fn load_sync_center_payload(db: &Db) -> AppResult<SyncCenterPayload> {
 
 #[tauri::command]
 pub async fn get_dashboard(state: State<'_, AppState>) -> Result<DashboardPayload, CommandError> {
-    load_dashboard_payload(&state.db)
+    load_dashboard_payload_for_state(&state)
         .await
         .map_err(|error| sanitize_command_error(error, "Failed to load dashboard data"))
 }
@@ -1081,7 +2029,7 @@ pub async fn get_task_center(
     state: State<'_, AppState>,
     input: TaskCenterInput,
 ) -> Result<TaskCenterPayload, CommandError> {
-    get_task_center_payload(&state.db, input)
+    get_task_center_payload_for_state(&state, input)
         .await
         .map_err(|error| sanitize_command_error(error, "Failed to load task center"))
 }
@@ -1090,20 +2038,40 @@ pub async fn get_task_center(
 pub async fn get_sync_center(
     state: State<'_, AppState>,
 ) -> Result<SyncCenterPayload, CommandError> {
-    load_sync_center_payload(&state.db)
+    load_sync_center_payload_for_state(&state)
         .await
         .map_err(|error| sanitize_command_error(error, "Failed to load sync center"))
 }
 
 #[tauri::command]
 pub async fn get_settings(state: State<'_, AppState>) -> Result<SettingsPayload, CommandError> {
-    load_settings_payload_with_storage_paths(
-        &state.db,
-        &state.sqlite_db_path,
-        &state.vector_db_path,
-    )
-    .await
-    .map_err(|error| sanitize_command_error(error, "Failed to load settings"))
+    load_settings_payload_for_state(&state)
+        .await
+        .map_err(|error| sanitize_command_error(error, "Failed to load settings"))
+}
+
+#[tauri::command]
+pub async fn get_local_embedding_models(
+    state: State<'_, AppState>,
+) -> Result<LocalEmbeddingModelsPayload, CommandError> {
+    get_local_embedding_models_payload_for_state(&state)
+        .await
+        .map_err(|error| sanitize_command_error(error, "Failed to load local embedding models"))
+}
+
+#[tauri::command]
+pub async fn get_local_embedding_model_install_progress(
+    state: State<'_, AppState>,
+    model_id: String,
+) -> Result<LocalEmbeddingModelInstallProgressPayload, CommandError> {
+    get_local_embedding_model_install_progress_payload_for_state(&state, &model_id)
+        .await
+        .map_err(|error| {
+            sanitize_command_error(
+                error,
+                "Failed to load local embedding model install progress",
+            )
+        })
 }
 
 #[tauri::command]
@@ -1111,14 +2079,9 @@ pub async fn save_settings(
     state: State<'_, AppState>,
     input: SettingsInput,
 ) -> Result<SettingsPayload, CommandError> {
-    save_settings_payload_with_storage_paths(
-        &state.db,
-        &state.sqlite_db_path,
-        &state.vector_db_path,
-        input,
-    )
-    .await
-    .map_err(|error| sanitize_command_error(error, "Failed to save settings"))
+    save_settings_payload_for_state(&state, input)
+        .await
+        .map_err(|error| sanitize_command_error(error, "Failed to save settings"))
 }
 
 #[tauri::command]
@@ -1132,43 +2095,70 @@ pub async fn start_github_login(
 }
 
 #[tauri::command]
+pub async fn sign_out_current_account(
+    state: State<'_, AppState>,
+) -> Result<SettingsPayload, CommandError> {
+    sign_out_current_account_payload(&state)
+        .await
+        .map_err(|error| sanitize_command_error(error, "Failed to sign out"))
+}
+
+#[tauri::command]
+pub async fn purge_current_account_and_sign_out(
+    state: State<'_, AppState>,
+) -> Result<SettingsPayload, CommandError> {
+    purge_current_account_and_sign_out_payload(&state)
+        .await
+        .map_err(|error| sanitize_command_error(error, "Failed to purge account and sign out"))
+}
+
+#[tauri::command]
 pub async fn sync_github_stars(
     state: State<'_, AppState>,
 ) -> Result<SyncRequestPayload, CommandError> {
-    request_sync_payload(
-        &state.sync_supervisor,
-        crate::storage::SyncTriggerSource::Manual,
-    )
-    .await
-    .map_err(|error| sanitize_command_error(error, "Failed to sync GitHub stars"))
+    let supervisor = sync_supervisor_required(&state)
+        .map_err(|error| sanitize_command_error(error, "Failed to sync GitHub stars"))?;
+    request_sync_payload(&supervisor, crate::storage::SyncTriggerSource::Manual)
+        .await
+        .map_err(|error| sanitize_command_error(error, "Failed to sync GitHub stars"))
 }
 
 #[tauri::command]
 pub async fn request_github_star_sync(
     state: State<'_, AppState>,
 ) -> Result<SyncRequestPayload, CommandError> {
-    request_sync_payload(
-        &state.sync_supervisor,
-        crate::storage::SyncTriggerSource::Manual,
-    )
-    .await
-    .map_err(|error| sanitize_command_error(error, "Failed to request GitHub sync"))
+    let supervisor = sync_supervisor_required(&state)
+        .map_err(|error| sanitize_command_error(error, "Failed to request GitHub sync"))?;
+    request_sync_payload(&supervisor, crate::storage::SyncTriggerSource::Manual)
+        .await
+        .map_err(|error| sanitize_command_error(error, "Failed to request GitHub sync"))
 }
 
 #[tauri::command]
 pub async fn test_chat_model(state: State<'_, AppState>) -> Result<ChatTestPayload, CommandError> {
-    test_chat_model_payload(&state.db)
+    test_chat_model_payload(&state.controller_db)
         .await
         .map_err(|error| sanitize_command_error(error, "Failed to test chat model"))
 }
 
 #[tauri::command]
-pub async fn analyze_first_star(
+pub async fn install_local_embedding_model(
     state: State<'_, AppState>,
-) -> Result<AnalyzeRepositoryPayload, CommandError> {
-    analyze_first_star_payload(&state.db)
+    model_id: String,
+) -> Result<LocalEmbeddingModelsPayload, CommandError> {
+    install_local_embedding_model_payload_for_state(&state, &model_id)
         .await
-        .map_err(|error| sanitize_command_error(error, "Failed to analyze repository"))
+        .map_err(|error| sanitize_command_error(error, "Failed to install local embedding model"))
+}
+
+#[tauri::command]
+pub async fn delete_local_embedding_model(
+    state: State<'_, AppState>,
+    model_id: String,
+) -> Result<LocalEmbeddingModelsPayload, CommandError> {
+    delete_local_embedding_model_payload_for_state(&state, &model_id)
+        .await
+        .map_err(|error| sanitize_command_error(error, "Failed to delete local embedding model"))
 }
 
 #[tauri::command]
@@ -1176,9 +2166,15 @@ pub async fn analyze_repository(
     state: State<'_, AppState>,
     repository_id: i64,
 ) -> Result<AnalyzeRepositoryPayload, CommandError> {
-    analyze_repository_payload(&state.db, repository_id)
+    analyze_repository_payload_for_state(&state, repository_id)
         .await
         .map_err(|error| sanitize_command_error(error, "Failed to analyze repository"))
+}
+
+#[tauri::command]
+pub async fn open_external_url(app: AppHandle, url: String) -> Result<(), CommandError> {
+    open_external_url_payload(&app, &url)
+        .map_err(|error| sanitize_command_error(error, "Failed to open external URL"))
 }
 
 #[tauri::command]
@@ -1186,7 +2182,7 @@ pub async fn list_repositories(
     state: State<'_, AppState>,
     input: RepositoryListInput,
 ) -> Result<RepositoryListPayload, CommandError> {
-    list_repositories_payload(&state.db, input)
+    list_repositories_payload_for_state(&state, input)
         .await
         .map_err(|error| sanitize_command_error(error, "Failed to load repositories"))
 }
@@ -1196,7 +2192,7 @@ pub async fn get_repository_detail(
     state: State<'_, AppState>,
     repository_id: i64,
 ) -> Result<RepositoryDetailPayload, CommandError> {
-    get_repository_detail_payload(&state.db, repository_id)
+    get_repository_detail_payload_for_state(&state, repository_id)
         .await
         .map_err(|error| sanitize_command_error(error, "Failed to load repository detail"))
 }
@@ -1216,7 +2212,7 @@ pub async fn run_ai_finder(
     state: State<'_, AppState>,
     input: AiFinderInput,
 ) -> Result<AiFinderPayload, CommandError> {
-    run_ai_finder_command_payload(&state.db, &state.vector_db_path, input)
+    run_ai_finder_command_payload_for_state(&state, input)
         .await
         .map_err(|error| sanitize_command_error(error, "Failed to run AI finder"))
 }
@@ -1224,14 +2220,22 @@ pub async fn run_ai_finder(
 #[cfg(test)]
 mod tests {
     use super::{
-        callback_locale, github_callback_html, merge_settings, non_empty, request_sync_payload,
-        resolve_github_oauth_credentials, sanitize_command_error, EmbeddedGitHubOAuthConfig,
+        callback_locale, github_callback_html, load_settings_payload_for_state, merge_settings,
+        non_empty, request_sync_payload, resolve_github_oauth_credentials, sanitize_command_error,
+        EmbeddedGitHubOAuthConfig,
     };
     use crate::{
+        app_state::{AppState, MountedAccountState},
         error::AppError,
         github::SyncSupervisor,
         storage::{AppSettings, Db, SettingsInput, SyncTriggerSource},
     };
+    use std::{fs, path::PathBuf};
+    use uuid::Uuid;
+
+    fn unique_temp_path(label: &str) -> PathBuf {
+        std::env::temp_dir().join(format!("startools-commands-{label}-{}", Uuid::new_v4()))
+    }
 
     #[test]
     fn sanitize_command_error_preserves_kind_and_replaces_storage_details() {
@@ -1266,6 +2270,7 @@ mod tests {
                 github_client_id: Some("Iv1.local".to_string()),
                 github_client_secret: Some("ghs_local".to_string()),
                 github_token: Some("gho_local".to_string()),
+                active_account_id: Some(7),
                 chat_provider: Some("openai-compatible".to_string()),
                 chat_base_url: None,
                 chat_api_key: None,
@@ -1281,6 +2286,7 @@ mod tests {
                 github_client_id: None,
                 github_client_secret: None,
                 github_token: Some("gho_new".to_string()),
+                active_account_id: None,
                 chat_provider: None,
                 chat_base_url: None,
                 chat_api_key: None,
@@ -1297,6 +2303,7 @@ mod tests {
         assert_eq!(merged.github_client_id.as_deref(), Some("Iv1.local"));
         assert_eq!(merged.github_client_secret.as_deref(), Some("ghs_local"));
         assert_eq!(merged.github_token.as_deref(), Some("gho_new"));
+        assert_eq!(merged.active_account_id, Some(7));
         assert_eq!(merged.chat_model.as_deref(), Some("gpt-test"));
     }
 
@@ -1314,6 +2321,7 @@ mod tests {
                 github_client_id: Some("Iv1.local".to_string()),
                 github_client_secret: Some("ghs_local".to_string()),
                 github_token: None,
+                active_account_id: None,
                 chat_provider: None,
                 chat_base_url: None,
                 chat_api_key: None,
@@ -1344,6 +2352,7 @@ mod tests {
                 github_client_id: Some("Iv1.local".to_string()),
                 github_client_secret: Some("ghs_local".to_string()),
                 github_token: None,
+                active_account_id: None,
                 chat_provider: None,
                 chat_base_url: None,
                 chat_api_key: None,
@@ -1397,5 +2406,109 @@ mod tests {
         assert!(!payload.accepted);
         assert_eq!(payload.current_run_id, Some(42));
         assert_eq!(payload.message, "Sync is already running");
+    }
+
+    #[tokio::test]
+    async fn settings_storage_usage_reports_active_account_physical_sizes() {
+        let controller_db = Db::controller_in_memory().await.unwrap();
+        let account_db = Db::in_memory().await.unwrap();
+        let sqlite_path = unique_temp_path("sqlite");
+        let vector_path = unique_temp_path("vector");
+        fs::create_dir_all(&vector_path).unwrap();
+        fs::write(&sqlite_path, vec![0_u8; 512]).unwrap();
+        fs::write(vector_path.join("part.bin"), vec![0_u8; 256]).unwrap();
+
+        let account_id = controller_db
+            .upsert_account_identity(1000001, "nicett", "token")
+            .await
+            .unwrap();
+        controller_db
+            .upsert_settings(SettingsInput {
+                github_client_id: None,
+                github_client_secret: None,
+                github_token: Some("token".to_string()),
+                active_account_id: Some(account_id),
+                chat_provider: None,
+                chat_base_url: None,
+                chat_api_key: None,
+                chat_model: None,
+                embedding_provider: None,
+                embedding_base_url: None,
+                embedding_api_key: None,
+                embedding_model: None,
+                input_price_per_million: None,
+                output_price_per_million: None,
+            })
+            .await
+            .unwrap();
+
+        let state = AppState::with_mounted_account(
+            controller_db.clone(),
+            "controller.sqlite",
+            MountedAccountState::new(
+                controller_db,
+                account_id,
+                account_db,
+                sqlite_path.to_string_lossy().into_owned(),
+                vector_path.to_string_lossy().into_owned(),
+            ),
+        );
+
+        let payload = load_settings_payload_for_state(&state).await.unwrap();
+
+        assert_eq!(payload.storage_usage.sqlite_bytes, 512);
+        assert_eq!(payload.storage_usage.vector_bytes, 256);
+        assert_eq!(payload.storage_usage.total_bytes, 768);
+
+        fs::remove_file(sqlite_path).unwrap();
+        fs::remove_dir_all(vector_path).unwrap();
+    }
+
+    #[tokio::test]
+    async fn mount_active_account_into_state_hot_swaps_controller_only_session() {
+        let controller_db = Db::controller_in_memory().await.unwrap();
+        let app_data_dir = unique_temp_path("hot-mount");
+        let account_id = controller_db
+            .upsert_account_identity(1000001, "nicett", "token")
+            .await
+            .unwrap();
+        controller_db
+            .upsert_settings(SettingsInput {
+                github_client_id: None,
+                github_client_secret: None,
+                github_token: Some("token".to_string()),
+                active_account_id: Some(account_id),
+                chat_provider: None,
+                chat_base_url: None,
+                chat_api_key: None,
+                chat_model: None,
+                embedding_provider: None,
+                embedding_base_url: None,
+                embedding_api_key: None,
+                embedding_model: None,
+                input_price_per_million: None,
+                output_price_per_million: None,
+            })
+            .await
+            .unwrap();
+
+        let state = AppState::controller_only(controller_db.clone(), "controller.sqlite");
+
+        assert!(state.mounted_account().is_none());
+
+        super::mount_active_account_into_state(&state, &app_data_dir)
+            .await
+            .unwrap();
+
+        let mounted = state.mounted_account().expect("mounted account");
+        assert_eq!(mounted.account_id, account_id);
+        assert!(mounted
+            .sqlite_db_path
+            .ends_with("accounts\\1000001\\app.sqlite"));
+        assert!(mounted
+            .vector_db_path
+            .ends_with("accounts\\1000001\\vectors"));
+
+        let _ = fs::remove_dir_all(&app_data_dir);
     }
 }

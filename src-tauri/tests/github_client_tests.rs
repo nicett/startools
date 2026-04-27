@@ -6,7 +6,7 @@ use std::{
 
 use startools_lib::{
     error::AppError,
-    github::{GitHubClient, GitHubStarredRepository},
+    github::{GitHubAuthenticatedUser, GitHubClient, GitHubStarredRepository},
 };
 use url::Url;
 
@@ -165,7 +165,10 @@ async fn fetch_starred_page_parses_successful_json() {
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].starred_at, "2026-04-01T10:00:00Z");
     assert_eq!(rows[0].repo.full_name, "tauri-apps/tauri");
-    assert_eq!(rows[0].repo.owner.owner_type.as_deref(), Some("Organization"));
+    assert_eq!(
+        rows[0].repo.owner.owner_type.as_deref(),
+        Some("Organization")
+    );
     assert_eq!(rows[0].repo.visibility.as_deref(), Some("public"));
     let request = server.request();
     assert!(request.contains("GET /user/starred?per_page=100&page=1 HTTP/1.1"));
@@ -292,6 +295,23 @@ async fn fetch_starred_page_maps_malformed_json_to_github_error() {
     let client = GitHubClient::with_base_url("token-123".to_string(), server.url());
 
     let err = client.fetch_starred_page(1).await.unwrap_err();
+
+    assert!(matches!(err, AppError::GitHub(_)));
+}
+
+#[test]
+fn authenticated_user_requires_numeric_id() {
+    let user = serde_json::from_str::<GitHubAuthenticatedUser>(r#"{"login":"octo"}"#);
+
+    assert!(user.is_err());
+}
+
+#[tokio::test]
+async fn fetch_current_user_rejects_payloads_missing_numeric_id() {
+    let server = TestServer::spawn(200, "application/json", r#"{"login":"octo"}"#);
+    let client = GitHubClient::with_base_url("token-123".to_string(), server.url());
+
+    let err = client.fetch_current_user().await.unwrap_err();
 
     assert!(matches!(err, AppError::GitHub(_)));
 }
