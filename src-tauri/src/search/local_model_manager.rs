@@ -250,6 +250,12 @@ mod tests {
                 snapshot_dir.display()
             ))
         })?;
+        fs::write(snapshot_dir.join("config.json"), br#"{"test":true}"#).map_err(|err| {
+            AppError::Search(format!(
+                "seed model snapshot file '{}': {err}",
+                snapshot_dir.display()
+            ))
+        })?;
 
         Ok(())
     }
