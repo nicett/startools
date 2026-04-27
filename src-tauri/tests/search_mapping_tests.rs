@@ -1,10 +1,13 @@
+use serde_json::json;
+use startools_lib::ai::RepoAnalysisOutput;
+use startools_lib::domain::TaskKind;
 use startools_lib::search::{VectorDocumentInput, VectorDocumentKind, VectorDocumentRow};
 use startools_lib::storage::search::{
     EmbeddingIndexJobInput, EmbeddingIndexJobRow, EmbeddingIndexJobStatus,
     RepoEmbeddingStatusInput, RepoEmbeddingStatusKind, VectorIndexStateInput, VectorIndexStatus,
     VectorIndexStatusRow,
 };
-use startools_lib::storage::Db;
+use startools_lib::storage::{Db, NewTask, RepositoryInput};
 
 fn doc(
     entity_type: &str,
@@ -42,6 +45,73 @@ fn model_doc(
         embedding_provider: provider.to_string(),
         embedding_model: model.to_string(),
     }
+}
+
+fn sample_repository_input(account_id: i64, github_id: i64, is_starred: bool) -> RepositoryInput {
+    RepositoryInput {
+        account_id,
+        github_id,
+        name: format!("repo-{github_id}"),
+        full_name: format!("owner/repo-{github_id}"),
+        owner_login: "owner".to_string(),
+        owner_type: Some("User".to_string()),
+        description: Some("Test repository".to_string()),
+        topics: vec!["rust".to_string()],
+        language: Some("Rust".to_string()),
+        license: Some("MIT".to_string()),
+        visibility: Some("public".to_string()),
+        archived: Some(false),
+        disabled: Some(false),
+        is_fork: Some(false),
+        default_branch: Some("main".to_string()),
+        homepage: None,
+        stargazers_count: 10,
+        watchers_count: 10,
+        forks_count: 1,
+        open_issues_count: Some(0),
+        size: Some(123),
+        starred_at: Some("2026-04-01T10:00:00Z".to_string()),
+        created_at: Some("2020-01-01T00:00:00Z".to_string()),
+        updated_at: Some("2026-01-01T00:00:00Z".to_string()),
+        pushed_at: Some("2026-01-02T00:00:00Z".to_string()),
+        has_issues: Some(true),
+        has_discussions: Some(false),
+        has_wiki: Some(true),
+        has_pages: Some(false),
+        html_url: format!("https://github.com/owner/repo-{github_id}"),
+        is_starred,
+    }
+}
+
+fn sample_output(summary: &str) -> RepoAnalysisOutput {
+    RepoAnalysisOutput {
+        summary: summary.to_string(),
+        domains: vec!["tooling".to_string()],
+        tech_stack: vec!["Rust".to_string()],
+        use_cases: vec!["analysis".to_string()],
+        maturity: "stable".to_string(),
+        maintenance_status: "active".to_string(),
+        learning_value: "high".to_string(),
+        quality_score: 80,
+        activity_score: 70,
+        risk_level: "low".to_string(),
+        risk_notes: vec![],
+        adoption_suggestion: "Use when relevant".to_string(),
+        alternatives_or_related: vec![],
+        recommended_for: vec!["Rust teams".to_string()],
+        not_recommended_for: vec![],
+    }
+}
+
+async fn seed_analyzed_repository(db: &Db, github_id: i64, is_starred: bool) -> i64 {
+    let repo_id = db
+        .upsert_repository(sample_repository_input(1, github_id, is_starred))
+        .await
+        .unwrap();
+    db.upsert_repo_analysis(repo_id, &sample_output(&format!("summary {github_id}")))
+        .await
+        .unwrap();
+    repo_id
 }
 
 #[tokio::test]
@@ -354,4 +424,177 @@ async fn repo_embedding_status_tracks_hash_per_model() {
 
     assert_eq!(status.embedding_text_hash, "hash-v1");
     assert_eq!(status.status, RepoEmbeddingStatusKind::Embedded);
+}
+
+#[tokio::test]
+async fn repo_ids_requiring_embedding_includes_incomplete_statuses_and_excludes_embedded() {
+    let db = Db::in_memory().await.unwrap();
+    let missing_id = seed_analyzed_repository(&db, 101, true).await;
+    let pending_id = seed_analyzed_repository(&db, 102, true).await;
+    let failed_id = seed_analyzed_repository(&db, 103, true).await;
+    let stale_id = seed_analyzed_repository(&db, 104, true).await;
+    let embedded_id = seed_analyzed_repository(&db, 105, true).await;
+
+    for (repo_id, status, hash) in [
+        (pending_id, RepoEmbeddingStatusKind::Pending, "pending-hash"),
+        (failed_id, RepoEmbeddingStatusKind::Failed, "failed-hash"),
+        (stale_id, RepoEmbeddingStatusKind::Stale, "stale-hash"),
+        (
+            embedded_id,
+            RepoEmbeddingStatusKind::Embedded,
+            "embedded-hash",
+        ),
+    ] {
+        db.upsert_repo_embedding_status(RepoEmbeddingStatusInput {
+            repo_id,
+            embedding_provider: "local-fastembed".to_string(),
+            embedding_model: "intfloat/multilingual-e5-base".to_string(),
+            embedding_dim: Some(768),
+            embedding_text_hash: hash.to_string(),
+            status,
+            error_message: None,
+        })
+        .await
+        .unwrap();
+    }
+
+    let repo_ids = db
+        .repo_ids_requiring_embedding("local-fastembed", "intfloat/multilingual-e5-base")
+        .await
+        .unwrap();
+
+    assert_eq!(repo_ids, vec![missing_id, pending_id, failed_id, stale_id]);
+}
+
+#[tokio::test]
+async fn repo_ids_requiring_embedding_excludes_unstarred_analyzed_repos() {
+    let db = Db::in_memory().await.unwrap();
+    let starred_id = seed_analyzed_repository(&db, 201, true).await;
+    let unstarred_id = seed_analyzed_repository(&db, 202, false).await;
+
+    let repo_ids = db
+        .repo_ids_requiring_embedding("local-fastembed", "intfloat/multilingual-e5-base")
+        .await
+        .unwrap();
+
+    assert_eq!(repo_ids, vec![starred_id]);
+    assert!(!repo_ids.contains(&unstarred_id));
+}
+
+#[tokio::test]
+async fn pending_repository_vector_index_task_matches_repo_provider_and_model() {
+    let db = Db::in_memory().await.unwrap();
+    db.enqueue_task(NewTask {
+        kind: TaskKind::BuildRepoVectorIndex,
+        payload: json!({
+            "repository_id": 7,
+            "embedding_provider": "local-fastembed",
+            "embedding_model": "intfloat/multilingual-e5-base"
+        }),
+    })
+    .await
+    .unwrap();
+    db.enqueue_task(NewTask {
+        kind: TaskKind::BuildRepoVectorIndex,
+        payload: json!({
+            "repository_id": 8,
+            "embedding_provider": "other-provider",
+            "embedding_model": "other-model"
+        }),
+    })
+    .await
+    .unwrap();
+    let succeeded_id = db
+        .enqueue_task(NewTask {
+            kind: TaskKind::BuildRepoVectorIndex,
+            payload: json!({
+                "repository_id": 9,
+                "embedding_provider": "local-fastembed",
+                "embedding_model": "intfloat/multilingual-e5-base"
+            }),
+        })
+        .await
+        .unwrap();
+    sqlx::query("UPDATE tasks SET status = 'succeeded' WHERE id = ?1")
+        .bind(succeeded_id)
+        .execute(db.pool())
+        .await
+        .unwrap();
+
+    assert!(db
+        .has_pending_repository_vector_index_task_for_model(
+            7,
+            "local-fastembed",
+            "intfloat/multilingual-e5-base"
+        )
+        .await
+        .unwrap());
+    assert!(!db
+        .has_pending_repository_vector_index_task_for_model(
+            8,
+            "local-fastembed",
+            "intfloat/multilingual-e5-base"
+        )
+        .await
+        .unwrap());
+    assert!(!db
+        .has_pending_repository_vector_index_task_for_model(
+            7,
+            "other-provider",
+            "intfloat/multilingual-e5-base"
+        )
+        .await
+        .unwrap());
+    assert!(!db
+        .has_pending_repository_vector_index_task_for_model(7, "local-fastembed", "other-model")
+        .await
+        .unwrap());
+    assert!(!db
+        .has_pending_repository_vector_index_task_for_model(
+            9,
+            "local-fastembed",
+            "intfloat/multilingual-e5-base"
+        )
+        .await
+        .unwrap());
+}
+
+#[tokio::test]
+async fn embedding_index_job_for_model_returns_pending_job_with_null_started_at() {
+    let db = Db::in_memory().await.unwrap();
+    db.upsert_embedding_index_job(EmbeddingIndexJobInput {
+        id: "z-old-completed".to_string(),
+        embedding_provider: "local-fastembed".to_string(),
+        embedding_model: "intfloat/multilingual-e5-base".to_string(),
+        embedding_dim: Some(768),
+        status: EmbeddingIndexJobStatus::Completed,
+        total_count: 10,
+        completed_count: 10,
+        failed_count: 0,
+        error_message: None,
+    })
+    .await
+    .unwrap();
+    db.upsert_embedding_index_job(EmbeddingIndexJobInput {
+        id: "a-current-pending".to_string(),
+        embedding_provider: "local-fastembed".to_string(),
+        embedding_model: "intfloat/multilingual-e5-base".to_string(),
+        embedding_dim: Some(768),
+        status: EmbeddingIndexJobStatus::Pending,
+        total_count: 10,
+        completed_count: 0,
+        failed_count: 0,
+        error_message: None,
+    })
+    .await
+    .unwrap();
+
+    let job = db
+        .embedding_index_job_for_model("local-fastembed", "intfloat/multilingual-e5-base")
+        .await
+        .unwrap()
+        .unwrap();
+
+    assert_eq!(job.id, "a-current-pending");
+    assert_eq!(job.status, EmbeddingIndexJobStatus::Pending);
 }

@@ -616,6 +616,31 @@ impl Db {
 
     pub async fn upsert_embedding_index_job(&self, input: EmbeddingIndexJobInput) -> AppResult<()> {
         let status = input.status.as_str();
+        let mut tx = self.pool().begin().await.map_err(|err| {
+            AppError::Storage(format!(
+                "begin upsert embedding index job transaction for '{}': {err}",
+                input.id
+            ))
+        })?;
+
+        sqlx::query(
+            r#"DELETE FROM embedding_index_jobs
+            WHERE embedding_provider = ?1
+              AND embedding_model = ?2
+              AND id <> ?3"#,
+        )
+        .bind(&input.embedding_provider)
+        .bind(&input.embedding_model)
+        .bind(&input.id)
+        .execute(&mut *tx)
+        .await
+        .map_err(|err| {
+            AppError::Storage(format!(
+                "delete superseded embedding index jobs for {}:{} before upsert '{}': {err}",
+                input.embedding_provider, input.embedding_model, input.id
+            ))
+        })?;
+
         sqlx::query(
             r#"INSERT INTO embedding_index_jobs (
                 id,
@@ -669,10 +694,17 @@ impl Db {
         .bind(input.completed_count)
         .bind(input.failed_count)
         .bind(&input.error_message)
-        .execute(self.pool())
+        .execute(&mut *tx)
         .await
         .map_err(|err| {
             AppError::Storage(format!("upsert embedding index job '{}': {err}", input.id))
+        })?;
+
+        tx.commit().await.map_err(|err| {
+            AppError::Storage(format!(
+                "commit upsert embedding index job transaction for '{}': {err}",
+                input.id
+            ))
         })?;
 
         Ok(())
@@ -745,7 +777,15 @@ impl Db {
                 error_message
             FROM embedding_index_jobs
             WHERE embedding_provider = ?1 AND embedding_model = ?2
-            ORDER BY started_at DESC, id DESC
+            ORDER BY CASE status
+                WHEN 'pending' THEN 0
+                WHEN 'running' THEN 1
+                WHEN 'failed' THEN 2
+                WHEN 'completed' THEN 3
+                ELSE 4
+            END ASC,
+            COALESCE(started_at, finished_at, '') DESC,
+            id DESC
             LIMIT 1"#,
         )
         .bind(provider)
@@ -868,12 +908,16 @@ impl Db {
         let rows = sqlx::query_as::<_, (i64,)>(
             r#"SELECT a.repository_id
             FROM repo_analyses a
+            INNER JOIN repositories r ON r.id = a.repository_id
             LEFT JOIN repo_embedding_status s
               ON s.repo_id = a.repository_id
              AND s.embedding_provider = ?1
              AND s.embedding_model = ?2
-            WHERE s.repo_id IS NULL
-               OR s.status IN ('pending', 'failed', 'stale')
+            WHERE r.is_starred = 1
+              AND (
+                  s.repo_id IS NULL
+                  OR s.status IN ('pending', 'failed', 'stale')
+              )
             ORDER BY a.repository_id ASC"#,
         )
         .bind(provider)
