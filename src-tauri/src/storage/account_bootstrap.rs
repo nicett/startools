@@ -118,6 +118,12 @@ pub async fn seed_controller_from_account_storage_if_needed(
             embedding_model: legacy_settings
                 .as_ref()
                 .and_then(|settings| settings.embedding_model.clone()),
+            active_embedding_provider: legacy_settings
+                .as_ref()
+                .and_then(|settings| settings.active_embedding_provider.clone()),
+            active_embedding_model: legacy_settings
+                .as_ref()
+                .and_then(|settings| settings.active_embedding_model.clone()),
             input_price_per_million: legacy_settings
                 .as_ref()
                 .and_then(|settings| settings.input_price_per_million),

@@ -119,6 +119,8 @@ async fn settings_round_trip_stores_local_plaintext_credentials() {
         embedding_base_url: Some("https://api.example.test/v1".to_string()),
         embedding_api_key: Some("emb-local".to_string()),
         embedding_model: Some("text-embedding-test".to_string()),
+        active_embedding_provider: Some("openai-compatible".to_string()),
+        active_embedding_model: Some("text-embedding-active".to_string()),
         input_price_per_million: Some(1.0),
         output_price_per_million: Some(3.0),
     })
@@ -130,6 +132,57 @@ async fn settings_round_trip_stores_local_plaintext_credentials() {
     assert_eq!(settings.github_client_secret.as_deref(), Some("ghs_local"));
     assert_eq!(settings.github_token.as_deref(), Some("gho_local"));
     assert_eq!(settings.chat_model.as_deref(), Some("gpt-test"));
+    assert_eq!(
+        settings.embedding_model.as_deref(),
+        Some("text-embedding-test")
+    );
+    assert_eq!(
+        settings.active_embedding_model.as_deref(),
+        Some("text-embedding-active")
+    );
+
+    db.set_active_embedding_model("local-fastembed", "intfloat/multilingual-e5-base")
+        .await
+        .unwrap();
+
+    let settings = db.get_settings().await.unwrap().unwrap();
+    assert_eq!(
+        settings.embedding_provider.as_deref(),
+        Some("openai-compatible")
+    );
+    assert_eq!(
+        settings.embedding_model.as_deref(),
+        Some("text-embedding-test")
+    );
+    assert_eq!(
+        settings.active_embedding_provider.as_deref(),
+        Some("local-fastembed")
+    );
+    assert_eq!(
+        settings.active_embedding_model.as_deref(),
+        Some("intfloat/multilingual-e5-base")
+    );
+}
+
+#[tokio::test]
+async fn set_active_embedding_model_creates_singleton_settings_row() {
+    let db = Db::in_memory().await.unwrap();
+
+    db.set_active_embedding_model("local-fastembed", "intfloat/multilingual-e5-base")
+        .await
+        .unwrap();
+
+    let settings = db.get_settings().await.unwrap().unwrap();
+    assert_eq!(
+        settings.active_embedding_provider.as_deref(),
+        Some("local-fastembed")
+    );
+    assert_eq!(
+        settings.active_embedding_model.as_deref(),
+        Some("intfloat/multilingual-e5-base")
+    );
+    assert_eq!(settings.embedding_provider, None);
+    assert_eq!(settings.embedding_model, None);
 }
 
 #[tokio::test]
@@ -539,6 +592,8 @@ fn app_settings_serialization_omits_secrets_and_debug_redacts_them() {
         embedding_base_url: Some("https://api.example.test/v1".to_string()),
         embedding_api_key: Some("emb-local".to_string()),
         embedding_model: Some("text-embedding-test".to_string()),
+        active_embedding_provider: None,
+        active_embedding_model: None,
         input_price_per_million: Some(1.0),
         output_price_per_million: Some(3.0),
     };

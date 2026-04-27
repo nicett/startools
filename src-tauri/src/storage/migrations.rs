@@ -111,6 +111,8 @@ pub async fn run(pool: &SqlitePool) -> AppResult<()> {
             embedding_base_url TEXT,
             embedding_api_key TEXT,
             embedding_model TEXT,
+            active_embedding_provider TEXT,
+            active_embedding_model TEXT,
             input_price_per_million REAL,
             output_price_per_million REAL
         )"#,
@@ -324,6 +326,8 @@ pub async fn run(pool: &SqlitePool) -> AppResult<()> {
     ensure_column(pool, "app_settings", "github_client_id", "TEXT").await?;
     ensure_column(pool, "app_settings", "github_client_secret", "TEXT").await?;
     ensure_column(pool, "app_settings", "active_account_id", "INTEGER").await?;
+    ensure_column(pool, "app_settings", "active_embedding_provider", "TEXT").await?;
+    ensure_column(pool, "app_settings", "active_embedding_model", "TEXT").await?;
     ensure_column(pool, "sync_runs", "account_id", "INTEGER").await?;
     ensure_column(pool, "sync_runs", "started_at_ts", "INTEGER").await?;
     ensure_column(pool, "sync_runs", "finished_at_ts", "INTEGER").await?;

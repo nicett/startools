@@ -22,6 +22,8 @@ fn default_settings() -> AppSettings {
         embedding_base_url: None,
         embedding_api_key: None,
         embedding_model: None,
+        active_embedding_provider: None,
+        active_embedding_model: None,
         input_price_per_million: None,
         output_price_per_million: None,
     }
@@ -93,6 +95,8 @@ async fn local_fastembed_accepts_model_without_embedding_api_key() {
         embedding_base_url: None,
         embedding_api_key: None,
         embedding_model: Some("intfloat/multilingual-e5-small".to_string()),
+        active_embedding_provider: None,
+        active_embedding_model: None,
         ..default_settings()
     };
     let app_data_dir = temp_vector_db_path("local-installed-root");
@@ -126,6 +130,8 @@ async fn local_fastembed_requires_installed_cache_before_factory_returns_store()
         embedding_base_url: None,
         embedding_api_key: None,
         embedding_model: Some("intfloat/multilingual-e5-small".to_string()),
+        active_embedding_provider: None,
+        active_embedding_model: None,
         ..default_settings()
     };
     let app_data_dir = temp_vector_db_path("local-missing-root");
@@ -158,6 +164,8 @@ async fn unsupported_local_fastembed_model_returns_none() {
         embedding_base_url: None,
         embedding_api_key: None,
         embedding_model: Some("not-a-real-model".to_string()),
+        active_embedding_provider: None,
+        active_embedding_model: None,
         ..default_settings()
     };
 
@@ -175,6 +183,8 @@ async fn openai_compatible_still_requires_embedding_api_key() {
         embedding_base_url: Some("https://api.example.test/v1".to_string()),
         embedding_api_key: None,
         embedding_model: Some("text-embedding-3-small".to_string()),
+        active_embedding_provider: None,
+        active_embedding_model: None,
         ..default_settings()
     };
 
@@ -192,6 +202,8 @@ async fn local_fastembed_allows_only_runtime_catalog_ids() {
         embedding_base_url: None,
         embedding_api_key: None,
         embedding_model: Some("Alibaba-NLP/gte-base-en-v1.5".to_string()),
+        active_embedding_provider: None,
+        active_embedding_model: None,
         ..default_settings()
     };
     let app_data_dir = temp_vector_db_path("runtime-allowed");
@@ -225,6 +237,8 @@ async fn local_fastembed_rejects_installed_model_missing_from_runtime_catalog() 
         embedding_base_url: None,
         embedding_api_key: None,
         embedding_model: Some("intfloat/multilingual-e5-small".to_string()),
+        active_embedding_provider: None,
+        active_embedding_model: None,
         ..default_settings()
     };
     let app_data_dir = temp_vector_db_path("runtime-missing");
@@ -258,6 +272,8 @@ async fn local_fastembed_uses_shared_cache_when_vector_path_is_not_in_account_la
         embedding_base_url: None,
         embedding_api_key: None,
         embedding_model: Some("intfloat/multilingual-e5-small".to_string()),
+        active_embedding_provider: None,
+        active_embedding_model: None,
         ..default_settings()
     };
     let vector_root = temp_vector_db_path("invalid-layout");

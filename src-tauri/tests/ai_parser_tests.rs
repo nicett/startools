@@ -317,6 +317,8 @@ fn rig_chat_config_from_settings_normalizes_values() {
         embedding_base_url: None,
         embedding_api_key: None,
         embedding_model: None,
+        active_embedding_provider: None,
+        active_embedding_model: None,
         input_price_per_million: Some(0.15),
         output_price_per_million: Some(0.60),
     })
@@ -348,6 +350,8 @@ fn rig_chat_config_from_settings_rejects_missing_required_fields() {
         embedding_base_url: None,
         embedding_api_key: None,
         embedding_model: None,
+        active_embedding_provider: None,
+        active_embedding_model: None,
         input_price_per_million: None,
         output_price_per_million: None,
     })

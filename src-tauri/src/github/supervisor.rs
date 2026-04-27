@@ -260,6 +260,8 @@ mod tests {
             embedding_base_url: None,
             embedding_api_key: None,
             embedding_model: None,
+            active_embedding_provider: None,
+            active_embedding_model: None,
             input_price_per_million: None,
             output_price_per_million: None,
         })
@@ -313,6 +315,8 @@ mod tests {
             embedding_base_url: None,
             embedding_api_key: None,
             embedding_model: None,
+            active_embedding_provider: None,
+            active_embedding_model: None,
             input_price_per_million: None,
             output_price_per_million: None,
         })

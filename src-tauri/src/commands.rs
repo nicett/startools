@@ -83,6 +83,8 @@ pub struct SettingsPayload {
     pub embedding_configured: bool,
     pub local_embedding_ready: bool,
     pub embedding_base_url: Option<String>,
+    pub active_embedding_provider: Option<String>,
+    pub active_embedding_model: Option<String>,
     pub input_price_per_million: Option<f64>,
     pub output_price_per_million: Option<f64>,
     pub local_credentials_notice: String,
@@ -301,6 +303,8 @@ impl SettingsPayload {
             embedding_configured: false,
             local_embedding_ready: false,
             embedding_base_url: None,
+            active_embedding_provider: None,
+            active_embedding_model: None,
             input_price_per_million: None,
             output_price_per_million: None,
             local_credentials_notice: "Credentials are stored locally on this machine and are not uploaded to an application backend.".to_string(),
@@ -530,6 +534,8 @@ async fn build_settings_payload(
                 embedding_configured,
                 local_embedding_ready,
                 embedding_base_url: settings.embedding_base_url,
+                active_embedding_provider: settings.active_embedding_provider,
+                active_embedding_model: settings.active_embedding_model,
                 input_price_per_million: settings.input_price_per_million,
                 output_price_per_million: settings.output_price_per_million,
                 local_credentials_notice: SettingsPayload::empty().local_credentials_notice,
@@ -1754,6 +1760,8 @@ async fn finish_github_login(
             embedding_base_url: None,
             embedding_api_key: None,
             embedding_model: None,
+            active_embedding_provider: None,
+            active_embedding_model: None,
             input_price_per_million: None,
             output_price_per_million: None,
         },
@@ -1899,6 +1907,8 @@ fn merge_settings(existing: Option<AppSettings>, patch: SettingsInput) -> Settin
         embedding_base_url: None,
         embedding_api_key: None,
         embedding_model: None,
+        active_embedding_provider: None,
+        active_embedding_model: None,
         input_price_per_million: None,
         output_price_per_million: None,
     });
@@ -1916,6 +1926,8 @@ fn merge_settings(existing: Option<AppSettings>, patch: SettingsInput) -> Settin
         embedding_base_url: patch.embedding_base_url.or(existing.embedding_base_url),
         embedding_api_key: patch.embedding_api_key.or(existing.embedding_api_key),
         embedding_model: patch.embedding_model.or(existing.embedding_model),
+        active_embedding_provider: existing.active_embedding_provider,
+        active_embedding_model: existing.active_embedding_model,
         input_price_per_million: patch
             .input_price_per_million
             .or(existing.input_price_per_million),
@@ -2279,6 +2291,8 @@ mod tests {
                 embedding_base_url: None,
                 embedding_api_key: None,
                 embedding_model: None,
+                active_embedding_provider: Some("local-fastembed".to_string()),
+                active_embedding_model: Some("intfloat/multilingual-e5-small".to_string()),
                 input_price_per_million: None,
                 output_price_per_million: None,
             }),
@@ -2295,6 +2309,8 @@ mod tests {
                 embedding_base_url: None,
                 embedding_api_key: None,
                 embedding_model: None,
+                active_embedding_provider: Some("local-fastembed".to_string()),
+                active_embedding_model: Some("BAAI/bge-m3".to_string()),
                 input_price_per_million: None,
                 output_price_per_million: None,
             },
@@ -2305,6 +2321,14 @@ mod tests {
         assert_eq!(merged.github_token.as_deref(), Some("gho_new"));
         assert_eq!(merged.active_account_id, Some(7));
         assert_eq!(merged.chat_model.as_deref(), Some("gpt-test"));
+        assert_eq!(
+            merged.active_embedding_provider.as_deref(),
+            Some("local-fastembed")
+        );
+        assert_eq!(
+            merged.active_embedding_model.as_deref(),
+            Some("intfloat/multilingual-e5-small")
+        );
     }
 
     #[test]
@@ -2330,6 +2354,8 @@ mod tests {
                 embedding_base_url: None,
                 embedding_api_key: None,
                 embedding_model: None,
+                active_embedding_provider: None,
+                active_embedding_model: None,
                 input_price_per_million: None,
                 output_price_per_million: None,
             }),
@@ -2361,6 +2387,8 @@ mod tests {
                 embedding_base_url: None,
                 embedding_api_key: None,
                 embedding_model: None,
+                active_embedding_provider: None,
+                active_embedding_model: None,
                 input_price_per_million: None,
                 output_price_per_million: None,
             }),
@@ -2436,6 +2464,8 @@ mod tests {
                 embedding_base_url: None,
                 embedding_api_key: None,
                 embedding_model: None,
+                active_embedding_provider: None,
+                active_embedding_model: None,
                 input_price_per_million: None,
                 output_price_per_million: None,
             })
@@ -2486,6 +2516,8 @@ mod tests {
                 embedding_base_url: None,
                 embedding_api_key: None,
                 embedding_model: None,
+                active_embedding_provider: None,
+                active_embedding_model: None,
                 input_price_per_million: None,
                 output_price_per_million: None,
             })

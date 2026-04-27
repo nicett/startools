@@ -52,6 +52,8 @@ async fn seeded_state_with_runtime_catalog(
             embedding_base_url: None,
             embedding_api_key: None,
             embedding_model: selected_model.map(str::to_string),
+            active_embedding_provider: None,
+            active_embedding_model: None,
             input_price_per_million: None,
             output_price_per_million: None,
         })
@@ -103,6 +105,8 @@ async fn local_embedding_models_command_returns_supported_models() {
             embedding_base_url: None,
             embedding_api_key: None,
             embedding_model: Some("intfloat/multilingual-e5-small".to_string()),
+            active_embedding_provider: None,
+            active_embedding_model: None,
             input_price_per_million: None,
             output_price_per_million: None,
         })
@@ -169,6 +173,8 @@ async fn install_local_embedding_model_command_rejects_unknown_model() {
             embedding_base_url: None,
             embedding_api_key: None,
             embedding_model: Some("intfloat/multilingual-e5-small".to_string()),
+            active_embedding_provider: None,
+            active_embedding_model: None,
             input_price_per_million: None,
             output_price_per_million: None,
         })
@@ -246,6 +252,8 @@ async fn delete_local_embedding_model_command_rejects_unknown_model() {
             embedding_base_url: None,
             embedding_api_key: None,
             embedding_model: Some("intfloat/multilingual-e5-small".to_string()),
+            active_embedding_provider: None,
+            active_embedding_model: None,
             input_price_per_million: None,
             output_price_per_million: None,
         })
