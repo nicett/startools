@@ -1,6 +1,8 @@
 use startools_lib::search::{VectorDocumentInput, VectorDocumentKind, VectorDocumentRow};
 use startools_lib::storage::search::{
-    VectorIndexStateInput, VectorIndexStatus, VectorIndexStatusRow,
+    EmbeddingIndexJobInput, EmbeddingIndexJobRow, EmbeddingIndexJobStatus,
+    RepoEmbeddingStatusInput, RepoEmbeddingStatusKind, VectorIndexStateInput, VectorIndexStatus,
+    VectorIndexStatusRow,
 };
 use startools_lib::storage::Db;
 
@@ -286,4 +288,70 @@ async fn vector_index_state_tracks_rebuild_progress() {
             last_error: None,
         }
     );
+}
+
+#[tokio::test]
+async fn embedding_index_job_round_trips_progress() {
+    let db = Db::in_memory().await.unwrap();
+
+    db.upsert_embedding_index_job(EmbeddingIndexJobInput {
+        id: "local-fastembed:intfloat__multilingual-e5-base".to_string(),
+        embedding_provider: "local-fastembed".to_string(),
+        embedding_model: "intfloat/multilingual-e5-base".to_string(),
+        embedding_dim: Some(768),
+        status: EmbeddingIndexJobStatus::Running,
+        total_count: 10,
+        completed_count: 3,
+        failed_count: 1,
+        error_message: None,
+    })
+    .await
+    .unwrap();
+
+    let job = db
+        .embedding_index_job("local-fastembed:intfloat__multilingual-e5-base")
+        .await
+        .unwrap()
+        .unwrap();
+
+    assert_eq!(
+        job,
+        EmbeddingIndexJobRow {
+            id: "local-fastembed:intfloat__multilingual-e5-base".to_string(),
+            embedding_provider: "local-fastembed".to_string(),
+            embedding_model: "intfloat/multilingual-e5-base".to_string(),
+            embedding_dim: Some(768),
+            status: EmbeddingIndexJobStatus::Running,
+            total_count: 10,
+            completed_count: 3,
+            failed_count: 1,
+            error_message: None,
+        }
+    );
+}
+
+#[tokio::test]
+async fn repo_embedding_status_tracks_hash_per_model() {
+    let db = Db::in_memory().await.unwrap();
+
+    db.upsert_repo_embedding_status(RepoEmbeddingStatusInput {
+        repo_id: 7,
+        embedding_provider: "local-fastembed".to_string(),
+        embedding_model: "intfloat/multilingual-e5-base".to_string(),
+        embedding_dim: Some(768),
+        embedding_text_hash: "hash-v1".to_string(),
+        status: RepoEmbeddingStatusKind::Embedded,
+        error_message: None,
+    })
+    .await
+    .unwrap();
+
+    let status = db
+        .repo_embedding_status(7, "local-fastembed", "intfloat/multilingual-e5-base")
+        .await
+        .unwrap()
+        .unwrap();
+
+    assert_eq!(status.embedding_text_hash, "hash-v1");
+    assert_eq!(status.status, RepoEmbeddingStatusKind::Embedded);
 }

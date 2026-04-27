@@ -141,6 +141,30 @@ pub async fn run(pool: &SqlitePool) -> AppResult<()> {
             updated_at_ts INTEGER,
             UNIQUE(embedding_provider, embedding_model)
         )"#,
+        r#"CREATE TABLE IF NOT EXISTS embedding_index_jobs (
+            id TEXT PRIMARY KEY,
+            embedding_provider TEXT NOT NULL,
+            embedding_model TEXT NOT NULL,
+            embedding_dim INTEGER,
+            status TEXT NOT NULL CHECK (status IN ('pending', 'running', 'completed', 'failed')),
+            total_count INTEGER NOT NULL DEFAULT 0,
+            completed_count INTEGER NOT NULL DEFAULT 0,
+            failed_count INTEGER NOT NULL DEFAULT 0,
+            started_at TEXT,
+            finished_at TEXT,
+            error_message TEXT
+        )"#,
+        r#"CREATE TABLE IF NOT EXISTS repo_embedding_status (
+            repo_id INTEGER NOT NULL,
+            embedding_provider TEXT NOT NULL,
+            embedding_model TEXT NOT NULL,
+            embedding_dim INTEGER,
+            embedding_text_hash TEXT NOT NULL,
+            status TEXT NOT NULL CHECK (status IN ('pending', 'embedded', 'failed', 'stale')),
+            embedded_at TEXT,
+            error_message TEXT,
+            PRIMARY KEY (repo_id, embedding_provider, embedding_model)
+        )"#,
         r#"CREATE TABLE IF NOT EXISTS collections (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             title TEXT NOT NULL UNIQUE,
