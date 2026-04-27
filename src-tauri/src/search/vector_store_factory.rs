@@ -139,3 +139,38 @@ pub async fn build_vector_store_from_settings_with_local_embedding_data_dir(
 
     Ok(None)
 }
+
+pub async fn build_vector_store_from_embedding_model_with_local_embedding_data_dir(
+    provider: &str,
+    model: &str,
+    base_url: Option<&str>,
+    api_key: Option<&str>,
+    vector_db_path: &str,
+    local_embedding_data_dir: &std::path::Path,
+) -> AppResult<Option<Arc<dyn VectorStore>>> {
+    let settings = AppSettings {
+        github_client_id: None,
+        github_client_secret: None,
+        github_token: None,
+        active_account_id: None,
+        chat_provider: None,
+        chat_base_url: None,
+        chat_api_key: None,
+        chat_model: None,
+        embedding_provider: Some(provider.to_string()),
+        embedding_base_url: base_url.map(str::to_string),
+        embedding_api_key: api_key.map(str::to_string),
+        embedding_model: Some(model.to_string()),
+        active_embedding_provider: None,
+        active_embedding_model: None,
+        input_price_per_million: None,
+        output_price_per_million: None,
+    };
+
+    build_vector_store_from_settings_with_local_embedding_data_dir(
+        Some(&settings),
+        vector_db_path,
+        local_embedding_data_dir,
+    )
+    .await
+}

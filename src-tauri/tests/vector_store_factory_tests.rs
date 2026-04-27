@@ -1,5 +1,6 @@
 use startools_lib::search::local_embedding_runtime::local_embedding_cache_dir_from_data_dir;
 use startools_lib::search::vector_store_factory::{
+    build_vector_store_from_embedding_model_with_local_embedding_data_dir,
     build_vector_store_from_settings,
     build_vector_store_from_settings_with_local_embedding_data_dir,
     vector_db_path_for_embedding_model,
@@ -86,6 +87,33 @@ fn vector_db_path_is_scoped_by_embedding_provider_and_model() {
             .join("local-fastembed")
             .join("intfloat__multilingual-e5-base")
     );
+}
+
+#[tokio::test]
+async fn local_fastembed_factory_can_build_from_explicit_active_model() {
+    let app_data_dir = temp_vector_db_path("explicit-active-model");
+    write_runtime_catalog(
+        &app_data_dir,
+        r#"{"models":[{"id":"intfloat/multilingual-e5-base","label":"Multilingual E5 Base","recommended":true}]}"#,
+    );
+    seed_installed_model_cache(&app_data_dir, "intfloat/multilingual-e5-base");
+    let vector_root = app_data_dir
+        .join("accounts")
+        .join("1000001")
+        .join("vectors");
+
+    let store = build_vector_store_from_embedding_model_with_local_embedding_data_dir(
+        "local-fastembed",
+        "intfloat/multilingual-e5-base",
+        None,
+        None,
+        &vector_root.to_string_lossy(),
+        &app_data_dir,
+    )
+    .await
+    .unwrap();
+
+    assert!(store.is_some());
 }
 
 #[tokio::test]
