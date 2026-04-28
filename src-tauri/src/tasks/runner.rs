@@ -5,7 +5,7 @@ use tokio::time::{sleep, Duration};
 
 use crate::{
     ai::{rig_chat_config_from_settings, RepoAnalyzer, RigRepoAnalyzer},
-    analysis::analyze_repository_with_index_options,
+    analysis::analyze_repository_with_embedding_index_options,
     app_state::AppState,
     domain::{TaskKind, TaskStatus},
     error::{AppError, AppResult},
@@ -247,11 +247,18 @@ async fn run_claimed_repository_task_with_settings_db(
                 refresh_repository_metadata_for_analysis(db, settings_db, repository_id, refresher)
                     .await?;
             }
-            analyze_repository_with_index_options(
+            let desired_embedding_key = desired_embedding_key_from_settings_db(settings_db).await?;
+            analyze_repository_with_embedding_index_options(
                 db,
                 analyzer,
                 repository_id,
                 bool_from_task(&task, "force_vector_reindex"),
+                desired_embedding_key
+                    .as_ref()
+                    .map(|(provider, _)| provider.as_str()),
+                desired_embedding_key
+                    .as_ref()
+                    .map(|(_, model)| model.as_str()),
             )
             .await
         }
@@ -486,6 +493,30 @@ fn vector_index_key_from_task(task: &StoredTask) -> Option<(String, String)> {
         optional_string_from_task(task, "embedding_provider")?,
         optional_string_from_task(task, "embedding_model")?,
     ))
+}
+
+async fn desired_embedding_key_from_settings_db(db: &Db) -> AppResult<Option<(String, String)>> {
+    let Some(settings) = db.get_settings().await? else {
+        return Ok(None);
+    };
+    let Some(provider) = settings
+        .embedding_provider
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
+        return Ok(None);
+    };
+    let Some(model) = settings
+        .embedding_model
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
+        return Ok(None);
+    };
+
+    Ok(Some((provider.to_string(), model.to_string())))
 }
 
 fn configured_analyzer(settings: Option<&AppSettings>) -> AppResult<Option<RigRepoAnalyzer>> {

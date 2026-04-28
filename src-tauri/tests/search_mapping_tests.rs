@@ -401,6 +401,40 @@ async fn embedding_index_job_round_trips_progress() {
 }
 
 #[tokio::test]
+async fn resumable_embedding_index_jobs_only_returns_pending_and_running_jobs() {
+    let db = Db::in_memory().await.unwrap();
+
+    for (id, status) in [
+        ("pending-job", EmbeddingIndexJobStatus::Pending),
+        ("running-job", EmbeddingIndexJobStatus::Running),
+        ("completed-job", EmbeddingIndexJobStatus::Completed),
+        ("failed-job", EmbeddingIndexJobStatus::Failed),
+    ] {
+        db.upsert_embedding_index_job(EmbeddingIndexJobInput {
+            id: id.to_string(),
+            embedding_provider: "local-fastembed".to_string(),
+            embedding_model: id.to_string(),
+            embedding_dim: Some(384),
+            status,
+            total_count: 10,
+            completed_count: 0,
+            failed_count: 0,
+            error_message: None,
+        })
+        .await
+        .unwrap();
+    }
+
+    let jobs = db.resumable_embedding_index_jobs().await.unwrap();
+    let ids = jobs.into_iter().map(|job| job.id).collect::<Vec<_>>();
+
+    assert_eq!(
+        ids,
+        vec!["pending-job".to_string(), "running-job".to_string()]
+    );
+}
+
+#[tokio::test]
 async fn repo_embedding_status_tracks_hash_per_model() {
     let db = Db::in_memory().await.unwrap();
 

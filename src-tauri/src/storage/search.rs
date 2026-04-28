@@ -801,6 +801,44 @@ impl Db {
         row.map(embedding_index_job_row_from_tuple).transpose()
     }
 
+    pub async fn resumable_embedding_index_jobs(&self) -> AppResult<Vec<EmbeddingIndexJobRow>> {
+        let rows = sqlx::query_as::<
+            _,
+            (
+                String,
+                String,
+                String,
+                Option<i64>,
+                String,
+                i64,
+                i64,
+                i64,
+                Option<String>,
+            ),
+        >(
+            r#"SELECT
+                id,
+                embedding_provider,
+                embedding_model,
+                embedding_dim,
+                status,
+                total_count,
+                completed_count,
+                failed_count,
+                error_message
+            FROM embedding_index_jobs
+            WHERE status IN ('pending', 'running')
+            ORDER BY COALESCE(started_at, finished_at, '') ASC, id ASC"#,
+        )
+        .fetch_all(self.pool())
+        .await
+        .map_err(|err| AppError::Storage(format!("list resumable embedding index jobs: {err}")))?;
+
+        rows.into_iter()
+            .map(embedding_index_job_row_from_tuple)
+            .collect()
+    }
+
     pub async fn upsert_repo_embedding_status(
         &self,
         input: RepoEmbeddingStatusInput,

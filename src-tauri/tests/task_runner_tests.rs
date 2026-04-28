@@ -272,6 +272,59 @@ async fn run_next_repository_task_processes_analysis_and_enqueues_vector_index()
 }
 
 #[tokio::test]
+async fn run_next_repository_task_enqueues_desired_embedding_index_model_after_analysis() {
+    let db = Db::in_memory().await.unwrap();
+    db.upsert_settings(SettingsInput {
+        github_client_id: None,
+        github_client_secret: None,
+        github_token: None,
+        active_account_id: None,
+        chat_provider: None,
+        chat_base_url: None,
+        chat_api_key: None,
+        chat_model: None,
+        embedding_provider: Some("local-fastembed".to_string()),
+        embedding_base_url: None,
+        embedding_api_key: None,
+        embedding_model: Some("intfloat/multilingual-e5-base".to_string()),
+        active_embedding_provider: Some("local-fastembed".to_string()),
+        active_embedding_model: Some("intfloat/multilingual-e5-small".to_string()),
+        input_price_per_million: None,
+        output_price_per_million: None,
+    })
+    .await
+    .unwrap();
+    let repository_id = seed_repo(&db, 142).await;
+    db.enqueue_task(NewTask {
+        kind: TaskKind::AnalyzeRepo,
+        payload: json!({ "repository_id": repository_id }),
+    })
+    .await
+    .unwrap();
+
+    let outcome = run_next_repository_task(&db, Some(&MockAnalyzer), None)
+        .await
+        .unwrap()
+        .unwrap();
+
+    assert_eq!(outcome.status, TaskStatus::Succeeded);
+    let (payload_json,): (String,) = sqlx::query_as(
+        r#"SELECT payload_json
+        FROM tasks
+        WHERE kind = 'build_repo_vector_index'
+          AND status = 'pending'
+        LIMIT 1"#,
+    )
+    .fetch_one(db.pool())
+    .await
+    .unwrap();
+    let payload: serde_json::Value = serde_json::from_str(&payload_json).unwrap();
+    assert_eq!(payload["repository_id"], repository_id);
+    assert_eq!(payload["embedding_provider"], "local-fastembed");
+    assert_eq!(payload["embedding_model"], "intfloat/multilingual-e5-base");
+}
+
+#[tokio::test]
 async fn run_next_repository_task_leaves_vector_index_pending_without_vector_store() {
     let db = Db::in_memory().await.unwrap();
     let repository_id = seed_repo_with_analysis(&db, 43).await;
