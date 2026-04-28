@@ -13,4 +13,7 @@ pub use lancedb_store::{
     LanceDbVectorStore, VectorSearchHit, VectorStore, VectorStoreConfig, VectorUpsert,
 };
 pub use models::{VectorDocumentInput, VectorDocumentKind, VectorDocumentRow};
-pub use vector_store_factory::build_vector_store_from_settings;
+pub use vector_store_factory::{
+    build_vector_store_from_embedding_model_with_local_embedding_data_dir,
+    build_vector_store_from_settings,
+};

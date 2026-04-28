@@ -1,5 +1,5 @@
 use serde::{Deserialize, Serialize};
-use std::sync::Arc;
+use std::{path::Path, sync::Arc};
 use tauri::{AppHandle, Manager, State};
 use tauri_plugin_opener::OpenerExt;
 use tokio::{
@@ -32,7 +32,7 @@ use crate::search::{
         run_ai_finder_payload as run_rule_based_ai_finder_payload,
         run_ai_finder_payload_with_vector_store,
     },
-    build_vector_store_from_settings,
+    build_vector_store_from_embedding_model_with_local_embedding_data_dir,
     embedding_index_job::start_or_resume_embedding_index_job,
     VectorStore,
 };
@@ -563,8 +563,18 @@ async fn vector_index_payload_for_settings(
         return Ok(VectorIndexPayload::missing(provider, model));
     };
 
-    match db.vector_index_state(provider_ref, model_ref).await? {
-        Some(row) => Ok(VectorIndexPayload::from(row)),
+    match db
+        .embedding_index_job_for_model(provider_ref, model_ref)
+        .await?
+    {
+        Some(job) => Ok(VectorIndexPayload {
+            status: job.status.as_str().to_string(),
+            embedding_provider: Some(job.embedding_provider),
+            embedding_model: Some(job.embedding_model),
+            indexed_repositories: job.completed_count,
+            total_repositories: job.total_count,
+            last_error: job.error_message,
+        }),
         None => Ok(VectorIndexPayload::missing(provider, model)),
     }
 }
@@ -1014,6 +1024,13 @@ fn embedding_key_from_settings(settings: Option<&AppSettings>) -> Option<(String
     Some((provider.to_string(), model.to_string()))
 }
 
+fn active_embedding_key_from_settings(settings: Option<&AppSettings>) -> Option<(String, String)> {
+    let settings = settings?;
+    let provider = non_empty(settings.active_embedding_provider.as_deref())?;
+    let model = non_empty(settings.active_embedding_model.as_deref())?;
+    Some((provider.to_string(), model.to_string()))
+}
+
 fn embedding_key_from_input(input: &SettingsInput) -> Option<(String, String)> {
     let provider = non_empty(input.embedding_provider.as_deref())?;
     let model = non_empty(input.embedding_model.as_deref())?;
@@ -1263,7 +1280,14 @@ pub async fn run_ai_finder_command_payload_for_state(
     let account = mounted_account(state)
         .ok_or_else(|| AppError::Config("GitHub account is not configured".to_string()))?;
     let settings = state.controller_db.get_settings().await?;
-    run_ai_finder_command_payload(&account.db, &account.vector_db_path, settings, input).await
+    run_ai_finder_command_payload(
+        &account.db,
+        &account.vector_db_path,
+        &state.local_embedding_data_dir(),
+        settings,
+        input,
+    )
+    .await
 }
 
 fn validate_external_url(url: &str) -> AppResult<Url> {
@@ -1411,45 +1435,59 @@ async fn chat_config_from_db(db: &Db) -> AppResult<RigChatConfig> {
     rig_chat_config_from_settings(&settings)
 }
 
-async fn vector_store_from_settings(
-    settings: Option<AppSettings>,
+async fn vector_store_from_active_settings(
+    settings: Option<&AppSettings>,
     vector_db_path: &str,
+    local_embedding_data_dir: &Path,
 ) -> AppResult<Option<Arc<dyn VectorStore>>> {
-    build_vector_store_from_settings(settings.as_ref(), vector_db_path).await
+    let Some((provider, model)) = active_embedding_key_from_settings(settings) else {
+        return Ok(None);
+    };
+    let embedding_base_url = settings.and_then(|settings| {
+        settings
+            .embedding_base_url
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+    });
+    let embedding_api_key = settings.and_then(|settings| {
+        settings
+            .embedding_api_key
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+    });
+
+    build_vector_store_from_embedding_model_with_local_embedding_data_dir(
+        &provider,
+        &model,
+        embedding_base_url,
+        embedding_api_key,
+        vector_db_path,
+        local_embedding_data_dir,
+    )
+    .await
 }
 
 async fn run_ai_finder_command_payload(
     db: &Db,
     vector_db_path: &str,
+    local_embedding_data_dir: &Path,
     settings: Option<AppSettings>,
     input: AiFinderInput,
 ) -> AppResult<AiFinderPayload> {
-    guard_active_vector_index_ready(db, settings.as_ref()).await?;
-    let vector_store = vector_store_from_settings(settings, vector_db_path).await?;
+    let vector_store = vector_store_from_active_settings(
+        settings.as_ref(),
+        vector_db_path,
+        local_embedding_data_dir,
+    )
+    .await?;
 
     if let Some(vector_store) = vector_store.as_ref() {
         run_ai_finder_payload_with_vector_store(db, input, Some(vector_store.as_ref())).await
     } else {
         run_rule_based_ai_finder_payload(db, input).await
     }
-}
-
-async fn guard_active_vector_index_ready(db: &Db, settings: Option<&AppSettings>) -> AppResult<()> {
-    let Some((provider, model)) = embedding_key_from_settings(settings) else {
-        return Ok(());
-    };
-    let Some(state) = db.vector_index_state(&provider, &model).await? else {
-        return Ok(());
-    };
-    if state.status == VectorIndexStatus::Ready {
-        return Ok(());
-    }
-
-    Err(AppError::Config(format!(
-        "Active vector index is {}; vector index is {} and must finish before AI search can run",
-        state.status.as_str(),
-        state.status.as_str()
-    )))
 }
 
 async fn test_chat_model_payload(db: &Db) -> AppResult<ChatTestPayload> {

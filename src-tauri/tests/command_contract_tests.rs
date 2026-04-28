@@ -2321,12 +2321,13 @@ async fn saving_different_local_embedding_model_starts_embedding_index_job() {
     .await
     .unwrap();
 
-    assert_eq!(payload.vector_index.status, "missing");
+    assert_eq!(payload.vector_index.status, "running");
     assert_eq!(
         payload.vector_index.embedding_model.as_deref(),
         Some("intfloat/multilingual-e5-base")
     );
-    assert_eq!(payload.vector_index.total_repositories, 0);
+    assert_eq!(payload.vector_index.indexed_repositories, 0);
+    assert_eq!(payload.vector_index.total_repositories, 2);
     assert_eq!(payload.active_embedding_model, None);
 
     let job = account_db
@@ -2568,6 +2569,9 @@ async fn saving_embedding_model_with_missing_index_keeps_old_active_and_starts_j
         payload.active_embedding_model.as_deref(),
         Some("intfloat/multilingual-e5-small")
     );
+    assert_eq!(payload.vector_index.status, "running");
+    assert_eq!(payload.vector_index.indexed_repositories, 0);
+    assert_eq!(payload.vector_index.total_repositories, 2);
     let job = account_db
         .embedding_index_job("embedding-index-local-fastembed-intfloat-multilingual-e5-base")
         .await
@@ -2672,7 +2676,9 @@ async fn saving_embedding_model_starts_job_while_legacy_vector_rebuild_is_runnin
         payload.embedding_model.as_deref(),
         Some("intfloat/multilingual-e5-base")
     );
-    assert_eq!(payload.vector_index.status, "missing");
+    assert_eq!(payload.vector_index.status, "completed");
+    assert_eq!(payload.vector_index.indexed_repositories, 0);
+    assert_eq!(payload.vector_index.total_repositories, 0);
     let job = state
         .mounted_account()
         .unwrap()
@@ -2687,7 +2693,7 @@ async fn saving_embedding_model_starts_job_while_legacy_vector_rebuild_is_runnin
 }
 
 #[tokio::test]
-async fn ai_finder_rejects_when_active_vector_index_is_rebuilding() {
+async fn ai_finder_does_not_reject_when_desired_vector_index_is_rebuilding() {
     let root = unique_temp_path("ai-finder-rebuild-blocked");
     let local_embedding_data_dir = root.join("startools-data");
     write_runtime_catalog(
@@ -2743,7 +2749,7 @@ async fn ai_finder_rejects_when_active_vector_index_is_rebuilding() {
     )
     .with_local_embedding_data_dir(local_embedding_data_dir);
 
-    let error = run_ai_finder_command_payload_for_state(
+    let payload = run_ai_finder_command_payload_for_state(
         &state,
         AiFinderInput {
             query: "react dashboard".to_string(),
@@ -2752,9 +2758,10 @@ async fn ai_finder_rejects_when_active_vector_index_is_rebuilding() {
         },
     )
     .await
-    .unwrap_err();
+    .unwrap();
 
-    assert!(error.to_string().contains("vector index is rebuilding"));
+    assert_eq!(payload.search_mode, "basic");
+    assert!(payload.candidates.is_empty());
 
     let _ = fs::remove_dir_all(root);
 }
