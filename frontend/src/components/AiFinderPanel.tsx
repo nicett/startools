@@ -64,11 +64,11 @@ export function AiFinderPanel({
     [candidates, selectedCandidateId],
   );
 
-  const semanticReady = embeddingConfigured && (!localEmbeddingSelected || localEmbeddingReady);
-  const hasActiveVectorIndex = Boolean(activeEmbeddingModel);
+  const embeddingReady = embeddingConfigured && (!localEmbeddingSelected || localEmbeddingReady);
   const vectorIndexStatusReady = vectorIndexStatus === "ready" || vectorIndexStatus === "completed";
-  const vectorIndexBlocksSearch =
-    embeddingConfigured && semanticReady && !hasActiveVectorIndex && !vectorIndexStatusReady;
+  const hasSearchableVectorIndex = Boolean(activeEmbeddingModel) || vectorIndexStatusReady;
+  const semanticReady = embeddingReady && hasSearchableVectorIndex;
+  const shouldShowVectorIndexNotice = embeddingReady && !hasSearchableVectorIndex;
   const effectiveSearchMode = searchMode ?? (semanticReady ? "semantic" : "basic");
   const shouldShowNoStars =
     isRuntimeAvailable && repositoryCount === 0 && !isLoading && errorMessage === null;
@@ -136,7 +136,7 @@ export function AiFinderPanel({
           <div className="flex flex-wrap items-center gap-3">
             <button
               className="inline-flex min-h-10 items-center gap-2 rounded-md bg-primary px-4 text-sm font-medium text-primary-foreground disabled:cursor-not-allowed disabled:opacity-60"
-              disabled={isLoading || !isRuntimeAvailable || vectorIndexBlocksSearch}
+              disabled={isLoading || !isRuntimeAvailable}
               type="submit"
             >
               <Search className="h-4 w-4" />
@@ -145,7 +145,7 @@ export function AiFinderPanel({
             {!isRuntimeAvailable ? (
               <span className="text-sm text-muted-foreground">{t("finder.runtimeUnavailable")}</span>
             ) : null}
-            {vectorIndexBlocksSearch ? (
+            {shouldShowVectorIndexNotice ? (
               <span className="text-sm text-muted-foreground">
                 {t("finder.vectorIndexBlocked", {
                   status: t(`finder.vectorIndexStatus.${vectorIndexStatus}`, {

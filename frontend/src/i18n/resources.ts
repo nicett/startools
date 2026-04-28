@@ -997,7 +997,7 @@ enFinderHints["fallbackExpansionUsed"] = "English query expansion improved this 
 enFinderHints["localModelRequired"] =
   "Install a local embedding model in Settings to enable semantic retrieval. Basic retrieval stays available.";
 enFinderHints["vectorIndexBlocked"] =
-  "Vector index is {{status}}. {{progress}}";
+  "Semantic vector index is {{status}} ({{progress}}). Basic retrieval is still available.";
 enFinderHints["vectorIndexStatus"] = {
   missing: "missing",
   ready: "ready",
@@ -1013,7 +1013,7 @@ zhFinderHints["fallbackExpansionUsed"] = "英文查询扩展提升了这次中�
 zhFinderHints["localModelRequired"] =
   "\u8bf7\u5148\u5728\u8bbe\u7f6e\u4e2d\u5b89\u88c5\u672c\u5730\u5411\u91cf\u6a21\u578b\uff0c\u4ee5\u542f\u7528\u8bed\u4e49\u68c0\u7d22\u3002\u5f53\u524d\u4ecd\u53ef\u4f7f\u7528\u57fa\u7840\u68c0\u7d22\u3002";
 zhFinderHints["vectorIndexBlocked"] =
-  "\u5411\u91cf\u7d22\u5f15\u72b6\u6001\uff1a{{status}}\u3002{{progress}}";
+  "\u8bed\u4e49\u5411\u91cf\u7d22\u5f15\u72b6\u6001\uff1a{{status}}\uff08{{progress}}\uff09\u3002\u5f53\u524d\u4ecd\u53ef\u4f7f\u7528\u57fa\u7840\u68c0\u7d22\u3002";
 zhFinderHints["vectorIndexStatus"] = {
   missing: "\u672a\u5efa\u7acb",
   ready: "\u53ef\u7528",

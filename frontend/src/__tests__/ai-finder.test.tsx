@@ -82,7 +82,7 @@ test("renders compact reasons and a selected candidate evidence panel", async ()
   expect(screen.getByText("Score 92%")).toBeInTheDocument();
 });
 
-test("disables AI Finder while vector index is rebuilding", () => {
+test("keeps AI Finder available in basic mode while vector index is rebuilding", () => {
   const runFinder = vi.fn<(input: AiFinderInput) => Promise<AiFinderPayload>>();
 
   render(
@@ -99,8 +99,9 @@ test("disables AI Finder while vector index is rebuilding", () => {
     />,
   );
 
-  expect(screen.getByRole("button", { name: "Find project" })).toBeDisabled();
-  expect(screen.getByText(/Vector index is rebuilding/i)).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Find project" })).toBeEnabled();
+  expect(screen.getByText(/Basic retrieval mode/i)).toBeInTheDocument();
+  expect(screen.getByText(/Basic retrieval is still available/i)).toBeInTheDocument();
 });
 
 test("normalizes the submitted locale to the supported app locale boundary", async () => {
