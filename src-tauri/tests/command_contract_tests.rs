@@ -19,7 +19,8 @@ use startools_lib::search::ai_finder::run_ai_finder_payload;
 use startools_lib::search::local_embedding_runtime::local_embedding_cache_dir_from_data_dir;
 use startools_lib::storage::repositories::ensure_account_storage_initialized;
 use startools_lib::storage::search::{
-    EmbeddingIndexJobInput, EmbeddingIndexJobStatus, VectorIndexStateInput, VectorIndexStatus,
+    EmbeddingIndexJobInput, EmbeddingIndexJobStatus, RepoEmbeddingStatusInput,
+    RepoEmbeddingStatusKind, VectorIndexStateInput, VectorIndexStatus,
 };
 use startools_lib::storage::{
     sync_runs::{NewSyncRun, SyncRunChangePayload, SyncRunPayload, SyncTriggerSource},
@@ -2344,7 +2345,7 @@ async fn saving_different_local_embedding_model_starts_embedding_index_job() {
           AND status = 'pending'
           AND json_extract(payload_json, '$.embedding_provider') = 'local-fastembed'
           AND json_extract(payload_json, '$.embedding_model') = 'intfloat/multilingual-e5-base'
-          AND json_extract(payload_json, '$.force') = 1"#,
+          AND json_extract(payload_json, '$.force') = 0"#,
     )
     .fetch_one(account_db.pool())
     .await
@@ -2388,6 +2389,31 @@ async fn saving_embedding_model_with_completed_index_promotes_active_without_reb
         .await
         .unwrap();
     let account_db = Db::in_memory().await.unwrap();
+    let account_id = account_db.upsert_account("octo", "token").await.unwrap();
+    for github_id in [301, 302] {
+        let repository_id = account_db
+            .upsert_repository(sample_repository_input(
+                account_id, github_id, "octo", "repo",
+            ))
+            .await
+            .unwrap();
+        account_db
+            .upsert_repo_analysis(repository_id, &sample_output("Indexed repository", 90))
+            .await
+            .unwrap();
+        account_db
+            .upsert_repo_embedding_status(RepoEmbeddingStatusInput {
+                repo_id: repository_id,
+                embedding_provider: "local-fastembed".to_string(),
+                embedding_model: "intfloat/multilingual-e5-base".to_string(),
+                embedding_dim: Some(768),
+                embedding_text_hash: format!("hash-{github_id}"),
+                status: RepoEmbeddingStatusKind::Embedded,
+                error_message: None,
+            })
+            .await
+            .unwrap();
+    }
     account_db
         .upsert_embedding_index_job(EmbeddingIndexJobInput {
             id: "embedding-index-local-fastembed-intfloat-multilingual-e5-base".to_string(),

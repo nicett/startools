@@ -962,6 +962,86 @@ impl Db {
 
         Ok(count > 0)
     }
+
+    pub async fn increment_embedding_index_job_completed(
+        &self,
+        provider: &str,
+        model: &str,
+    ) -> AppResult<()> {
+        sqlx::query(
+            r#"UPDATE embedding_index_jobs
+            SET completed_count = completed_count + 1
+            WHERE embedding_provider = ?1 AND embedding_model = ?2"#,
+        )
+        .bind(provider)
+        .bind(model)
+        .execute(self.pool())
+        .await
+        .map_err(|err| {
+            AppError::Storage(format!(
+                "increment embedding index job completed for {provider}:{model}: {err}"
+            ))
+        })?;
+
+        Ok(())
+    }
+
+    pub async fn mark_embedding_index_job_completed(
+        &self,
+        provider: &str,
+        model: &str,
+    ) -> AppResult<()> {
+        sqlx::query(
+            r#"UPDATE embedding_index_jobs
+            SET status = 'completed',
+                completed_count = CASE
+                    WHEN completed_count < total_count THEN total_count
+                    ELSE completed_count
+                END,
+                finished_at = CURRENT_TIMESTAMP,
+                error_message = NULL
+            WHERE embedding_provider = ?1 AND embedding_model = ?2"#,
+        )
+        .bind(provider)
+        .bind(model)
+        .execute(self.pool())
+        .await
+        .map_err(|err| {
+            AppError::Storage(format!(
+                "mark embedding index job completed for {provider}:{model}: {err}"
+            ))
+        })?;
+
+        Ok(())
+    }
+
+    pub async fn mark_embedding_index_job_failed(
+        &self,
+        provider: &str,
+        model: &str,
+        error: &str,
+    ) -> AppResult<()> {
+        sqlx::query(
+            r#"UPDATE embedding_index_jobs
+            SET status = 'failed',
+                failed_count = failed_count + 1,
+                finished_at = CURRENT_TIMESTAMP,
+                error_message = ?3
+            WHERE embedding_provider = ?1 AND embedding_model = ?2"#,
+        )
+        .bind(provider)
+        .bind(model)
+        .bind(error)
+        .execute(self.pool())
+        .await
+        .map_err(|err| {
+            AppError::Storage(format!(
+                "mark embedding index job failed for {provider}:{model}: {err}"
+            ))
+        })?;
+
+        Ok(())
+    }
 }
 
 fn deserialize_document_kind(value: &str) -> AppResult<VectorDocumentKind> {

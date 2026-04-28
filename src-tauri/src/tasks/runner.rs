@@ -14,7 +14,10 @@ use crate::{
         build_vector_store_from_settings,
         repository_indexer::build_repository_vector_index_for_model, VectorStore,
     },
-    storage::{AppSettings, Db, RepositoryInput, StoredTask},
+    storage::{
+        search::{RepoEmbeddingStatusInput, RepoEmbeddingStatusKind},
+        AppSettings, Db, RepositoryInput, StoredTask,
+    },
 };
 
 pub trait TaskHandler: Send + Sync {
@@ -285,12 +288,26 @@ async fn run_claimed_repository_task_with_settings_db(
             if let Some((embedding_provider, embedding_model)) = vector_index_key.as_ref() {
                 db.increment_vector_index_progress(embedding_provider, embedding_model)
                     .await?;
+                db.increment_embedding_index_job_completed(embedding_provider, embedding_model)
+                    .await?;
                 if !db
                     .has_pending_or_running_vector_index_tasks(embedding_provider, embedding_model)
                     .await?
+                    && db
+                        .repo_ids_requiring_embedding(embedding_provider, embedding_model)
+                        .await?
+                        .is_empty()
                 {
                     db.mark_vector_index_ready(embedding_provider, embedding_model)
                         .await?;
+                    db.mark_embedding_index_job_completed(embedding_provider, embedding_model)
+                        .await?;
+                    promote_active_embedding_model_if_desired(
+                        settings_db,
+                        embedding_provider,
+                        embedding_model,
+                    )
+                    .await?;
                 }
             }
             Ok(TaskRunOutcome {
@@ -306,6 +323,18 @@ async fn run_claimed_repository_task_with_settings_db(
             if let Some((embedding_provider, embedding_model)) = vector_index_key.as_ref() {
                 db.mark_vector_index_failed(embedding_provider, embedding_model, &message)
                     .await?;
+                db.mark_embedding_index_job_failed(embedding_provider, embedding_model, &message)
+                    .await?;
+                db.upsert_repo_embedding_status(RepoEmbeddingStatusInput {
+                    repo_id: repository_id_from_task(&task)?,
+                    embedding_provider: embedding_provider.to_string(),
+                    embedding_model: embedding_model.to_string(),
+                    embedding_dim: None,
+                    embedding_text_hash: String::new(),
+                    status: RepoEmbeddingStatusKind::Failed,
+                    error_message: Some(message.clone()),
+                })
+                .await?;
             }
             Ok(TaskRunOutcome {
                 task_id: task.id,
@@ -315,6 +344,26 @@ async fn run_claimed_repository_task_with_settings_db(
             })
         }
     }
+}
+
+async fn promote_active_embedding_model_if_desired(
+    settings_db: &Db,
+    embedding_provider: &str,
+    embedding_model: &str,
+) -> AppResult<()> {
+    let settings = settings_db.get_settings().await?;
+    let desired_matches = settings.as_ref().is_some_and(|settings| {
+        settings.embedding_provider.as_deref() == Some(embedding_provider)
+            && settings.embedding_model.as_deref() == Some(embedding_model)
+    });
+
+    if desired_matches {
+        settings_db
+            .set_active_embedding_model(embedding_provider, embedding_model)
+            .await?;
+    }
+
+    Ok(())
 }
 
 async fn refresh_repository_metadata_for_analysis(

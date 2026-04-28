@@ -39,7 +39,7 @@ use crate::search::{
 use crate::storage::repositories::AccountRow;
 pub use crate::storage::repositories::RepositoryListInput;
 use crate::storage::repositories::{ensure_account_storage_initialized, RepositoryBrowseRow};
-use crate::storage::search::{EmbeddingIndexJobStatus, VectorIndexStatus, VectorIndexStatusRow};
+use crate::storage::search::{VectorIndexStatus, VectorIndexStatusRow};
 use crate::storage::tasks::{TaskCenterFilter, TaskCenterOverviewCounts, TaskCenterRow};
 use crate::storage::{AppSettings, Db, NewTask, SettingsInput};
 use crate::system::storage_usage::{calculate_storage_usage, StorageUsageSnapshot};
@@ -959,7 +959,14 @@ pub async fn start_embedding_index_build_payload(state: &AppState) -> AppResult<
         ));
     };
 
-    start_or_resume_embedding_index_job(&account_db, &provider, &model, None).await?;
+    let completed =
+        start_or_resume_embedding_index_job(&account_db, &provider, &model, None).await?;
+    if completed {
+        state
+            .controller_db
+            .set_active_embedding_model(&provider, &model)
+            .await?;
+    }
     load_settings_payload_for_state(state).await
 }
 
@@ -1019,19 +1026,16 @@ async fn start_or_promote_embedding_index_job(
     embedding_provider: &str,
     embedding_model: &str,
 ) -> AppResult<()> {
-    if db
-        .embedding_index_job_for_model(embedding_provider, embedding_model)
-        .await?
-        .is_some_and(|job| job.status == EmbeddingIndexJobStatus::Completed)
-    {
+    let completed =
+        start_or_resume_embedding_index_job(db, embedding_provider, embedding_model, None).await?;
+    if completed {
         state
             .controller_db
             .set_active_embedding_model(embedding_provider, embedding_model)
             .await?;
-        return Ok(());
     }
 
-    start_or_resume_embedding_index_job(db, embedding_provider, embedding_model, None).await
+    Ok(())
 }
 
 async fn list_repositories_payload_for_state(

@@ -4,7 +4,10 @@ use crate::{
     domain::{Repository, TaskKind},
     error::{AppError, AppResult},
     search::{VectorDocumentInput, VectorDocumentKind, VectorStore, VectorUpsert},
-    storage::{Db, NewTask},
+    storage::{
+        search::{RepoEmbeddingStatusInput, RepoEmbeddingStatusKind},
+        Db, NewTask,
+    },
 };
 
 pub async fn enqueue_repository_vector_index_if_needed(
@@ -48,6 +51,19 @@ pub async fn enqueue_repository_vector_index_for_model(
     let vector_doc_id =
         repository_vector_doc_id_for_model(repository.account_id, repository_id, provider, model);
     let source_text = repository_vector_source_text(&repository, &analysis.summary);
+    let embedding_text_hash = repository_embedding_text_hash(&source_text);
+    if !force {
+        if let Some(status) = db
+            .repo_embedding_status(repository_id, provider, model)
+            .await?
+        {
+            if status.status == RepoEmbeddingStatusKind::Embedded
+                && status.embedding_text_hash == embedding_text_hash
+            {
+                return Ok(false);
+            }
+        }
+    }
     if !force
         && has_current_repository_vector_document(
             db,
@@ -59,6 +75,15 @@ pub async fn enqueue_repository_vector_index_for_model(
         )
         .await?
     {
+        mark_repo_embedding_embedded(
+            db,
+            repository_id,
+            provider,
+            model,
+            embedding_text_hash,
+            None,
+        )
+        .await?;
         return Ok(false);
     }
 
@@ -122,6 +147,19 @@ pub async fn build_repository_vector_index_for_model<V: VectorStore + ?Sized>(
     let vector_doc_id =
         repository_vector_doc_id_for_model(repository.account_id, repository_id, provider, model);
     let source_text = repository_vector_source_text(&repository, &analysis.summary);
+    let embedding_text_hash = repository_embedding_text_hash(&source_text);
+    if !force {
+        if let Some(status) = db
+            .repo_embedding_status(repository_id, provider, model)
+            .await?
+        {
+            if status.status == RepoEmbeddingStatusKind::Embedded
+                && status.embedding_text_hash == embedding_text_hash
+            {
+                return Ok(());
+            }
+        }
+    }
     if !force
         && has_current_repository_vector_document(
             db,
@@ -133,6 +171,15 @@ pub async fn build_repository_vector_index_for_model<V: VectorStore + ?Sized>(
         )
         .await?
     {
+        mark_repo_embedding_embedded(
+            db,
+            repository_id,
+            provider,
+            model,
+            embedding_text_hash,
+            None,
+        )
+        .await?;
         return Ok(());
     }
 
@@ -157,7 +204,29 @@ pub async fn build_repository_vector_index_for_model<V: VectorStore + ?Sized>(
     })
     .await?;
 
+    mark_repo_embedding_embedded(
+        db,
+        repository_id,
+        provider,
+        model,
+        embedding_text_hash,
+        None,
+    )
+    .await?;
+
     Ok(())
+}
+
+pub fn repository_embedding_text_hash(source_text: &str) -> String {
+    use sha2::{Digest, Sha256};
+
+    let mut hasher = Sha256::new();
+    hasher.update(source_text.as_bytes());
+    hasher
+        .finalize()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
 }
 
 pub fn repository_vector_doc_id(account_id: i64, repository_id: i64) -> String {
@@ -265,6 +334,26 @@ async fn has_current_repository_vector_document(
             && document.vector_doc_id == vector_doc_id
             && document.source_text == source_text
     }))
+}
+
+async fn mark_repo_embedding_embedded(
+    db: &Db,
+    repository_id: i64,
+    provider: &str,
+    model: &str,
+    embedding_text_hash: String,
+    embedding_dim: Option<i64>,
+) -> AppResult<()> {
+    db.upsert_repo_embedding_status(RepoEmbeddingStatusInput {
+        repo_id: repository_id,
+        embedding_provider: provider.to_string(),
+        embedding_model: model.to_string(),
+        embedding_dim,
+        embedding_text_hash,
+        status: RepoEmbeddingStatusKind::Embedded,
+        error_message: None,
+    })
+    .await
 }
 
 fn safe_vector_doc_part(value: &str) -> String {
