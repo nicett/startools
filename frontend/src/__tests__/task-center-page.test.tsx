@@ -145,6 +145,30 @@ test("calls filter change when task center filter buttons are clicked", async ()
   expect(onFilterChange).toHaveBeenCalledWith("failed");
 });
 
+test("shows failed task actions and calls handlers", async () => {
+  const user = userEvent.setup();
+  const onRetryFailedTasks = vi.fn();
+  const onClearFailedTasks = vi.fn();
+
+  render(
+    <TaskCenterPage
+      filter="failed"
+      isLoading={false}
+      errorMessage={null}
+      payload={payload}
+      onFilterChange={vi.fn()}
+      onRetryFailedTasks={onRetryFailedTasks}
+      onClearFailedTasks={onClearFailedTasks}
+    />,
+  );
+
+  await user.click(screen.getByRole("button", { name: "Retry failed tasks" }));
+  await user.click(screen.getByRole("button", { name: "Clear failed records" }));
+
+  expect(onRetryFailedTasks).toHaveBeenCalledTimes(1);
+  expect(onClearFailedTasks).toHaveBeenCalledTimes(1);
+});
+
 test("renders loading, error, and no payload states", () => {
   const { rerender } = render(
     <TaskCenterPage

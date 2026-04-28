@@ -13,6 +13,7 @@ import { WorkspaceToolbarStatus } from "./components/WorkspaceToolbarStatus";
 import { normalizeLocale, persistLocale, type AppLocale } from "./i18n/locale";
 import {
   analyzeRepository,
+  clearFailedRepositoryTasks,
   getActivityCenter,
   getDashboard,
   getLocalEmbeddingModelInstallProgress,
@@ -26,6 +27,7 @@ import {
   openExternalUrl,
   purgeCurrentAccountAndSignOut,
   requestGitHubStarSync,
+  retryFailedRepositoryTasks,
   runAiFinder,
   saveSettings,
   signOutCurrentAccount,
@@ -134,6 +136,7 @@ export function App() {
   const [activityPayload, setActivityPayload] = useState<ActivityCenterPayload | null>(null);
   const [isActivityDrawerOpen, setIsActivityDrawerOpen] = useState(false);
   const [isTaskCenterLoading, setIsTaskCenterLoading] = useState(false);
+  const [isTaskCenterActionPending, setIsTaskCenterActionPending] = useState(false);
   const [taskCenterErrorMessage, setTaskCenterErrorMessage] = useState<string | null>(null);
   const [syncCenterPayload, setSyncCenterPayload] = useState<SyncCenterPayload | null>(null);
   const [isSyncCenterLoading, setIsSyncCenterLoading] = useState(false);
@@ -491,6 +494,39 @@ export function App() {
     setActivityPayload(payload);
     return payload;
   }, [tauriRuntime]);
+
+  const refreshTaskCenter = useCallback(async () => {
+    if (!tauriRuntime) {
+      setTaskCenterPayload(null);
+      return null;
+    }
+
+    const payload = await getTaskCenter(taskCenterFilter === "all" ? undefined : taskCenterFilter);
+    setTaskCenterPayload(payload);
+    setTaskCenterErrorMessage(null);
+    return payload;
+  }, [taskCenterFilter, tauriRuntime]);
+
+  async function handleTaskCenterMaintenance(action: "clear" | "retry") {
+    if (!tauriRuntime || isTaskCenterActionPending) {
+      return;
+    }
+
+    setIsTaskCenterActionPending(true);
+    setTaskCenterErrorMessage(null);
+    try {
+      if (action === "clear") {
+        await clearFailedRepositoryTasks();
+      } else {
+        await retryFailedRepositoryTasks();
+      }
+      await Promise.all([refreshTaskCenter(), refreshLocalState(), refreshActivityCenter()]);
+    } catch (error) {
+      setTaskCenterErrorMessage(getErrorMessage(error));
+    } finally {
+      setIsTaskCenterActionPending(false);
+    }
+  }
 
   useEffect(() => {
     if (!tauriRuntime) {
@@ -1029,9 +1065,12 @@ export function App() {
                   <TaskCenterPage
                     filter={taskCenterFilter}
                     isLoading={isTaskCenterLoading}
+                    isActionPending={isTaskCenterActionPending}
                     errorMessage={taskCenterErrorMessage}
                     payload={taskCenterPayload}
                     onFilterChange={setTaskCenterFilter}
+                    onRetryFailedTasks={() => void handleTaskCenterMaintenance("retry")}
+                    onClearFailedTasks={() => void handleTaskCenterMaintenance("clear")}
                   />
                 </section>
               ) : (

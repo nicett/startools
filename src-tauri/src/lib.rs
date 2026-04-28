@@ -114,6 +114,8 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             commands::get_dashboard,
             commands::get_task_center,
+            commands::clear_failed_repository_tasks,
+            commands::retry_failed_repository_tasks,
             commands::get_sync_center,
             commands::get_activity_center,
             commands::get_settings,

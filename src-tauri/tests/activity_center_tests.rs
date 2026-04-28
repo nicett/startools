@@ -1,9 +1,15 @@
+use serde_json::json;
 use startools_lib::{
     activity::load_activity_center_payload_for_state,
+    ai::RepoAnalysisOutput,
     app_state::{AppState, MountedAccountState},
+    domain::TaskKind,
     storage::{
-        search::{EmbeddingIndexJobInput, EmbeddingIndexJobStatus},
-        Db, RepositoryInput, SettingsInput,
+        search::{
+            EmbeddingIndexJobInput, EmbeddingIndexJobStatus, RepoEmbeddingStatusInput,
+            RepoEmbeddingStatusKind,
+        },
+        Db, NewTask, RepositoryInput, SettingsInput,
     },
 };
 
@@ -49,6 +55,26 @@ fn state_with_account(controller_db: Db, account_db: Db) -> AppState {
         "controller.sqlite",
         MountedAccountState::new(controller_db, 1, account_db, "account.sqlite", "vectors"),
     )
+}
+
+fn sample_output(summary: &str) -> RepoAnalysisOutput {
+    RepoAnalysisOutput {
+        summary: summary.to_string(),
+        domains: vec!["tooling".to_string()],
+        tech_stack: vec!["Rust".to_string()],
+        use_cases: vec!["analysis".to_string()],
+        maturity: "stable".to_string(),
+        maintenance_status: "active".to_string(),
+        learning_value: "high".to_string(),
+        quality_score: 80,
+        activity_score: 70,
+        risk_level: "low".to_string(),
+        risk_notes: vec![],
+        adoption_suggestion: "Use when relevant".to_string(),
+        alternatives_or_related: vec![],
+        recommended_for: vec!["Rust teams".to_string()],
+        not_recommended_for: vec![],
+    }
 }
 
 #[tokio::test]
@@ -113,4 +139,141 @@ async fn activity_center_reports_embedding_waiting_for_analysis() {
     assert!(item.detail.contains("Waiting for repository analysis"));
     assert_eq!(item.progress.as_ref().unwrap().completed, 0);
     assert_eq!(item.progress.as_ref().unwrap().total, 2);
+}
+
+#[tokio::test]
+async fn activity_center_keeps_repository_analysis_running_when_failures_are_not_blocking() {
+    let controller_db = Db::controller_in_memory().await.unwrap();
+    let account_db = Db::in_memory().await.unwrap();
+    let account_id = account_db.upsert_account("octo", "token").await.unwrap();
+    let repository_id = account_db
+        .upsert_repository(test_repository_input(account_id, 201))
+        .await
+        .unwrap();
+
+    let running_task_id = account_db
+        .enqueue_task(NewTask {
+            kind: TaskKind::AnalyzeRepo,
+            payload: json!({ "repository_id": repository_id }),
+        })
+        .await
+        .unwrap();
+    account_db.claim_task(running_task_id).await.unwrap();
+
+    let failed_task_id = account_db
+        .enqueue_task(NewTask {
+            kind: TaskKind::BuildRepoVectorIndex,
+            payload: json!({ "repository_id": repository_id }),
+        })
+        .await
+        .unwrap();
+    account_db.claim_task(failed_task_id).await.unwrap();
+    account_db
+        .mark_task_failed(failed_task_id, "index failed")
+        .await
+        .unwrap();
+
+    let state = state_with_account(controller_db, account_db);
+    let payload = load_activity_center_payload_for_state(&state)
+        .await
+        .unwrap();
+
+    let item = payload
+        .items
+        .iter()
+        .find(|item| item.id == "repository-analysis")
+        .unwrap();
+    assert_eq!(item.status, "running");
+    assert_eq!(item.severity, "warning");
+    assert_eq!(payload.summary.active_count, 1);
+    assert_eq!(payload.summary.failed_count, 0);
+}
+
+#[tokio::test]
+async fn activity_center_keeps_vector_index_running_when_failed_repo_is_requeued() {
+    let controller_db = Db::controller_in_memory().await.unwrap();
+    controller_db
+        .upsert_settings(SettingsInput {
+            github_client_id: None,
+            github_client_secret: None,
+            github_token: None,
+            active_account_id: None,
+            chat_provider: None,
+            chat_base_url: None,
+            chat_api_key: None,
+            chat_model: None,
+            embedding_provider: Some("local-fastembed".to_string()),
+            embedding_base_url: None,
+            embedding_api_key: None,
+            embedding_model: Some("intfloat/multilingual-e5-base".to_string()),
+            active_embedding_provider: Some("local-fastembed".to_string()),
+            active_embedding_model: Some("intfloat/multilingual-e5-small".to_string()),
+            input_price_per_million: None,
+            output_price_per_million: None,
+        })
+        .await
+        .unwrap();
+
+    let account_db = Db::in_memory().await.unwrap();
+    let account_id = account_db.upsert_account("octo", "token").await.unwrap();
+    let repository_id = account_db
+        .upsert_repository(test_repository_input(account_id, 301))
+        .await
+        .unwrap();
+    account_db
+        .upsert_repo_analysis(repository_id, &sample_output("failed then retried"))
+        .await
+        .unwrap();
+    account_db
+        .upsert_embedding_index_job(EmbeddingIndexJobInput {
+            id: "embedding-index-local-fastembed-intfloat-multilingual-e5-base".to_string(),
+            embedding_provider: "local-fastembed".to_string(),
+            embedding_model: "intfloat/multilingual-e5-base".to_string(),
+            embedding_dim: Some(768),
+            status: EmbeddingIndexJobStatus::Running,
+            total_count: 1,
+            completed_count: 0,
+            failed_count: 1,
+            error_message: Some("previous embedding failed".to_string()),
+        })
+        .await
+        .unwrap();
+    account_db
+        .upsert_repo_embedding_status(RepoEmbeddingStatusInput {
+            repo_id: repository_id,
+            embedding_provider: "local-fastembed".to_string(),
+            embedding_model: "intfloat/multilingual-e5-base".to_string(),
+            embedding_dim: Some(768),
+            embedding_text_hash: "old-hash".to_string(),
+            status: RepoEmbeddingStatusKind::Failed,
+            error_message: Some("previous embedding failed".to_string()),
+        })
+        .await
+        .unwrap();
+    account_db
+        .enqueue_task(NewTask {
+            kind: TaskKind::BuildRepoVectorIndex,
+            payload: json!({
+                "repository_id": repository_id,
+                "embedding_provider": "local-fastembed",
+                "embedding_model": "intfloat/multilingual-e5-base"
+            }),
+        })
+        .await
+        .unwrap();
+
+    let state = state_with_account(controller_db, account_db);
+    let payload = load_activity_center_payload_for_state(&state)
+        .await
+        .unwrap();
+
+    let item = payload
+        .items
+        .iter()
+        .find(|item| item.kind == "embedding_index")
+        .unwrap();
+    assert_eq!(item.status, "running");
+    assert_eq!(item.severity, "warning");
+    assert_eq!(payload.summary.active_count, 2);
+    assert_eq!(payload.summary.failed_count, 0);
 }

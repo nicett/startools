@@ -165,7 +165,7 @@ async fn append_task_item(
         .await?;
     let updated_at_ts = recent_rows.iter().map(|row| row.updated_at_ts).max();
     let (status, severity) = activity_status_from_task_overview(&overview);
-    let active_total = overview.running_count + overview.pending_count + overview.failed_count;
+    let active_total = overview.running_count + overview.pending_count;
 
     items.push(ActivityItemPayload {
         id: "repository-analysis".to_string(),
@@ -243,16 +243,15 @@ async fn append_embedding_index_item(
         .as_ref()
         .is_some_and(|job| job.status.as_str() == "completed");
 
-    let (status, severity, detail) = if job_failed || counts.failed_count > 0 {
-        (
-            "failed",
-            "error",
-            format!(
-                "{} repositories failed while building the vector index.",
-                counts.failed_count
-            ),
-        )
-    } else if counts.waiting_for_analysis_count > 0 && counts.ready_to_index_count == 0 {
+    let has_active_indexing = pending_tasks
+        || job
+            .as_ref()
+            .is_some_and(|job| matches!(job.status.as_str(), "pending" | "running"));
+
+    let (status, severity, detail) = if counts.waiting_for_analysis_count > 0
+        && counts.ready_to_index_count == 0
+        && !pending_tasks
+    {
         (
             "waiting",
             "warning",
@@ -261,15 +260,29 @@ async fn append_embedding_index_item(
                 counts.waiting_for_analysis_count
             ),
         )
-    } else if pending_tasks
-        || job
-            .as_ref()
-            .is_some_and(|job| matches!(job.status.as_str(), "pending" | "running"))
-    {
+    } else if has_active_indexing {
+        let severity = if job_failed || counts.failed_count > 0 {
+            "warning"
+        } else {
+            "info"
+        };
+        let detail = if counts.failed_count > 0 {
+            format!(
+                "Indexing repositories for {model}. {} previously failed repositories will be retried.",
+                counts.failed_count
+            )
+        } else {
+            format!("Indexing repositories for {model}.")
+        };
+        ("running", severity, detail)
+    } else if job_failed || counts.failed_count > 0 {
         (
-            "running",
-            "info",
-            format!("Indexing repositories for {model}."),
+            "failed",
+            "error",
+            format!(
+                "{} repositories failed while building the vector index.",
+                counts.failed_count
+            ),
         )
     } else if job_completed {
         (
@@ -320,10 +333,22 @@ fn activity_status_from_sync_status(status: &str) -> &str {
 fn activity_status_from_task_overview(
     overview: &TaskCenterOverviewCounts,
 ) -> (&'static str, &'static str) {
-    if overview.failed_count > 0 {
+    if overview.running_count > 0 {
+        let severity = if overview.failed_count > 0 {
+            "warning"
+        } else {
+            "info"
+        };
+        ("running", severity)
+    } else if overview.pending_count > 0 {
+        let severity = if overview.failed_count > 0 {
+            "warning"
+        } else {
+            "info"
+        };
+        ("pending", severity)
+    } else if overview.failed_count > 0 {
         ("failed", "error")
-    } else if overview.running_count > 0 {
-        ("running", "info")
     } else {
         ("pending", "info")
     }

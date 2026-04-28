@@ -844,12 +844,16 @@ enTasksObject["runtimeUnavailable"] = "Task center is available in the Tauri des
 enTasksObject["task"] = "Task";
 enTasksObject["type"] = "Task Type";
 enTasksObject["details"] = "Details";
+enTasksObject["retryFailed"] = "Retry failed tasks";
+enTasksObject["clearFailed"] = "Clear failed records";
 
 const zhTasksObject = zhTasks["tasks"] as Record<string, unknown>;
 zhTasksObject["runtimeUnavailable"] = "\u4efb\u52a1\u4e2d\u5fc3\u4ec5\u5728 Tauri \u684c\u9762\u5e94\u7528\u4e2d\u53ef\u7528\u3002";
 zhTasksObject["task"] = "任务";
 zhTasksObject["type"] = "任务类型";
 zhTasksObject["details"] = "详情";
+zhTasksObject["retryFailed"] = "\u91cd\u8bd5\u5931\u8d25\u4efb\u52a1";
+zhTasksObject["clearFailed"] = "\u6e05\u9664\u5931\u8d25\u8bb0\u5f55";
 const enApp = resources.en.translation.app as Record<string, unknown>;
 enApp["githubSyncQueuedNeedsAi"] =
   "Upserted {{repositoriesUpserted}} repositories and added {{analysisTasksEnqueued}} analysis tasks. Configure AI to run them automatically.";

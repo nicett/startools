@@ -18,6 +18,7 @@ import type {
   SyncRequestPayload,
   SyncStarsResult,
   TaskCenterFilter,
+  TaskMaintenancePayload,
   TaskCenterPayload,
 } from "../types";
 
@@ -35,6 +36,14 @@ export function getTaskCenter(filter?: TaskCenterFilter): Promise<TaskCenterPayl
       filter: filter ?? "all",
     },
   });
+}
+
+export function clearFailedRepositoryTasks(): Promise<TaskMaintenancePayload> {
+  return invoke<TaskMaintenancePayload>("clear_failed_repository_tasks");
+}
+
+export function retryFailedRepositoryTasks(): Promise<TaskMaintenancePayload> {
+  return invoke<TaskMaintenancePayload>("retry_failed_repository_tasks");
 }
 
 export function getActivityCenter(): Promise<ActivityCenterPayload> {

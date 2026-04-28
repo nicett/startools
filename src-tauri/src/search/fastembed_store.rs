@@ -178,6 +178,7 @@ pub struct FastEmbedVectorStore {
     db_path: String,
     model: EmbeddingModel,
     backend: Arc<dyn LocalEmbeddingBackend>,
+    upsert_lock: tokio::sync::Mutex<()>,
 }
 
 impl FastEmbedVectorStore {
@@ -194,6 +195,7 @@ impl FastEmbedVectorStore {
             db_path,
             model,
             backend,
+            upsert_lock: tokio::sync::Mutex::new(()),
         })
     }
 
@@ -209,6 +211,7 @@ impl FastEmbedVectorStore {
             db_path: db_path.into(),
             model,
             backend,
+            upsert_lock: tokio::sync::Mutex::new(()),
         })
     }
 
@@ -284,6 +287,7 @@ impl FastEmbedVectorStore {
     }
 
     async fn upsert_local(&self, input: VectorUpsert) -> AppResult<()> {
+        let _upsert_guard = self.upsert_lock.lock().await;
         let embedding_input = self.document_text_for_embedding(&input.text);
         let mut embeddings = self.embed_texts(vec![embedding_input]).await?;
         let embedding = embeddings.pop().ok_or_else(|| {
@@ -475,7 +479,10 @@ fn normalize_lancedb_distance(distance: f32) -> Option<f32> {
 mod tests {
     use super::*;
 
-    use std::sync::{Arc, Mutex};
+    use std::sync::{
+        atomic::{AtomicUsize, Ordering},
+        Arc, Mutex,
+    };
 
     #[derive(Debug, Default)]
     struct FakeLocalEmbeddingBackend {
@@ -506,6 +513,27 @@ mod tests {
             other => Err(AppError::Search(format!(
                 "missing fake embedding for '{other}'"
             ))),
+        }
+    }
+
+    #[derive(Default)]
+    struct ConcurrentLocalEmbeddingBackend {
+        active_calls: AtomicUsize,
+        max_active_calls: AtomicUsize,
+    }
+
+    impl LocalEmbeddingBackend for ConcurrentLocalEmbeddingBackend {
+        fn embed_texts(&self, texts: Vec<String>) -> AppResult<Vec<Vec<f64>>> {
+            let active = self.active_calls.fetch_add(1, Ordering::SeqCst) + 1;
+            self.max_active_calls.fetch_max(active, Ordering::SeqCst);
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            self.active_calls.fetch_sub(1, Ordering::SeqCst);
+            Ok(texts.into_iter().map(|_| vec![1.0, 0.0, 0.0]).collect())
+        }
+
+        #[cfg(test)]
+        fn runtime_slot_id(&self) -> usize {
+            self as *const _ as usize
         }
     }
 
@@ -602,6 +630,59 @@ mod tests {
                 "query: alpha".to_string()
             ]
         );
+
+        let _ = std::fs::remove_dir_all(&temp_lancedb_path);
+    }
+
+    #[tokio::test]
+    async fn fastembed_vector_store_serializes_concurrent_upserts_for_same_store() {
+        let temp_lancedb_path =
+            std::env::temp_dir().join(format!("startools-fastembed-test-{}", uuid::Uuid::new_v4()));
+        let backend = Arc::new(ConcurrentLocalEmbeddingBackend::default());
+        let store = Arc::new(
+            FastEmbedVectorStore::with_backend(
+                temp_lancedb_path.to_string_lossy().into_owned(),
+                VectorStoreConfig {
+                    provider: "local-fastembed".to_string(),
+                    base_url: None,
+                    api_key: String::new(),
+                    model: "intfloat/multilingual-e5-small".to_string(),
+                },
+                backend.clone(),
+            )
+            .unwrap(),
+        );
+
+        let first_store = Arc::clone(&store);
+        let second_store = Arc::clone(&store);
+        let (first, second) = tokio::join!(
+            async move {
+                first_store
+                    .upsert_text(VectorUpsert {
+                        vector_doc_id: "doc-alpha".to_string(),
+                        text: "alpha document".to_string(),
+                        entity_type: "repository".to_string(),
+                        entity_id: 1,
+                        document_kind: "summary".to_string(),
+                    })
+                    .await
+            },
+            async move {
+                second_store
+                    .upsert_text(VectorUpsert {
+                        vector_doc_id: "doc-beta".to_string(),
+                        text: "beta document".to_string(),
+                        entity_type: "repository".to_string(),
+                        entity_id: 2,
+                        document_kind: "summary".to_string(),
+                    })
+                    .await
+            }
+        );
+
+        first.unwrap();
+        second.unwrap();
+        assert_eq!(backend.max_active_calls.load(Ordering::SeqCst), 1);
 
         let _ = std::fs::remove_dir_all(&temp_lancedb_path);
     }

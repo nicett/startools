@@ -571,6 +571,68 @@ impl Db {
         Ok(count > 0)
     }
 
+    pub async fn clear_failed_repository_tasks(&self, account_id: i64) -> AppResult<u64> {
+        let result = sqlx::query(
+            r#"DELETE FROM tasks
+            WHERE status = 'failed'
+              AND kind IN ('analyze_repo', 'build_repo_vector_index')
+              AND id IN (
+                SELECT t.id
+                FROM tasks t
+                INNER JOIN repositories r
+                    ON r.id = CASE
+                        WHEN json_valid(t.payload_json) THEN CAST(json_extract(t.payload_json, '$.repository_id') AS INTEGER)
+                        ELSE NULL
+                    END
+                WHERE r.account_id = ?1
+              )"#,
+        )
+        .bind(account_id)
+        .execute(self.pool())
+        .await
+        .map_err(|err| {
+            AppError::Storage(format!(
+                "clear failed repository tasks for account {account_id}: {err}"
+            ))
+        })?;
+
+        Ok(result.rows_affected())
+    }
+
+    pub async fn retry_failed_repository_tasks(&self, account_id: i64) -> AppResult<u64> {
+        let result = sqlx::query(
+            r#"UPDATE tasks
+            SET status = 'pending',
+                started_at = NULL,
+                completed_at = NULL,
+                last_error = NULL,
+                updated_at = CURRENT_TIMESTAMP,
+                updated_at_ts = unixepoch()
+            WHERE status = 'failed'
+              AND kind IN ('analyze_repo', 'build_repo_vector_index')
+              AND id IN (
+                SELECT t.id
+                FROM tasks t
+                INNER JOIN repositories r
+                    ON r.id = CASE
+                        WHEN json_valid(t.payload_json) THEN CAST(json_extract(t.payload_json, '$.repository_id') AS INTEGER)
+                        ELSE NULL
+                    END
+                WHERE r.account_id = ?1
+              )"#,
+        )
+        .bind(account_id)
+        .execute(self.pool())
+        .await
+        .map_err(|err| {
+            AppError::Storage(format!(
+                "retry failed repository tasks for account {account_id}: {err}"
+            ))
+        })?;
+
+        Ok(result.rows_affected())
+    }
+
     pub async fn mark_task_succeeded(&self, id: i64) -> AppResult<()> {
         let result = sqlx::query(
             r#"UPDATE tasks

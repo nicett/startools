@@ -297,6 +297,137 @@ async fn task_center_failed_filter_returns_failed_items_and_labels() {
 }
 
 #[tokio::test]
+async fn failed_repository_tasks_can_be_cleared_for_current_account_only() {
+    let db = Db::in_memory().await.unwrap();
+    let account_id = db.upsert_account("octo", "token").await.unwrap();
+    let other_account_id = db.upsert_account("other", "token").await.unwrap();
+    let repository_id = db
+        .upsert_repository(sample_repository_input(
+            account_id,
+            101,
+            "octo",
+            "startools",
+        ))
+        .await
+        .unwrap();
+    let other_repository_id = db
+        .upsert_repository(sample_repository_input(
+            other_account_id,
+            202,
+            "other",
+            "repo",
+        ))
+        .await
+        .unwrap();
+
+    let failed_task_id = db
+        .enqueue_task(NewTask {
+            kind: TaskKind::AnalyzeRepo,
+            payload: json!({ "repository_id": repository_id }),
+        })
+        .await
+        .unwrap();
+    db.claim_task(failed_task_id).await.unwrap();
+    db.mark_task_failed(failed_task_id, "repo analysis failed")
+        .await
+        .unwrap();
+
+    let other_failed_task_id = db
+        .enqueue_task(NewTask {
+            kind: TaskKind::BuildRepoVectorIndex,
+            payload: json!({ "repository_id": other_repository_id }),
+        })
+        .await
+        .unwrap();
+    db.claim_task(other_failed_task_id).await.unwrap();
+    db.mark_task_failed(other_failed_task_id, "other repo index failed")
+        .await
+        .unwrap();
+
+    let sync_failed_task_id = db
+        .enqueue_task(NewTask {
+            kind: TaskKind::SyncStars,
+            payload: json!({}),
+        })
+        .await
+        .unwrap();
+    db.claim_task(sync_failed_task_id).await.unwrap();
+    db.mark_task_failed(sync_failed_task_id, "sync failed")
+        .await
+        .unwrap();
+
+    let affected = db.clear_failed_repository_tasks(account_id).await.unwrap();
+
+    assert_eq!(affected, 1);
+    assert!(db.get_task(failed_task_id).await.unwrap().is_none());
+    assert!(db.get_task(other_failed_task_id).await.unwrap().is_some());
+    assert!(db.get_task(sync_failed_task_id).await.unwrap().is_some());
+}
+
+#[tokio::test]
+async fn failed_repository_tasks_can_be_retried_for_current_account_only() {
+    let db = Db::in_memory().await.unwrap();
+    let account_id = db.upsert_account("octo", "token").await.unwrap();
+    let other_account_id = db.upsert_account("other", "token").await.unwrap();
+    let repository_id = db
+        .upsert_repository(sample_repository_input(
+            account_id,
+            101,
+            "octo",
+            "startools",
+        ))
+        .await
+        .unwrap();
+    let other_repository_id = db
+        .upsert_repository(sample_repository_input(
+            other_account_id,
+            202,
+            "other",
+            "repo",
+        ))
+        .await
+        .unwrap();
+
+    let failed_task_id = db
+        .enqueue_task(NewTask {
+            kind: TaskKind::BuildRepoVectorIndex,
+            payload: json!({ "repository_id": repository_id }),
+        })
+        .await
+        .unwrap();
+    db.claim_task(failed_task_id).await.unwrap();
+    db.mark_task_failed(failed_task_id, "repo index failed")
+        .await
+        .unwrap();
+
+    let other_failed_task_id = db
+        .enqueue_task(NewTask {
+            kind: TaskKind::AnalyzeRepo,
+            payload: json!({ "repository_id": other_repository_id }),
+        })
+        .await
+        .unwrap();
+    db.claim_task(other_failed_task_id).await.unwrap();
+    db.mark_task_failed(other_failed_task_id, "other repo analysis failed")
+        .await
+        .unwrap();
+
+    let affected = db.retry_failed_repository_tasks(account_id).await.unwrap();
+
+    assert_eq!(affected, 1);
+    let retried = db.get_task(failed_task_id).await.unwrap().unwrap();
+    assert_eq!(retried.status, TaskStatus::Pending);
+    assert_eq!(retried.retry_count, 1);
+    assert_eq!(retried.last_error, None);
+    let other = db.get_task(other_failed_task_id).await.unwrap().unwrap();
+    assert_eq!(other.status, TaskStatus::Failed);
+    assert_eq!(
+        other.last_error.as_deref(),
+        Some("other repo analysis failed")
+    );
+}
+
+#[tokio::test]
 async fn task_center_labels_non_core_task_kinds_without_leaking_internal_names() {
     let db = Db::in_memory().await.unwrap();
     let account_id = db.upsert_account("octo", "token").await.unwrap();

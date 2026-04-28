@@ -8,9 +8,12 @@ import type { TaskCenterFilter, TaskCenterPayload } from "../types";
 interface TaskCenterPageProps {
   filter: TaskCenterFilter;
   isLoading: boolean;
+  isActionPending?: boolean;
   errorMessage?: string | null;
   payload: TaskCenterPayload | null;
   onFilterChange: (filter: TaskCenterFilter) => void;
+  onRetryFailedTasks?: () => void;
+  onClearFailedTasks?: () => void;
 }
 
 const filterButtonClassName =
@@ -19,9 +22,12 @@ const filterButtonClassName =
 export function TaskCenterPage({
   filter,
   isLoading,
+  isActionPending = false,
   errorMessage = null,
   payload,
   onFilterChange,
+  onRetryFailedTasks,
+  onClearFailedTasks,
 }: TaskCenterPageProps) {
   const { i18n, t } = useTranslation();
   const currentLocale = normalizeLocale(i18n.language);
@@ -56,20 +62,46 @@ export function TaskCenterPage({
         ) : null}
       </header>
 
-      <div className="flex flex-wrap items-center gap-2">
-        {filterOptions.map((option) => (
-          <button
-            key={option.value}
-            aria-pressed={filter === option.value}
-            className={`${filterButtonClassName} ${
-              filter === option.value ? "border-foreground bg-muted" : "bg-background"
-            }`}
-            onClick={() => onFilterChange(option.value)}
-            type="button"
-          >
-            {option.label}
-          </button>
-        ))}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex flex-wrap items-center gap-2">
+          {filterOptions.map((option) => (
+            <button
+              key={option.value}
+              aria-pressed={filter === option.value}
+              className={`${filterButtonClassName} ${
+                filter === option.value ? "border-foreground bg-muted" : "bg-background"
+              }`}
+              onClick={() => onFilterChange(option.value)}
+              type="button"
+            >
+              {option.label}
+            </button>
+          ))}
+        </div>
+        {filter === "failed" && payload && payload.overview.failed_count > 0 ? (
+          <div className="flex flex-wrap items-center gap-2">
+            {onRetryFailedTasks ? (
+              <button
+                className={`${filterButtonClassName} bg-background`}
+                disabled={isActionPending}
+                onClick={onRetryFailedTasks}
+                type="button"
+              >
+                {t("tasks.retryFailed")}
+              </button>
+            ) : null}
+            {onClearFailedTasks ? (
+              <button
+                className={`${filterButtonClassName} border-red-200 bg-red-50 text-red-700 hover:bg-red-100`}
+                disabled={isActionPending}
+                onClick={onClearFailedTasks}
+                type="button"
+              >
+                {t("tasks.clearFailed")}
+              </button>
+            ) : null}
+          </div>
+        ) : null}
       </div>
 
       {isLoading ? <p className="text-sm text-muted-foreground">{t("tasks.loading")}</p> : null}

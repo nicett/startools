@@ -15,6 +15,12 @@ export function ActivityIndicator({ payload, onOpenActivityCenter }: ActivityInd
   const primaryLabel = payload?.summary.primary_label ?? t("activity.idle");
   const primaryProgress = payload?.summary.primary_progress;
   const hasAttention = activeCount > 0 || failedCount > 0;
+  const toneClassName =
+    failedCount > 0 && activeCount === 0
+      ? "border-red-300 bg-red-50 text-red-700"
+      : failedCount > 0
+        ? "border-amber-300 bg-amber-50 text-amber-700"
+        : "bg-background/70";
   const progressPercent = primaryProgress
     ? Math.min(100, Math.floor((primaryProgress.completed / Math.max(primaryProgress.total, 1)) * 100))
     : 0;
@@ -22,9 +28,7 @@ export function ActivityIndicator({ payload, onOpenActivityCenter }: ActivityInd
   return (
     <button
       aria-label={t("activity.open")}
-      className={`grid min-h-9 w-full min-w-[13rem] gap-1 rounded-md border px-3 py-2 text-left text-xs transition-colors hover:bg-background/80 sm:w-auto ${
-        failedCount > 0 ? "border-red-300 bg-red-50 text-red-700" : "bg-background/70"
-      }`}
+      className={`grid min-h-9 w-full min-w-[13rem] gap-1 rounded-md border px-3 py-2 text-left text-xs transition-colors hover:bg-background/80 sm:w-auto ${toneClassName}`}
       onClick={onOpenActivityCenter}
       type="button"
     >
@@ -40,8 +44,12 @@ export function ActivityIndicator({ payload, onOpenActivityCenter }: ActivityInd
         <span className="shrink-0 text-muted-foreground">
           {hasAttention ? (
             <span className="inline-flex items-center gap-2">
-              <span>{t("activity.activeCount", { count: activeCount })}</span>
-              <span>{t("activity.failedCount", { count: failedCount })}</span>
+              {activeCount > 0 ? (
+                <span>{t("activity.activeCount", { count: activeCount })}</span>
+              ) : null}
+              {failedCount > 0 ? (
+                <span>{t("activity.failedCount", { count: failedCount })}</span>
+              ) : null}
             </span>
           ) : (
             t("activity.none")

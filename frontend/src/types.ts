@@ -61,6 +61,10 @@ export interface TaskCenterPayload {
   items: TaskCenterItem[];
 }
 
+export interface TaskMaintenancePayload {
+  affected_count: number;
+}
+
 export type ActivityStatus = "idle" | "pending" | "running" | "waiting" | "completed" | "failed";
 export type ActivityKind = "sync" | "analysis" | "embedding_index" | "model_download";
 export type ActivitySeverity = "info" | "success" | "warning" | "error";

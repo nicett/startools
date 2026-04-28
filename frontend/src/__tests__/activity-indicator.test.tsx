@@ -55,3 +55,42 @@ test("opens activity drawer from indicator", async () => {
 
   expect(onOpenActivityCenter).toHaveBeenCalledTimes(1);
 });
+
+test("hides the failed count when only active work needs attention", () => {
+  render(
+    <ActivityIndicator
+      payload={{
+        ...payload,
+        summary: {
+          ...payload.summary,
+          active_count: 1,
+          failed_count: 0,
+        },
+      }}
+      onOpenActivityCenter={vi.fn()}
+    />,
+  );
+
+  expect(screen.getByText("1 active")).toBeInTheDocument();
+  expect(screen.queryByText("0 failed")).not.toBeInTheDocument();
+});
+
+test("uses warning styling instead of error styling when failures coexist with active work", () => {
+  render(
+    <ActivityIndicator
+      payload={{
+        ...payload,
+        summary: {
+          ...payload.summary,
+          active_count: 1,
+          failed_count: 1,
+        },
+      }}
+      onOpenActivityCenter={vi.fn()}
+    />,
+  );
+
+  const button = screen.getByRole("button", { name: /background activity/i });
+  expect(button).toHaveClass("border-amber-300");
+  expect(button).not.toHaveClass("border-red-300");
+});

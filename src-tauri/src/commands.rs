@@ -185,6 +185,11 @@ pub struct TaskCenterPayload {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TaskMaintenancePayload {
+    pub affected_count: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SyncCenterPayload {
     pub current: Option<crate::storage::sync_runs::SyncRunPayload>,
     pub latest: Option<crate::storage::sync_runs::SyncRunPayload>,
@@ -1246,6 +1251,30 @@ async fn get_task_center_payload_for_state(
     })
 }
 
+async fn clear_failed_repository_tasks_payload_for_state(
+    state: &AppState,
+) -> AppResult<TaskMaintenancePayload> {
+    let account = mounted_account(state)
+        .ok_or_else(|| AppError::Config("GitHub account is not configured".to_string()))?;
+    let affected_count = account
+        .db
+        .clear_failed_repository_tasks(account.account_id)
+        .await?;
+    Ok(TaskMaintenancePayload { affected_count })
+}
+
+async fn retry_failed_repository_tasks_payload_for_state(
+    state: &AppState,
+) -> AppResult<TaskMaintenancePayload> {
+    let account = mounted_account(state)
+        .ok_or_else(|| AppError::Config("GitHub account is not configured".to_string()))?;
+    let affected_count = account
+        .db
+        .retry_failed_repository_tasks(account.account_id)
+        .await?;
+    Ok(TaskMaintenancePayload { affected_count })
+}
+
 async fn load_sync_center_payload_for_state(state: &AppState) -> AppResult<SyncCenterPayload> {
     let Some(account_db) = mounted_account(state).map(|account| account.db) else {
         return Ok(SyncCenterPayload {
@@ -2059,6 +2088,24 @@ pub async fn get_task_center(
     get_task_center_payload_for_state(&state, input)
         .await
         .map_err(|error| sanitize_command_error(error, "Failed to load task center"))
+}
+
+#[tauri::command]
+pub async fn clear_failed_repository_tasks(
+    state: State<'_, AppState>,
+) -> Result<TaskMaintenancePayload, CommandError> {
+    clear_failed_repository_tasks_payload_for_state(&state)
+        .await
+        .map_err(|error| sanitize_command_error(error, "Failed to clear failed tasks"))
+}
+
+#[tauri::command]
+pub async fn retry_failed_repository_tasks(
+    state: State<'_, AppState>,
+) -> Result<TaskMaintenancePayload, CommandError> {
+    retry_failed_repository_tasks_payload_for_state(&state)
+        .await
+        .map_err(|error| sanitize_command_error(error, "Failed to retry failed tasks"))
 }
 
 #[tauri::command]
