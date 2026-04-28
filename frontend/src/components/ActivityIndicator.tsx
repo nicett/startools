@@ -13,7 +13,7 @@ export function ActivityIndicator({ payload, onOpenActivityCenter }: ActivityInd
   const activeCount = payload?.summary.active_count ?? 0;
   const failedCount = payload?.summary.failed_count ?? 0;
   const primaryLabel = payload?.summary.primary_label ?? t("activity.idle");
-  const primaryProgress = payload?.summary.primary_progress;
+  const primaryProgress = activeCount > 0 ? payload?.summary.primary_progress : null;
   const hasAttention = activeCount > 0 || failedCount > 0;
   const toneClassName =
     failedCount > 0 && activeCount === 0

@@ -94,3 +94,27 @@ test("uses warning styling instead of error styling when failures coexist with a
   expect(button).toHaveClass("border-amber-300");
   expect(button).not.toHaveClass("border-red-300");
 });
+
+test("hides primary progress when there are only failed records and no active work", () => {
+  render(
+    <ActivityIndicator
+      payload={{
+        ...payload,
+        summary: {
+          ...payload.summary,
+          active_count: 0,
+          failed_count: 1,
+          primary_progress: {
+            completed: 1415,
+            total: 1415,
+            label: "1415 recent completed, 0 active",
+          },
+        },
+      }}
+      onOpenActivityCenter={vi.fn()}
+    />,
+  );
+
+  expect(screen.getByText("1 failed")).toBeInTheDocument();
+  expect(screen.queryByText("1415 recent completed, 0 active")).not.toBeInTheDocument();
+});
