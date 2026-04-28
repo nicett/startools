@@ -95,6 +95,8 @@ async fn seeded_db() -> Db {
         embedding_base_url: None,
         embedding_api_key: None,
         embedding_model: None,
+        active_embedding_provider: None,
+        active_embedding_model: None,
         input_price_per_million: None,
         output_price_per_million: None,
     })
@@ -392,6 +394,8 @@ async fn ai_finder_ignores_semantic_hits_for_other_accounts() {
         embedding_base_url: None,
         embedding_api_key: None,
         embedding_model: None,
+        active_embedding_provider: None,
+        active_embedding_model: None,
         input_price_per_million: None,
         output_price_per_million: None,
     })

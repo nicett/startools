@@ -8,13 +8,15 @@ import type {
   AiFinderInput,
   AiFinderPayload,
   AiFinderReasonGroup,
+  VectorIndexStatus,
 } from "../types";
 
 interface AiFinderPanelProps {
   embeddingConfigured: boolean;
   localEmbeddingReady?: boolean;
   localEmbeddingSelected?: boolean;
-  vectorIndexStatus?: "missing" | "ready" | "rebuilding" | "failed";
+  activeEmbeddingModel?: string | null;
+  vectorIndexStatus?: VectorIndexStatus;
   vectorIndexLabel?: string;
   isRuntimeAvailable: boolean;
   repositoryCount: number;
@@ -26,6 +28,7 @@ export function AiFinderPanel({
   embeddingConfigured,
   localEmbeddingReady = false,
   localEmbeddingSelected = false,
+  activeEmbeddingModel = null,
   vectorIndexStatus = "ready",
   vectorIndexLabel,
   isRuntimeAvailable,
@@ -62,8 +65,10 @@ export function AiFinderPanel({
   );
 
   const semanticReady = embeddingConfigured && (!localEmbeddingSelected || localEmbeddingReady);
+  const hasActiveVectorIndex = Boolean(activeEmbeddingModel);
+  const vectorIndexStatusReady = vectorIndexStatus === "ready" || vectorIndexStatus === "completed";
   const vectorIndexBlocksSearch =
-    embeddingConfigured && semanticReady && vectorIndexStatus !== "ready";
+    embeddingConfigured && semanticReady && !hasActiveVectorIndex && !vectorIndexStatusReady;
   const effectiveSearchMode = searchMode ?? (semanticReady ? "semantic" : "basic");
   const shouldShowNoStars =
     isRuntimeAvailable && repositoryCount === 0 && !isLoading && errorMessage === null;

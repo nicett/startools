@@ -13,6 +13,8 @@ pub mod tasks;
 use std::fs;
 
 use app_state::{AppState, MountedAccountState};
+use error::AppResult;
+use search::embedding_index_job::start_or_resume_embedding_index_job;
 use tasks::runner::spawn_repository_task_worker;
 use tauri::Manager;
 
@@ -86,12 +88,14 @@ pub fn run() {
                     controller_db_path.to_string_lossy().into_owned(),
                 )
             };
-            spawn_repository_task_worker(state.clone());
             let startup_state = state.clone();
             tauri::async_runtime::spawn(async move {
                 if let Some(account) = startup_state.mounted_account() {
                     if let Err(error) = account.sync_supervisor.recover_interrupted_runs().await {
                         eprintln!("recover sync runs failed: {error}");
+                    }
+                    if let Err(error) = recover_embedding_index_jobs(&startup_state).await {
+                        eprintln!("recover embedding index jobs failed: {error}");
                     }
                     if let Err(error) = account
                         .sync_supervisor
@@ -101,6 +105,7 @@ pub fn run() {
                         eprintln!("startup sync request skipped: {error}");
                     }
                 }
+                spawn_repository_task_worker(startup_state);
             });
             app.manage(state);
             Ok(())
@@ -113,6 +118,7 @@ pub fn run() {
             commands::get_local_embedding_models,
             commands::get_local_embedding_model_install_progress,
             commands::save_settings,
+            commands::start_embedding_index_build,
             commands::start_github_login,
             commands::sign_out_current_account,
             commands::request_github_star_sync,
@@ -130,4 +136,51 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
+}
+
+async fn recover_embedding_index_jobs(state: &AppState) -> AppResult<()> {
+    let Some(account) = state.mounted_account() else {
+        return Ok(());
+    };
+
+    let jobs = account.db.resumable_embedding_index_jobs().await?;
+    for job in jobs {
+        let completed = start_or_resume_embedding_index_job(
+            &account.db,
+            &job.embedding_provider,
+            &job.embedding_model,
+            job.embedding_dim,
+        )
+        .await?;
+        if completed {
+            promote_active_embedding_model_if_desired(
+                &state.controller_db,
+                &job.embedding_provider,
+                &job.embedding_model,
+            )
+            .await?;
+        }
+    }
+
+    Ok(())
+}
+
+async fn promote_active_embedding_model_if_desired(
+    settings_db: &storage::Db,
+    embedding_provider: &str,
+    embedding_model: &str,
+) -> AppResult<()> {
+    let settings = settings_db.get_settings().await?;
+    let desired_matches = settings.as_ref().is_some_and(|settings| {
+        settings.embedding_provider.as_deref() == Some(embedding_provider)
+            && settings.embedding_model.as_deref() == Some(embedding_model)
+    });
+
+    if desired_matches {
+        settings_db
+            .set_active_embedding_model(embedding_provider, embedding_model)
+            .await?;
+    }
+
+    Ok(())
 }

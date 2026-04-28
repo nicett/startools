@@ -133,6 +133,8 @@ async fn bootstrap_migration_seeds_controller_state_from_legacy_account_storage(
             embedding_base_url: Some("https://api.openai.com/v1".to_string()),
             embedding_api_key: Some("embed-key".to_string()),
             embedding_model: Some("text-embedding-3-small".to_string()),
+            active_embedding_provider: None,
+            active_embedding_model: None,
             input_price_per_million: Some(1.2),
             output_price_per_million: Some(2.4),
         })

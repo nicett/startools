@@ -2,7 +2,7 @@
 name = "startools"
 version = "0.1.0"
 description = "StarTools"
-authors = ["developer"]
+authors = ["nicett"]
 license = ""
 repository = ""
 default-run = "startools"

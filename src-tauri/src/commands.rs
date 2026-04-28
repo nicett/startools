@@ -1,5 +1,5 @@
 use serde::{Deserialize, Serialize};
-use std::sync::Arc;
+use std::{path::Path, sync::Arc};
 use tauri::{AppHandle, Manager, State};
 use tauri_plugin_opener::OpenerExt;
 use tokio::{
@@ -32,14 +32,14 @@ use crate::search::{
         run_ai_finder_payload as run_rule_based_ai_finder_payload,
         run_ai_finder_payload_with_vector_store,
     },
-    build_vector_store_from_settings,
-    repository_indexer::enqueue_repository_vector_index_for_model,
+    build_vector_store_from_embedding_model_with_local_embedding_data_dir,
+    embedding_index_job::start_or_resume_embedding_index_job,
     VectorStore,
 };
 use crate::storage::repositories::AccountRow;
 pub use crate::storage::repositories::RepositoryListInput;
 use crate::storage::repositories::{ensure_account_storage_initialized, RepositoryBrowseRow};
-use crate::storage::search::{VectorIndexStateInput, VectorIndexStatus, VectorIndexStatusRow};
+use crate::storage::search::{VectorIndexStatus, VectorIndexStatusRow};
 use crate::storage::tasks::{TaskCenterFilter, TaskCenterOverviewCounts, TaskCenterRow};
 use crate::storage::{AppSettings, Db, NewTask, SettingsInput};
 use crate::system::storage_usage::{calculate_storage_usage, StorageUsageSnapshot};
@@ -83,6 +83,8 @@ pub struct SettingsPayload {
     pub embedding_configured: bool,
     pub local_embedding_ready: bool,
     pub embedding_base_url: Option<String>,
+    pub active_embedding_provider: Option<String>,
+    pub active_embedding_model: Option<String>,
     pub input_price_per_million: Option<f64>,
     pub output_price_per_million: Option<f64>,
     pub local_credentials_notice: String,
@@ -301,6 +303,8 @@ impl SettingsPayload {
             embedding_configured: false,
             local_embedding_ready: false,
             embedding_base_url: None,
+            active_embedding_provider: None,
+            active_embedding_model: None,
             input_price_per_million: None,
             output_price_per_million: None,
             local_credentials_notice: "Credentials are stored locally on this machine and are not uploaded to an application backend.".to_string(),
@@ -530,6 +534,8 @@ async fn build_settings_payload(
                 embedding_configured,
                 local_embedding_ready,
                 embedding_base_url: settings.embedding_base_url,
+                active_embedding_provider: settings.active_embedding_provider,
+                active_embedding_model: settings.active_embedding_model,
                 input_price_per_million: settings.input_price_per_million,
                 output_price_per_million: settings.output_price_per_million,
                 local_credentials_notice: SettingsPayload::empty().local_credentials_notice,
@@ -557,8 +563,18 @@ async fn vector_index_payload_for_settings(
         return Ok(VectorIndexPayload::missing(provider, model));
     };
 
-    match db.vector_index_state(provider_ref, model_ref).await? {
-        Some(row) => Ok(VectorIndexPayload::from(row)),
+    match db
+        .embedding_index_job_for_model(provider_ref, model_ref)
+        .await?
+    {
+        Some(job) => Ok(VectorIndexPayload {
+            status: job.status.as_str().to_string(),
+            embedding_provider: Some(job.embedding_provider),
+            embedding_model: Some(job.embedding_model),
+            indexed_repositories: job.completed_count,
+            total_repositories: job.total_count,
+            last_error: job.error_message,
+        }),
         None => Ok(VectorIndexPayload::missing(provider, model)),
     }
 }
@@ -939,6 +955,31 @@ pub async fn purge_current_account_and_sign_out_payload(
     load_settings_payload_for_state(state).await
 }
 
+pub async fn start_embedding_index_build_payload(state: &AppState) -> AppResult<SettingsPayload> {
+    let _ = current_account_required_from_controller(state).await?;
+    let account_db = account_db_required(state)?;
+    let settings = state
+        .controller_db
+        .get_settings()
+        .await?
+        .ok_or_else(|| AppError::Config("Embedding model is not configured".to_string()))?;
+    let Some((provider, model)) = embedding_key_from_settings(Some(&settings)) else {
+        return Err(AppError::Config(
+            "Embedding model is not configured".to_string(),
+        ));
+    };
+
+    let completed =
+        start_or_resume_embedding_index_job(&account_db, &provider, &model, None).await?;
+    if completed {
+        state
+            .controller_db
+            .set_active_embedding_model(&provider, &model)
+            .await?;
+    }
+    load_settings_payload_for_state(state).await
+}
+
 pub async fn save_settings_payload_for_state(
     state: &AppState,
     input: SettingsInput,
@@ -954,22 +995,11 @@ pub async fn save_settings_payload_for_state(
     let mounted = mounted_account(state);
     let target_embedding = embedding_key_from_input(&merged);
 
-    if embedding_changed {
-        if let Some(account) = mounted.as_ref() {
-            if account.db.has_rebuilding_vector_index().await? {
-                return Err(AppError::Config(
-                    "Cannot change embedding model while vector index rebuild is running"
-                        .to_string(),
-                ));
-            }
-        }
-    }
-
     state.controller_db.upsert_settings(merged).await?;
 
     if embedding_changed {
         if let (Some(account), Some((provider, model))) = (mounted.as_ref(), target_embedding) {
-            start_vector_index_rebuild(&account.db, &provider, &model).await?;
+            start_or_promote_embedding_index_job(state, &account.db, &provider, &model).await?;
         }
     }
 
@@ -994,66 +1024,35 @@ fn embedding_key_from_settings(settings: Option<&AppSettings>) -> Option<(String
     Some((provider.to_string(), model.to_string()))
 }
 
+fn active_embedding_key_from_settings(settings: Option<&AppSettings>) -> Option<(String, String)> {
+    let settings = settings?;
+    let provider = non_empty(settings.active_embedding_provider.as_deref())?;
+    let model = non_empty(settings.active_embedding_model.as_deref())?;
+    Some((provider.to_string(), model.to_string()))
+}
+
 fn embedding_key_from_input(input: &SettingsInput) -> Option<(String, String)> {
     let provider = non_empty(input.embedding_provider.as_deref())?;
     let model = non_empty(input.embedding_model.as_deref())?;
     Some((provider.to_string(), model.to_string()))
 }
 
-async fn start_vector_index_rebuild(
+async fn start_or_promote_embedding_index_job(
+    state: &AppState,
     db: &Db,
     embedding_provider: &str,
     embedding_model: &str,
 ) -> AppResult<()> {
-    let repository_ids = analyzed_repository_ids(db).await?;
-    db.delete_vector_documents_for_model(embedding_provider, embedding_model)
-        .await?;
-
-    if repository_ids.is_empty() {
-        db.upsert_vector_index_state(VectorIndexStateInput {
-            embedding_provider: embedding_provider.to_string(),
-            embedding_model: embedding_model.to_string(),
-            status: VectorIndexStatus::Ready,
-            total_repositories: 0,
-            indexed_repositories: 0,
-            last_error: None,
-        })
-        .await?;
-        return Ok(());
-    }
-
-    db.upsert_vector_index_state(VectorIndexStateInput {
-        embedding_provider: embedding_provider.to_string(),
-        embedding_model: embedding_model.to_string(),
-        status: VectorIndexStatus::Rebuilding,
-        total_repositories: repository_ids.len() as i64,
-        indexed_repositories: 0,
-        last_error: None,
-    })
-    .await?;
-
-    for repository_id in repository_ids {
-        enqueue_repository_vector_index_for_model(
-            db,
-            repository_id,
-            embedding_provider,
-            embedding_model,
-            true,
-        )
-        .await?;
+    let completed =
+        start_or_resume_embedding_index_job(db, embedding_provider, embedding_model, None).await?;
+    if completed {
+        state
+            .controller_db
+            .set_active_embedding_model(embedding_provider, embedding_model)
+            .await?;
     }
 
     Ok(())
-}
-
-async fn analyzed_repository_ids(db: &Db) -> AppResult<Vec<i64>> {
-    sqlx::query_as::<_, (i64,)>(
-        "SELECT repository_id FROM repo_analyses ORDER BY repository_id ASC",
-    )
-    .fetch_all(db.pool())
-    .await
-    .map_err(|err| AppError::Storage(format!("list analyzed repositories: {err}")))
-    .map(|rows| rows.into_iter().map(|(id,)| id).collect())
 }
 
 async fn list_repositories_payload_for_state(
@@ -1281,7 +1280,14 @@ pub async fn run_ai_finder_command_payload_for_state(
     let account = mounted_account(state)
         .ok_or_else(|| AppError::Config("GitHub account is not configured".to_string()))?;
     let settings = state.controller_db.get_settings().await?;
-    run_ai_finder_command_payload(&account.db, &account.vector_db_path, settings, input).await
+    run_ai_finder_command_payload(
+        &account.db,
+        &account.vector_db_path,
+        &state.local_embedding_data_dir(),
+        settings,
+        input,
+    )
+    .await
 }
 
 fn validate_external_url(url: &str) -> AppResult<Url> {
@@ -1429,45 +1435,59 @@ async fn chat_config_from_db(db: &Db) -> AppResult<RigChatConfig> {
     rig_chat_config_from_settings(&settings)
 }
 
-async fn vector_store_from_settings(
-    settings: Option<AppSettings>,
+async fn vector_store_from_active_settings(
+    settings: Option<&AppSettings>,
     vector_db_path: &str,
+    local_embedding_data_dir: &Path,
 ) -> AppResult<Option<Arc<dyn VectorStore>>> {
-    build_vector_store_from_settings(settings.as_ref(), vector_db_path).await
+    let Some((provider, model)) = active_embedding_key_from_settings(settings) else {
+        return Ok(None);
+    };
+    let embedding_base_url = settings.and_then(|settings| {
+        settings
+            .embedding_base_url
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+    });
+    let embedding_api_key = settings.and_then(|settings| {
+        settings
+            .embedding_api_key
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+    });
+
+    build_vector_store_from_embedding_model_with_local_embedding_data_dir(
+        &provider,
+        &model,
+        embedding_base_url,
+        embedding_api_key,
+        vector_db_path,
+        local_embedding_data_dir,
+    )
+    .await
 }
 
 async fn run_ai_finder_command_payload(
     db: &Db,
     vector_db_path: &str,
+    local_embedding_data_dir: &Path,
     settings: Option<AppSettings>,
     input: AiFinderInput,
 ) -> AppResult<AiFinderPayload> {
-    guard_active_vector_index_ready(db, settings.as_ref()).await?;
-    let vector_store = vector_store_from_settings(settings, vector_db_path).await?;
+    let vector_store = vector_store_from_active_settings(
+        settings.as_ref(),
+        vector_db_path,
+        local_embedding_data_dir,
+    )
+    .await?;
 
     if let Some(vector_store) = vector_store.as_ref() {
         run_ai_finder_payload_with_vector_store(db, input, Some(vector_store.as_ref())).await
     } else {
         run_rule_based_ai_finder_payload(db, input).await
     }
-}
-
-async fn guard_active_vector_index_ready(db: &Db, settings: Option<&AppSettings>) -> AppResult<()> {
-    let Some((provider, model)) = embedding_key_from_settings(settings) else {
-        return Ok(());
-    };
-    let Some(state) = db.vector_index_state(&provider, &model).await? else {
-        return Ok(());
-    };
-    if state.status == VectorIndexStatus::Ready {
-        return Ok(());
-    }
-
-    Err(AppError::Config(format!(
-        "Active vector index is {}; vector index is {} and must finish before AI search can run",
-        state.status.as_str(),
-        state.status.as_str()
-    )))
 }
 
 async fn test_chat_model_payload(db: &Db) -> AppResult<ChatTestPayload> {
@@ -1754,6 +1774,8 @@ async fn finish_github_login(
             embedding_base_url: None,
             embedding_api_key: None,
             embedding_model: None,
+            active_embedding_provider: None,
+            active_embedding_model: None,
             input_price_per_million: None,
             output_price_per_million: None,
         },
@@ -1899,6 +1921,8 @@ fn merge_settings(existing: Option<AppSettings>, patch: SettingsInput) -> Settin
         embedding_base_url: None,
         embedding_api_key: None,
         embedding_model: None,
+        active_embedding_provider: None,
+        active_embedding_model: None,
         input_price_per_million: None,
         output_price_per_million: None,
     });
@@ -1916,6 +1940,8 @@ fn merge_settings(existing: Option<AppSettings>, patch: SettingsInput) -> Settin
         embedding_base_url: patch.embedding_base_url.or(existing.embedding_base_url),
         embedding_api_key: patch.embedding_api_key.or(existing.embedding_api_key),
         embedding_model: patch.embedding_model.or(existing.embedding_model),
+        active_embedding_provider: existing.active_embedding_provider,
+        active_embedding_model: existing.active_embedding_model,
         input_price_per_million: patch
             .input_price_per_million
             .or(existing.input_price_per_million),
@@ -2082,6 +2108,15 @@ pub async fn save_settings(
     save_settings_payload_for_state(&state, input)
         .await
         .map_err(|error| sanitize_command_error(error, "Failed to save settings"))
+}
+
+#[tauri::command]
+pub async fn start_embedding_index_build(
+    state: State<'_, AppState>,
+) -> Result<SettingsPayload, CommandError> {
+    start_embedding_index_build_payload(&state)
+        .await
+        .map_err(|error| sanitize_command_error(error, "Failed to start embedding index build"))
 }
 
 #[tauri::command]
@@ -2279,6 +2314,8 @@ mod tests {
                 embedding_base_url: None,
                 embedding_api_key: None,
                 embedding_model: None,
+                active_embedding_provider: Some("local-fastembed".to_string()),
+                active_embedding_model: Some("intfloat/multilingual-e5-small".to_string()),
                 input_price_per_million: None,
                 output_price_per_million: None,
             }),
@@ -2295,6 +2332,8 @@ mod tests {
                 embedding_base_url: None,
                 embedding_api_key: None,
                 embedding_model: None,
+                active_embedding_provider: Some("local-fastembed".to_string()),
+                active_embedding_model: Some("BAAI/bge-m3".to_string()),
                 input_price_per_million: None,
                 output_price_per_million: None,
             },
@@ -2305,6 +2344,14 @@ mod tests {
         assert_eq!(merged.github_token.as_deref(), Some("gho_new"));
         assert_eq!(merged.active_account_id, Some(7));
         assert_eq!(merged.chat_model.as_deref(), Some("gpt-test"));
+        assert_eq!(
+            merged.active_embedding_provider.as_deref(),
+            Some("local-fastembed")
+        );
+        assert_eq!(
+            merged.active_embedding_model.as_deref(),
+            Some("intfloat/multilingual-e5-small")
+        );
     }
 
     #[test]
@@ -2330,6 +2377,8 @@ mod tests {
                 embedding_base_url: None,
                 embedding_api_key: None,
                 embedding_model: None,
+                active_embedding_provider: None,
+                active_embedding_model: None,
                 input_price_per_million: None,
                 output_price_per_million: None,
             }),
@@ -2361,6 +2410,8 @@ mod tests {
                 embedding_base_url: None,
                 embedding_api_key: None,
                 embedding_model: None,
+                active_embedding_provider: None,
+                active_embedding_model: None,
                 input_price_per_million: None,
                 output_price_per_million: None,
             }),
@@ -2436,6 +2487,8 @@ mod tests {
                 embedding_base_url: None,
                 embedding_api_key: None,
                 embedding_model: None,
+                active_embedding_provider: None,
+                active_embedding_model: None,
                 input_price_per_million: None,
                 output_price_per_million: None,
             })
@@ -2486,6 +2539,8 @@ mod tests {
                 embedding_base_url: None,
                 embedding_api_key: None,
                 embedding_model: None,
+                active_embedding_provider: None,
+                active_embedding_model: None,
                 input_price_per_million: None,
                 output_price_per_million: None,
             })

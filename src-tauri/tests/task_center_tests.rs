@@ -58,6 +58,8 @@ async fn set_active_account(db: &Db, account_id: i64, token: &str) {
         embedding_base_url: None,
         embedding_api_key: None,
         embedding_model: None,
+        active_embedding_provider: None,
+        active_embedding_model: None,
         input_price_per_million: None,
         output_price_per_million: None,
     })

@@ -19,6 +19,8 @@ pub struct SettingsInput {
     pub embedding_base_url: Option<String>,
     pub embedding_api_key: Option<String>,
     pub embedding_model: Option<String>,
+    pub active_embedding_provider: Option<String>,
+    pub active_embedding_model: Option<String>,
     pub input_price_per_million: Option<f64>,
     pub output_price_per_million: Option<f64>,
 }
@@ -38,6 +40,8 @@ impl fmt::Debug for SettingsInput {
             .field("embedding_base_url", &self.embedding_base_url)
             .field("embedding_api_key", &"<redacted>")
             .field("embedding_model", &self.embedding_model)
+            .field("active_embedding_provider", &self.active_embedding_provider)
+            .field("active_embedding_model", &self.active_embedding_model)
             .field("input_price_per_million", &self.input_price_per_million)
             .field("output_price_per_million", &self.output_price_per_million)
             .finish()
@@ -62,6 +66,8 @@ pub struct AppSettings {
     #[serde(skip_serializing)]
     pub embedding_api_key: Option<String>,
     pub embedding_model: Option<String>,
+    pub active_embedding_provider: Option<String>,
+    pub active_embedding_model: Option<String>,
     pub input_price_per_million: Option<f64>,
     pub output_price_per_million: Option<f64>,
 }
@@ -81,6 +87,8 @@ impl fmt::Debug for AppSettings {
             .field("embedding_base_url", &self.embedding_base_url)
             .field("embedding_api_key", &"<redacted>")
             .field("embedding_model", &self.embedding_model)
+            .field("active_embedding_provider", &self.active_embedding_provider)
+            .field("active_embedding_model", &self.active_embedding_model)
             .field("input_price_per_million", &self.input_price_per_million)
             .field("output_price_per_million", &self.output_price_per_million)
             .finish()
@@ -93,8 +101,9 @@ impl Db {
             r#"INSERT INTO app_settings (
                 id, github_client_id, github_client_secret, github_token, active_account_id, chat_provider, chat_base_url, chat_api_key, chat_model,
                 embedding_provider, embedding_base_url, embedding_api_key, embedding_model,
+                active_embedding_provider, active_embedding_model,
                 input_price_per_million, output_price_per_million
-            ) VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)
+            ) VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)
             ON CONFLICT(id) DO UPDATE SET
                 github_client_id = excluded.github_client_id,
                 github_client_secret = excluded.github_client_secret,
@@ -108,6 +117,8 @@ impl Db {
                 embedding_base_url = excluded.embedding_base_url,
                 embedding_api_key = excluded.embedding_api_key,
                 embedding_model = excluded.embedding_model,
+                active_embedding_provider = excluded.active_embedding_provider,
+                active_embedding_model = excluded.active_embedding_model,
                 input_price_per_million = excluded.input_price_per_million,
                 output_price_per_million = excluded.output_price_per_million"#,
         )
@@ -123,6 +134,8 @@ impl Db {
         .bind(input.embedding_base_url)
         .bind(input.embedding_api_key)
         .bind(input.embedding_model)
+        .bind(input.active_embedding_provider)
+        .bind(input.active_embedding_model)
         .bind(input.input_price_per_million)
         .bind(input.output_price_per_million)
         .execute(self.pool())
@@ -148,12 +161,15 @@ impl Db {
                 Option<String>,
                 Option<String>,
                 Option<String>,
+                Option<String>,
+                Option<String>,
                 Option<f64>,
                 Option<f64>,
             ),
         >(
             r#"SELECT github_client_id, github_client_secret, github_token, active_account_id, chat_provider, chat_base_url, chat_api_key, chat_model,
                 embedding_provider, embedding_base_url, embedding_api_key, embedding_model,
+                active_embedding_provider, active_embedding_model,
                 input_price_per_million, output_price_per_million
             FROM app_settings
             WHERE id = 1"#,
@@ -175,6 +191,8 @@ impl Db {
             embedding_base_url,
             embedding_api_key,
             embedding_model,
+            active_embedding_provider,
+            active_embedding_model,
             input_price_per_million,
             output_price_per_million,
         )) = row
@@ -195,8 +213,30 @@ impl Db {
             embedding_base_url,
             embedding_api_key,
             embedding_model,
+            active_embedding_provider,
+            active_embedding_model,
             input_price_per_million,
             output_price_per_million,
         }))
+    }
+
+    pub async fn set_active_embedding_model(&self, provider: &str, model: &str) -> AppResult<()> {
+        sqlx::query(
+            r#"INSERT INTO app_settings (
+                id,
+                active_embedding_provider,
+                active_embedding_model
+            ) VALUES (1, ?1, ?2)
+            ON CONFLICT(id) DO UPDATE SET
+                active_embedding_provider = excluded.active_embedding_provider,
+                active_embedding_model = excluded.active_embedding_model"#,
+        )
+        .bind(provider)
+        .bind(model)
+        .execute(self.pool())
+        .await
+        .map_err(|err| AppError::Storage(err.to_string()))?;
+
+        Ok(())
     }
 }

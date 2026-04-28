@@ -18,7 +18,10 @@ use startools_lib::domain::TaskKind;
 use startools_lib::search::ai_finder::run_ai_finder_payload;
 use startools_lib::search::local_embedding_runtime::local_embedding_cache_dir_from_data_dir;
 use startools_lib::storage::repositories::ensure_account_storage_initialized;
-use startools_lib::storage::search::{VectorIndexStateInput, VectorIndexStatus};
+use startools_lib::storage::search::{
+    EmbeddingIndexJobInput, EmbeddingIndexJobStatus, RepoEmbeddingStatusInput,
+    RepoEmbeddingStatusKind, VectorIndexStateInput, VectorIndexStatus,
+};
 use startools_lib::storage::{
     sync_runs::{NewSyncRun, SyncRunChangePayload, SyncRunPayload, SyncTriggerSource},
     Db, NewTask, RepositoryInput, SettingsInput, UsageInput,
@@ -81,6 +84,18 @@ fn write_runtime_catalog(app_data_dir: &std::path::Path, catalog_fixture: &str) 
         catalog_fixture,
     )
     .unwrap();
+}
+
+async fn pending_vector_task_count(db: &Db) -> i64 {
+    sqlx::query_scalar::<_, i64>(
+        r#"SELECT COUNT(*)
+        FROM tasks
+        WHERE kind = 'build_repo_vector_index'
+          AND status = 'pending'"#,
+    )
+    .fetch_one(db.pool())
+    .await
+    .unwrap()
 }
 
 fn seed_installed_local_model(app_data_dir: &std::path::Path, model_id: &str) {
@@ -251,6 +266,8 @@ async fn task_center_excludes_sync_tasks_and_includes_details() {
         embedding_base_url: None,
         embedding_api_key: None,
         embedding_model: None,
+        active_embedding_provider: None,
+        active_embedding_model: None,
         input_price_per_million: None,
         output_price_per_million: None,
     })
@@ -433,6 +450,8 @@ fn empty_settings_payload_serializes_with_all_frontend_keys() {
             "embedding_configured",
             "embedding_model",
             "embedding_provider",
+            "active_embedding_model",
+            "active_embedding_provider",
             "github_configured",
             "input_price_per_million",
             "local_embedding_ready",
@@ -450,6 +469,8 @@ fn empty_settings_payload_serializes_with_all_frontend_keys() {
     assert_eq!(json["chat_base_url"], serde_json::Value::Null);
     assert_eq!(json["embedding_provider"], serde_json::Value::Null);
     assert_eq!(json["embedding_model"], serde_json::Value::Null);
+    assert_eq!(json["active_embedding_provider"], serde_json::Value::Null);
+    assert_eq!(json["active_embedding_model"], serde_json::Value::Null);
     assert_eq!(json["embedding_configured"], false);
     assert_eq!(json["local_embedding_ready"], false);
     assert_eq!(json["embedding_base_url"], serde_json::Value::Null);
@@ -480,6 +501,8 @@ fn settings_payload_serializes_ai_status_without_secrets() {
         embedding_configured: true,
         local_embedding_ready: false,
         embedding_base_url: Some("https://api.example.test/v1".to_string()),
+        active_embedding_provider: Some("openai-compatible".to_string()),
+        active_embedding_model: Some("text-embedding-3-small".to_string()),
         input_price_per_million: Some(0.15),
         output_price_per_million: Some(0.60),
         local_credentials_notice: "Credentials are stored locally on this machine.".to_string(),
@@ -521,6 +544,51 @@ fn settings_payload_serializes_ai_status_without_secrets() {
     assert_eq!(json["storage_usage"]["total_bytes"], 384);
     assert_eq!(json["vector_index"]["status"], "ready");
     assert!(object.get("embedding_api_key").is_none());
+}
+
+#[test]
+fn settings_payload_serializes_desired_and_active_embedding_models() {
+    let payload = SettingsPayload {
+        github_configured: true,
+        chat_provider: None,
+        chat_model: None,
+        chat_api_key: None,
+        chat_configured: false,
+        chat_base_url: None,
+        embedding_provider: Some("local-fastembed".to_string()),
+        embedding_model: Some("BAAI/bge-m3".to_string()),
+        embedding_configured: true,
+        local_embedding_ready: true,
+        embedding_base_url: None,
+        active_embedding_provider: Some("local-fastembed".to_string()),
+        active_embedding_model: Some("intfloat/multilingual-e5-base".to_string()),
+        input_price_per_million: None,
+        output_price_per_million: None,
+        local_credentials_notice: "Credentials are stored locally on this machine.".to_string(),
+        storage_usage: startools_lib::commands::StorageUsagePayload {
+            sqlite_bytes: 0,
+            vector_bytes: 0,
+            total_bytes: 0,
+            calculated_at: 1,
+        },
+        vector_index: startools_lib::commands::VectorIndexPayload {
+            status: "running".to_string(),
+            embedding_provider: Some("local-fastembed".to_string()),
+            embedding_model: Some("BAAI/bge-m3".to_string()),
+            indexed_repositories: 3,
+            total_repositories: 12,
+            last_error: None,
+        },
+    };
+
+    let json = serde_json::to_value(payload).unwrap();
+
+    assert_eq!(json["embedding_model"], "BAAI/bge-m3");
+    assert_eq!(
+        json["active_embedding_model"],
+        "intfloat/multilingual-e5-base"
+    );
+    assert_eq!(json["vector_index"]["status"], "running");
 }
 
 #[test]
@@ -995,6 +1063,8 @@ async fn dashboard_helper_returns_usage_totals_from_storage() {
         embedding_base_url: None,
         embedding_api_key: None,
         embedding_model: None,
+        active_embedding_provider: None,
+        active_embedding_model: None,
         input_price_per_million: None,
         output_price_per_million: None,
     })
@@ -1075,6 +1145,8 @@ async fn dashboard_helper_scopes_account_fields_to_current_account() {
         embedding_base_url: None,
         embedding_api_key: None,
         embedding_model: None,
+        active_embedding_provider: None,
+        active_embedding_model: None,
         input_price_per_million: None,
         output_price_per_million: None,
     })
@@ -1177,6 +1249,8 @@ async fn dashboard_failed_tasks_exclude_other_accounts_failed_repository_tasks()
         embedding_base_url: None,
         embedding_api_key: None,
         embedding_model: None,
+        active_embedding_provider: None,
+        active_embedding_model: None,
         input_price_per_million: None,
         output_price_per_million: None,
     })
@@ -1222,6 +1296,8 @@ async fn dashboard_reports_last_sync_even_when_current_account_has_zero_stars() 
         embedding_base_url: None,
         embedding_api_key: None,
         embedding_model: None,
+        active_embedding_provider: None,
+        active_embedding_model: None,
         input_price_per_million: None,
         output_price_per_million: None,
     })
@@ -1270,6 +1346,8 @@ async fn dashboard_uses_explicit_active_account_not_latest_updated_account() {
         embedding_base_url: None,
         embedding_api_key: None,
         embedding_model: None,
+        active_embedding_provider: None,
+        active_embedding_model: None,
         input_price_per_million: None,
         output_price_per_million: None,
     })
@@ -1304,6 +1382,8 @@ async fn dashboard_and_task_center_are_empty_without_active_account() {
         embedding_base_url: None,
         embedding_api_key: None,
         embedding_model: None,
+        active_embedding_provider: None,
+        active_embedding_model: None,
         input_price_per_million: None,
         output_price_per_million: None,
     })
@@ -1395,6 +1475,8 @@ async fn repository_browse_detail_and_finder_scope_to_current_account() {
         embedding_base_url: None,
         embedding_api_key: None,
         embedding_model: None,
+        active_embedding_provider: None,
+        active_embedding_model: None,
         input_price_per_million: None,
         output_price_per_million: None,
     })
@@ -1481,6 +1563,8 @@ async fn repository_detail_helper_hydrates_repository_and_analysis_metadata() {
         embedding_base_url: None,
         embedding_api_key: None,
         embedding_model: None,
+        active_embedding_provider: None,
+        active_embedding_model: None,
         input_price_per_million: None,
         output_price_per_million: None,
     })
@@ -1536,6 +1620,8 @@ async fn detail_and_analyze_helpers_error_when_repository_is_missing() {
         embedding_base_url: None,
         embedding_api_key: None,
         embedding_model: None,
+        active_embedding_provider: None,
+        active_embedding_model: None,
         input_price_per_million: None,
         output_price_per_million: None,
     })
@@ -1570,6 +1656,8 @@ async fn analyze_repository_helper_enqueues_analysis_without_running_ai_inline()
         embedding_base_url: None,
         embedding_api_key: None,
         embedding_model: None,
+        active_embedding_provider: None,
+        active_embedding_model: None,
         input_price_per_million: None,
         output_price_per_million: None,
     })
@@ -1636,6 +1724,8 @@ async fn settings_helper_ignores_blank_token_and_preserves_models() {
         embedding_base_url: None,
         embedding_api_key: None,
         embedding_model: Some("text-embedding-3-small".to_string()),
+        active_embedding_provider: None,
+        active_embedding_model: None,
         input_price_per_million: None,
         output_price_per_million: None,
     })
@@ -1679,6 +1769,8 @@ async fn settings_payload_only_reports_github_configured_when_token_and_active_a
         embedding_base_url: None,
         embedding_api_key: None,
         embedding_model: None,
+        active_embedding_provider: None,
+        active_embedding_model: None,
         input_price_per_million: None,
         output_price_per_million: None,
     })
@@ -1701,6 +1793,8 @@ async fn settings_payload_only_reports_github_configured_when_token_and_active_a
         embedding_base_url: None,
         embedding_api_key: None,
         embedding_model: None,
+        active_embedding_provider: None,
+        active_embedding_model: None,
         input_price_per_million: None,
         output_price_per_million: None,
     })
@@ -1727,6 +1821,8 @@ async fn settings_helper_clears_missing_active_account_reference() {
         embedding_base_url: None,
         embedding_api_key: None,
         embedding_model: None,
+        active_embedding_provider: None,
+        active_embedding_model: None,
         input_price_per_million: None,
         output_price_per_million: None,
     })
@@ -1758,6 +1854,8 @@ async fn settings_helper_returns_chat_api_key_for_local_reveal() {
         embedding_base_url: None,
         embedding_api_key: None,
         embedding_model: Some("intfloat/multilingual-e5-small".to_string()),
+        active_embedding_provider: None,
+        active_embedding_model: None,
         input_price_per_million: None,
         output_price_per_million: None,
     })
@@ -1786,6 +1884,8 @@ async fn settings_helper_marks_local_fastembed_as_configured_without_api_key() {
         embedding_base_url: None,
         embedding_api_key: None,
         embedding_model: Some("intfloat/multilingual-e5-small".to_string()),
+        active_embedding_provider: None,
+        active_embedding_model: None,
         input_price_per_million: None,
         output_price_per_million: None,
     })
@@ -1821,6 +1921,8 @@ async fn settings_helper_does_not_mark_unsupported_local_fastembed_model_as_conf
         embedding_base_url: None,
         embedding_api_key: None,
         embedding_model: Some("not-a-real-model".to_string()),
+        active_embedding_provider: None,
+        active_embedding_model: None,
         input_price_per_million: None,
         output_price_per_million: None,
     })
@@ -1856,6 +1958,8 @@ async fn settings_helper_includes_runtime_storage_usage_telemetry() {
         embedding_base_url: None,
         embedding_api_key: None,
         embedding_model: Some("intfloat/multilingual-e5-small".to_string()),
+        active_embedding_provider: None,
+        active_embedding_model: None,
         input_price_per_million: None,
         output_price_per_million: None,
     })
@@ -1916,6 +2020,8 @@ async fn settings_helper_marks_local_embedding_ready_when_model_cache_exists() {
         embedding_base_url: None,
         embedding_api_key: None,
         embedding_model: Some("intfloat/multilingual-e5-small".to_string()),
+        active_embedding_provider: None,
+        active_embedding_model: None,
         input_price_per_million: None,
         output_price_per_million: None,
     })
@@ -1986,6 +2092,8 @@ async fn settings_helper_marks_removed_runtime_model_as_not_ready() {
         embedding_base_url: None,
         embedding_api_key: None,
         embedding_model: Some("intfloat/multilingual-e5-small".to_string()),
+        active_embedding_provider: None,
+        active_embedding_model: None,
         input_price_per_million: None,
         output_price_per_million: None,
     })
@@ -2040,6 +2148,8 @@ async fn save_settings_rejects_uninstalled_local_embedding_model() {
             embedding_base_url: None,
             embedding_api_key: None,
             embedding_model: Some("intfloat/multilingual-e5-small".to_string()),
+            active_embedding_provider: None,
+            active_embedding_model: None,
             input_price_per_million: None,
             output_price_per_million: None,
         },
@@ -2107,6 +2217,8 @@ async fn save_settings_accepts_installed_local_embedding_model() {
             embedding_base_url: None,
             embedding_api_key: None,
             embedding_model: Some("intfloat/multilingual-e5-small".to_string()),
+            active_embedding_provider: None,
+            active_embedding_model: None,
             input_price_per_million: None,
             output_price_per_million: None,
         },
@@ -2124,7 +2236,7 @@ async fn save_settings_accepts_installed_local_embedding_model() {
 }
 
 #[tokio::test]
-async fn saving_different_local_embedding_model_starts_vector_rebuild() {
+async fn saving_different_local_embedding_model_starts_embedding_index_job() {
     let root = unique_temp_path("save-local-rebuild");
     let local_embedding_data_dir = root.join("startools-data");
     write_runtime_catalog(
@@ -2149,6 +2261,8 @@ async fn saving_different_local_embedding_model_starts_vector_rebuild() {
             embedding_base_url: None,
             embedding_api_key: None,
             embedding_model: Some("intfloat/multilingual-e5-small".to_string()),
+            active_embedding_provider: None,
+            active_embedding_model: None,
             input_price_per_million: None,
             output_price_per_million: None,
         })
@@ -2198,6 +2312,8 @@ async fn saving_different_local_embedding_model_starts_vector_rebuild() {
             embedding_base_url: None,
             embedding_api_key: None,
             embedding_model: Some("intfloat/multilingual-e5-base".to_string()),
+            active_embedding_provider: None,
+            active_embedding_model: None,
             input_price_per_million: None,
             output_price_per_million: None,
         },
@@ -2205,12 +2321,23 @@ async fn saving_different_local_embedding_model_starts_vector_rebuild() {
     .await
     .unwrap();
 
-    assert_eq!(payload.vector_index.status, "rebuilding");
+    assert_eq!(payload.vector_index.status, "running");
     assert_eq!(
         payload.vector_index.embedding_model.as_deref(),
         Some("intfloat/multilingual-e5-base")
     );
+    assert_eq!(payload.vector_index.indexed_repositories, 0);
     assert_eq!(payload.vector_index.total_repositories, 2);
+    assert_eq!(payload.active_embedding_model, None);
+
+    let job = account_db
+        .embedding_index_job("embedding-index-local-fastembed-intfloat-multilingual-e5-base")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(job.status, EmbeddingIndexJobStatus::Running);
+    assert_eq!(job.total_count, 2);
+    assert_eq!(job.completed_count, 0);
 
     let (pending_count,): (i64,) = sqlx::query_as(
         r#"SELECT COUNT(*)
@@ -2219,7 +2346,7 @@ async fn saving_different_local_embedding_model_starts_vector_rebuild() {
           AND status = 'pending'
           AND json_extract(payload_json, '$.embedding_provider') = 'local-fastembed'
           AND json_extract(payload_json, '$.embedding_model') = 'intfloat/multilingual-e5-base'
-          AND json_extract(payload_json, '$.force') = 1"#,
+          AND json_extract(payload_json, '$.force') = 0"#,
     )
     .fetch_one(account_db.pool())
     .await
@@ -2230,7 +2357,241 @@ async fn saving_different_local_embedding_model_starts_vector_rebuild() {
 }
 
 #[tokio::test]
-async fn saving_embedding_model_is_rejected_while_vector_rebuild_is_running() {
+async fn saving_embedding_model_with_completed_index_promotes_active_without_rebuild() {
+    let root = unique_temp_path("save-completed-index-promotes");
+    let local_embedding_data_dir = root.join("startools-data");
+    write_runtime_catalog(
+        &local_embedding_data_dir,
+        r#"{"models":[{"id":"intfloat/multilingual-e5-small","label":"Multilingual E5 Small","recommended":true},{"id":"intfloat/multilingual-e5-base","label":"Multilingual E5 Base","recommended":false}]}"#,
+    );
+    seed_installed_local_model(&local_embedding_data_dir, "intfloat/multilingual-e5-small");
+    seed_installed_local_model(&local_embedding_data_dir, "intfloat/multilingual-e5-base");
+
+    let controller_db = Db::controller_in_memory().await.unwrap();
+    controller_db
+        .upsert_settings(SettingsInput {
+            github_client_id: None,
+            github_client_secret: None,
+            github_token: None,
+            active_account_id: None,
+            chat_provider: Some("openai-compatible".to_string()),
+            chat_base_url: None,
+            chat_api_key: Some("chat-key".to_string()),
+            chat_model: Some("gpt-4.1-mini".to_string()),
+            embedding_provider: Some("local-fastembed".to_string()),
+            embedding_base_url: None,
+            embedding_api_key: None,
+            embedding_model: Some("intfloat/multilingual-e5-small".to_string()),
+            active_embedding_provider: Some("local-fastembed".to_string()),
+            active_embedding_model: Some("intfloat/multilingual-e5-small".to_string()),
+            input_price_per_million: None,
+            output_price_per_million: None,
+        })
+        .await
+        .unwrap();
+    let account_db = Db::in_memory().await.unwrap();
+    let account_id = account_db.upsert_account("octo", "token").await.unwrap();
+    for github_id in [301, 302] {
+        let repository_id = account_db
+            .upsert_repository(sample_repository_input(
+                account_id, github_id, "octo", "repo",
+            ))
+            .await
+            .unwrap();
+        account_db
+            .upsert_repo_analysis(repository_id, &sample_output("Indexed repository", 90))
+            .await
+            .unwrap();
+        account_db
+            .upsert_repo_embedding_status(RepoEmbeddingStatusInput {
+                repo_id: repository_id,
+                embedding_provider: "local-fastembed".to_string(),
+                embedding_model: "intfloat/multilingual-e5-base".to_string(),
+                embedding_dim: Some(768),
+                embedding_text_hash: format!("hash-{github_id}"),
+                status: RepoEmbeddingStatusKind::Embedded,
+                error_message: None,
+            })
+            .await
+            .unwrap();
+    }
+    account_db
+        .upsert_embedding_index_job(EmbeddingIndexJobInput {
+            id: "embedding-index-local-fastembed-intfloat-multilingual-e5-base".to_string(),
+            embedding_provider: "local-fastembed".to_string(),
+            embedding_model: "intfloat/multilingual-e5-base".to_string(),
+            embedding_dim: None,
+            status: EmbeddingIndexJobStatus::Completed,
+            total_count: 2,
+            completed_count: 2,
+            failed_count: 0,
+            error_message: None,
+        })
+        .await
+        .unwrap();
+    let state = AppState::with_mounted_account(
+        controller_db.clone(),
+        root.join("controller.sqlite").to_string_lossy(),
+        MountedAccountState::new(
+            controller_db.clone(),
+            1,
+            account_db.clone(),
+            root.join("accounts/1000001/app.sqlite").to_string_lossy(),
+            root.join("accounts/1000001/vectors").to_string_lossy(),
+        ),
+    )
+    .with_local_embedding_data_dir(local_embedding_data_dir.clone());
+
+    let payload = save_settings_payload_for_state(
+        &state,
+        SettingsInput {
+            github_client_id: None,
+            github_client_secret: None,
+            github_token: None,
+            active_account_id: None,
+            chat_provider: None,
+            chat_base_url: None,
+            chat_api_key: None,
+            chat_model: None,
+            embedding_provider: Some("local-fastembed".to_string()),
+            embedding_base_url: None,
+            embedding_api_key: None,
+            embedding_model: Some("intfloat/multilingual-e5-base".to_string()),
+            active_embedding_provider: None,
+            active_embedding_model: None,
+            input_price_per_million: None,
+            output_price_per_million: None,
+        },
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(
+        payload.active_embedding_model.as_deref(),
+        Some("intfloat/multilingual-e5-base")
+    );
+    assert_eq!(pending_vector_task_count(&account_db).await, 0);
+
+    let settings = controller_db.get_settings().await.unwrap().unwrap();
+    assert_eq!(
+        settings.active_embedding_model.as_deref(),
+        Some("intfloat/multilingual-e5-base")
+    );
+
+    let _ = fs::remove_dir_all(root);
+}
+
+#[tokio::test]
+async fn saving_embedding_model_with_missing_index_keeps_old_active_and_starts_job() {
+    let root = unique_temp_path("save-missing-index-starts");
+    let local_embedding_data_dir = root.join("startools-data");
+    write_runtime_catalog(
+        &local_embedding_data_dir,
+        r#"{"models":[{"id":"intfloat/multilingual-e5-small","label":"Multilingual E5 Small","recommended":true},{"id":"intfloat/multilingual-e5-base","label":"Multilingual E5 Base","recommended":false}]}"#,
+    );
+    seed_installed_local_model(&local_embedding_data_dir, "intfloat/multilingual-e5-small");
+    seed_installed_local_model(&local_embedding_data_dir, "intfloat/multilingual-e5-base");
+
+    let controller_db = Db::controller_in_memory().await.unwrap();
+    controller_db
+        .upsert_settings(SettingsInput {
+            github_client_id: None,
+            github_client_secret: None,
+            github_token: None,
+            active_account_id: None,
+            chat_provider: Some("openai-compatible".to_string()),
+            chat_base_url: None,
+            chat_api_key: Some("chat-key".to_string()),
+            chat_model: Some("gpt-4.1-mini".to_string()),
+            embedding_provider: Some("local-fastembed".to_string()),
+            embedding_base_url: None,
+            embedding_api_key: None,
+            embedding_model: Some("intfloat/multilingual-e5-small".to_string()),
+            active_embedding_provider: Some("local-fastembed".to_string()),
+            active_embedding_model: Some("intfloat/multilingual-e5-small".to_string()),
+            input_price_per_million: None,
+            output_price_per_million: None,
+        })
+        .await
+        .unwrap();
+    let account_db = Db::in_memory().await.unwrap();
+    let account_id = account_db.upsert_account("octo", "token").await.unwrap();
+    for github_id in [101, 102] {
+        let repository_id = account_db
+            .upsert_repository(sample_repository_input(
+                account_id, github_id, "octo", "repo",
+            ))
+            .await
+            .unwrap();
+        account_db
+            .upsert_repo_analysis(repository_id, &sample_output("Indexed repository", 90))
+            .await
+            .unwrap();
+    }
+    let state = AppState::with_mounted_account(
+        controller_db.clone(),
+        root.join("controller.sqlite").to_string_lossy(),
+        MountedAccountState::new(
+            controller_db.clone(),
+            1,
+            account_db.clone(),
+            root.join("accounts/1000001/app.sqlite").to_string_lossy(),
+            root.join("accounts/1000001/vectors").to_string_lossy(),
+        ),
+    )
+    .with_local_embedding_data_dir(local_embedding_data_dir.clone());
+
+    let payload = save_settings_payload_for_state(
+        &state,
+        SettingsInput {
+            github_client_id: None,
+            github_client_secret: None,
+            github_token: None,
+            active_account_id: None,
+            chat_provider: None,
+            chat_base_url: None,
+            chat_api_key: None,
+            chat_model: None,
+            embedding_provider: Some("local-fastembed".to_string()),
+            embedding_base_url: None,
+            embedding_api_key: None,
+            embedding_model: Some("intfloat/multilingual-e5-base".to_string()),
+            active_embedding_provider: None,
+            active_embedding_model: None,
+            input_price_per_million: None,
+            output_price_per_million: None,
+        },
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(
+        payload.active_embedding_model.as_deref(),
+        Some("intfloat/multilingual-e5-small")
+    );
+    assert_eq!(payload.vector_index.status, "running");
+    assert_eq!(payload.vector_index.indexed_repositories, 0);
+    assert_eq!(payload.vector_index.total_repositories, 2);
+    let job = account_db
+        .embedding_index_job("embedding-index-local-fastembed-intfloat-multilingual-e5-base")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(job.status, EmbeddingIndexJobStatus::Running);
+    assert_eq!(job.total_count, 2);
+    assert_eq!(pending_vector_task_count(&account_db).await, 2);
+
+    let settings = controller_db.get_settings().await.unwrap().unwrap();
+    assert_eq!(
+        settings.active_embedding_model.as_deref(),
+        Some("intfloat/multilingual-e5-small")
+    );
+
+    let _ = fs::remove_dir_all(root);
+}
+
+#[tokio::test]
+async fn saving_embedding_model_starts_job_while_legacy_vector_rebuild_is_running() {
     let root = unique_temp_path("save-local-rebuild-locked");
     let local_embedding_data_dir = root.join("startools-data");
     write_runtime_catalog(
@@ -2254,6 +2615,8 @@ async fn saving_embedding_model_is_rejected_while_vector_rebuild_is_running() {
             embedding_base_url: None,
             embedding_api_key: None,
             embedding_model: Some("intfloat/multilingual-e5-small".to_string()),
+            active_embedding_provider: None,
+            active_embedding_model: None,
             input_price_per_million: None,
             output_price_per_million: None,
         })
@@ -2285,7 +2648,7 @@ async fn saving_embedding_model_is_rejected_while_vector_rebuild_is_running() {
     )
     .with_local_embedding_data_dir(local_embedding_data_dir.clone());
 
-    let error = save_settings_payload_for_state(
+    let payload = save_settings_payload_for_state(
         &state,
         SettingsInput {
             github_client_id: None,
@@ -2300,22 +2663,37 @@ async fn saving_embedding_model_is_rejected_while_vector_rebuild_is_running() {
             embedding_base_url: None,
             embedding_api_key: None,
             embedding_model: Some("intfloat/multilingual-e5-base".to_string()),
+            active_embedding_provider: None,
+            active_embedding_model: None,
             input_price_per_million: None,
             output_price_per_million: None,
         },
     )
     .await
-    .unwrap_err();
+    .unwrap();
 
-    assert!(error
-        .to_string()
-        .contains("vector index rebuild is running"));
+    assert_eq!(
+        payload.embedding_model.as_deref(),
+        Some("intfloat/multilingual-e5-base")
+    );
+    assert_eq!(payload.vector_index.status, "completed");
+    assert_eq!(payload.vector_index.indexed_repositories, 0);
+    assert_eq!(payload.vector_index.total_repositories, 0);
+    let job = state
+        .mounted_account()
+        .unwrap()
+        .db
+        .embedding_index_job("embedding-index-local-fastembed-intfloat-multilingual-e5-base")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(job.status, EmbeddingIndexJobStatus::Completed);
 
     let _ = fs::remove_dir_all(root);
 }
 
 #[tokio::test]
-async fn ai_finder_rejects_when_active_vector_index_is_rebuilding() {
+async fn ai_finder_does_not_reject_when_desired_vector_index_is_rebuilding() {
     let root = unique_temp_path("ai-finder-rebuild-blocked");
     let local_embedding_data_dir = root.join("startools-data");
     write_runtime_catalog(
@@ -2339,6 +2717,8 @@ async fn ai_finder_rejects_when_active_vector_index_is_rebuilding() {
             embedding_base_url: None,
             embedding_api_key: None,
             embedding_model: Some("intfloat/multilingual-e5-base".to_string()),
+            active_embedding_provider: None,
+            active_embedding_model: None,
             input_price_per_million: None,
             output_price_per_million: None,
         })
@@ -2369,7 +2749,7 @@ async fn ai_finder_rejects_when_active_vector_index_is_rebuilding() {
     )
     .with_local_embedding_data_dir(local_embedding_data_dir);
 
-    let error = run_ai_finder_command_payload_for_state(
+    let payload = run_ai_finder_command_payload_for_state(
         &state,
         AiFinderInput {
             query: "react dashboard".to_string(),
@@ -2378,9 +2758,10 @@ async fn ai_finder_rejects_when_active_vector_index_is_rebuilding() {
         },
     )
     .await
-    .unwrap_err();
+    .unwrap();
 
-    assert!(error.to_string().contains("vector index is rebuilding"));
+    assert_eq!(payload.search_mode, "basic");
+    assert!(payload.candidates.is_empty());
 
     let _ = fs::remove_dir_all(root);
 }
@@ -2402,6 +2783,8 @@ async fn settings_helper_preserves_sqlite_storage_usage_when_vector_usage_fails(
         embedding_base_url: None,
         embedding_api_key: None,
         embedding_model: Some("intfloat/multilingual-e5-small".to_string()),
+        active_embedding_provider: None,
+        active_embedding_model: None,
         input_price_per_million: None,
         output_price_per_million: None,
     })
@@ -2490,6 +2873,8 @@ async fn controller_settings_and_accounts_live_in_global_controller_store() {
             embedding_base_url: None,
             embedding_api_key: None,
             embedding_model: None,
+            active_embedding_provider: None,
+            active_embedding_model: None,
             input_price_per_million: None,
             output_price_per_million: None,
         })
@@ -2591,6 +2976,8 @@ async fn sign_out_clears_session_and_keeps_account_storage() {
             embedding_base_url: None,
             embedding_api_key: None,
             embedding_model: None,
+            active_embedding_provider: None,
+            active_embedding_model: None,
             input_price_per_million: None,
             output_price_per_million: None,
         })
@@ -2646,6 +3033,8 @@ async fn purge_rejects_when_sync_is_running() {
             embedding_base_url: None,
             embedding_api_key: None,
             embedding_model: None,
+            active_embedding_provider: None,
+            active_embedding_model: None,
             input_price_per_million: None,
             output_price_per_million: None,
         })
@@ -2699,6 +3088,8 @@ async fn purge_rejects_when_repository_tasks_are_running() {
             embedding_base_url: None,
             embedding_api_key: None,
             embedding_model: None,
+            active_embedding_provider: None,
+            active_embedding_model: None,
             input_price_per_million: None,
             output_price_per_million: None,
         })
@@ -2759,6 +3150,8 @@ async fn purge_deletes_active_account_storage_and_controller_row() {
             embedding_base_url: None,
             embedding_api_key: None,
             embedding_model: None,
+            active_embedding_provider: None,
+            active_embedding_model: None,
             input_price_per_million: None,
             output_price_per_million: None,
         })

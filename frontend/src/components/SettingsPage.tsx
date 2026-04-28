@@ -212,10 +212,17 @@ export function SettingsPage({
       : null;
   const localEmbeddingSelectionRequiresInstall =
     embeddingIsLocal && Boolean(selectedLocalEmbeddingModel) && !selectedLocalEmbeddingModel?.installed;
-  const vectorIndexRebuilding = settings.vector_index.status === "rebuilding";
+  const vectorIndexBuilding =
+    settings.vector_index.status === "pending" ||
+    settings.vector_index.status === "running" ||
+    settings.vector_index.status === "rebuilding";
+  const vectorIndexReady =
+    settings.vector_index.status === "completed" || settings.vector_index.status === "ready";
+  const vectorIndexFailed = settings.vector_index.status === "failed";
+  const vectorIndexMissing = settings.vector_index.status === "missing";
   const canSaveAiSettings =
     !isSavingAiSettings &&
-    !vectorIndexRebuilding &&
+    !vectorIndexBuilding &&
     (!embeddingIsLocal || !localEmbeddingSelectionRequiresInstall);
   const persistedChatApiKey = settings.chat_api_key ?? "";
   const chatApiKeyDisplayValue = isChatApiKeyDirty
@@ -316,7 +323,7 @@ export function SettingsPage({
         </label>
       </div>
 
-      <dl className="mt-4 grid gap-3 md:grid-cols-3">
+      <dl className="mt-4 grid gap-3 md:grid-cols-4">
         <div>
           <dt className="text-sm text-muted-foreground">{t("settings.github")}</dt>
           <dd>{settings.github_configured ? t("settings.configured") : t("settings.notConfigured")}</dd>
@@ -328,6 +335,10 @@ export function SettingsPage({
         <div>
           <dt className="text-sm text-muted-foreground">{t("settings.embeddingModel")}</dt>
           <dd>{settings.embedding_model ?? t("settings.notConfigured")}</dd>
+        </div>
+        <div>
+          <dt className="text-sm text-muted-foreground">{t("settings.activeEmbeddingModel")}</dt>
+          <dd>{settings.active_embedding_model ?? t("settings.notConfigured")}</dd>
         </div>
       </dl>
 
@@ -451,7 +462,7 @@ export function SettingsPage({
               <span className="text-muted-foreground">{t("settings.embeddingProvider")}</span>
               <select
                 className={fieldClassName}
-                disabled={vectorIndexRebuilding}
+                disabled={vectorIndexBuilding}
                 onChange={(event) => handleEmbeddingProviderChange(event.target.value)}
                 value={embeddingProvider}
               >
@@ -477,7 +488,7 @@ export function SettingsPage({
                       </span>
                       <select
                         className={fieldClassName}
-                        disabled={vectorIndexRebuilding}
+                        disabled={vectorIndexBuilding}
                         onChange={(event) => handleSelectLocalEmbeddingModel(event.target.value)}
                         value={resolvedLocalEmbeddingModel}
                       >
@@ -554,7 +565,7 @@ export function SettingsPage({
                         className={buttonClassName}
                         disabled={
                           isInstallingLocalEmbeddingModel ||
-                          vectorIndexRebuilding ||
+                          vectorIndexBuilding ||
                           !selectedLocalEmbeddingModel ||
                           selectedLocalEmbeddingModel.installed
                         }
@@ -575,7 +586,7 @@ export function SettingsPage({
                         className={buttonClassName}
                         disabled={
                           isInstallingLocalEmbeddingModel ||
-                          vectorIndexRebuilding ||
+                          vectorIndexBuilding ||
                           !selectedLocalEmbeddingModel ||
                           !selectedLocalEmbeddingModel.installed
                         }
@@ -599,7 +610,7 @@ export function SettingsPage({
                 <span className="text-muted-foreground">{t("settings.embeddingBaseUrl")}</span>
                 <input
                   className={fieldClassName}
-                  disabled={vectorIndexRebuilding}
+                  disabled={vectorIndexBuilding}
                   onChange={(event) => setEmbeddingRemoteBaseUrl(event.target.value)}
                   type="url"
                   value={embeddingRemoteBaseUrl}
@@ -612,7 +623,7 @@ export function SettingsPage({
                 <span className="text-muted-foreground">{t("settings.embeddingApiKey")}</span>
                 <input
                   className={fieldClassName}
-                  disabled={vectorIndexRebuilding}
+                  disabled={vectorIndexBuilding}
                   onChange={(event) => setEmbeddingRemoteApiKey(event.target.value)}
                   type="password"
                   value={embeddingRemoteApiKey}
@@ -630,7 +641,7 @@ export function SettingsPage({
                 <span className="text-muted-foreground">{t("settings.embeddingModelName")}</span>
                 <input
                   className={fieldClassName}
-                  disabled={vectorIndexRebuilding}
+                  disabled={vectorIndexBuilding}
                   onChange={(event) => setEmbeddingRemoteModel(event.target.value)}
                   type="text"
                   value={embeddingRemoteModel}
@@ -640,12 +651,32 @@ export function SettingsPage({
           </div>
 
           <div className="grid gap-2">
-            {vectorIndexRebuilding ? (
+            {vectorIndexBuilding ? (
               <p className="rounded-md border bg-muted/30 px-3 py-2 text-sm text-muted-foreground">
-                {t("settings.vectorIndexRebuilding", {
+                {t("settings.vectorIndexBuilding", {
                   indexed: settings.vector_index.indexed_repositories,
                   total: settings.vector_index.total_repositories,
                 })}
+              </p>
+            ) : null}
+            {vectorIndexReady ? (
+              <p className="rounded-md border bg-muted/30 px-3 py-2 text-sm text-muted-foreground">
+                {t("settings.vectorIndexReady", {
+                  indexed: settings.vector_index.indexed_repositories,
+                  total: settings.vector_index.total_repositories,
+                })}
+              </p>
+            ) : null}
+            {vectorIndexFailed ? (
+              <p className="rounded-md border border-red-300 px-3 py-2 text-sm text-red-600">
+                {t("settings.vectorIndexFailed", {
+                  error: settings.vector_index.last_error ?? "",
+                })}
+              </p>
+            ) : null}
+            {vectorIndexMissing ? (
+              <p className="rounded-md border bg-muted/30 px-3 py-2 text-sm text-muted-foreground">
+                {t("settings.vectorIndexMissing")}
               </p>
             ) : null}
             <button

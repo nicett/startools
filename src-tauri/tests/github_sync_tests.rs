@@ -398,6 +398,8 @@ async fn sync_starred_repositories_handles_missing_optional_metadata() {
         embedding_base_url: None,
         embedding_api_key: None,
         embedding_model: None,
+        active_embedding_provider: None,
+        active_embedding_model: None,
         input_price_per_million: None,
         output_price_per_million: None,
     })
@@ -515,6 +517,8 @@ async fn sync_starred_repositories_adopts_active_legacy_account_row_when_login_c
         embedding_base_url: None,
         embedding_api_key: None,
         embedding_model: None,
+        active_embedding_provider: None,
+        active_embedding_model: None,
         input_price_per_million: None,
         output_price_per_million: None,
     })

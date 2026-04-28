@@ -308,6 +308,7 @@ fn rig_chat_config_from_settings_normalizes_values() {
         github_client_id: None,
         github_client_secret: None,
         github_token: None,
+        active_account_id: None,
         chat_provider: Some(" openai-compatible ".to_string()),
         chat_base_url: Some(" https://api.example.test/v1 ".to_string()),
         chat_api_key: Some(" secret-key-123 ".to_string()),
@@ -316,6 +317,8 @@ fn rig_chat_config_from_settings_normalizes_values() {
         embedding_base_url: None,
         embedding_api_key: None,
         embedding_model: None,
+        active_embedding_provider: None,
+        active_embedding_model: None,
         input_price_per_million: Some(0.15),
         output_price_per_million: Some(0.60),
     })
@@ -338,6 +341,7 @@ fn rig_chat_config_from_settings_rejects_missing_required_fields() {
         github_client_id: None,
         github_client_secret: None,
         github_token: None,
+        active_account_id: None,
         chat_provider: Some("openai-compatible".to_string()),
         chat_base_url: None,
         chat_api_key: Some("  ".to_string()),
@@ -346,6 +350,8 @@ fn rig_chat_config_from_settings_rejects_missing_required_fields() {
         embedding_base_url: None,
         embedding_api_key: None,
         embedding_model: None,
+        active_embedding_provider: None,
+        active_embedding_model: None,
         input_price_per_million: None,
         output_price_per_million: None,
     })

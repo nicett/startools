@@ -5,7 +5,7 @@ use tokio::time::{sleep, Duration};
 
 use crate::{
     ai::{rig_chat_config_from_settings, RepoAnalyzer, RigRepoAnalyzer},
-    analysis::analyze_repository_with_index_options,
+    analysis::analyze_repository_with_embedding_index_options,
     app_state::AppState,
     domain::{TaskKind, TaskStatus},
     error::{AppError, AppResult},
@@ -14,7 +14,10 @@ use crate::{
         build_vector_store_from_settings,
         repository_indexer::build_repository_vector_index_for_model, VectorStore,
     },
-    storage::{AppSettings, Db, RepositoryInput, StoredTask},
+    storage::{
+        search::{RepoEmbeddingStatusInput, RepoEmbeddingStatusKind},
+        AppSettings, Db, RepositoryInput, StoredTask,
+    },
 };
 
 pub trait TaskHandler: Send + Sync {
@@ -168,11 +171,18 @@ async fn run_repository_task_worker(state: AppState) -> AppResult<()> {
                 }
             }
             Err(error) => {
-                eprintln!("repository task worker iteration failed: {error}");
+                if !is_transient_database_lock(&error) {
+                    eprintln!("repository task worker iteration failed: {error}");
+                }
                 sleep(TASK_WORKER_POLL_INTERVAL).await;
             }
         }
     }
+}
+
+fn is_transient_database_lock(error: &AppError) -> bool {
+    let message = error.to_string().to_ascii_lowercase();
+    message.contains("database is locked") || message.contains("code: 5")
 }
 
 #[doc(hidden)]
@@ -244,11 +254,18 @@ async fn run_claimed_repository_task_with_settings_db(
                 refresh_repository_metadata_for_analysis(db, settings_db, repository_id, refresher)
                     .await?;
             }
-            analyze_repository_with_index_options(
+            let desired_embedding_key = desired_embedding_key_from_settings_db(settings_db).await?;
+            analyze_repository_with_embedding_index_options(
                 db,
                 analyzer,
                 repository_id,
                 bool_from_task(&task, "force_vector_reindex"),
+                desired_embedding_key
+                    .as_ref()
+                    .map(|(provider, _)| provider.as_str()),
+                desired_embedding_key
+                    .as_ref()
+                    .map(|(_, model)| model.as_str()),
             )
             .await
         }
@@ -285,12 +302,26 @@ async fn run_claimed_repository_task_with_settings_db(
             if let Some((embedding_provider, embedding_model)) = vector_index_key.as_ref() {
                 db.increment_vector_index_progress(embedding_provider, embedding_model)
                     .await?;
+                db.increment_embedding_index_job_completed(embedding_provider, embedding_model)
+                    .await?;
                 if !db
                     .has_pending_or_running_vector_index_tasks(embedding_provider, embedding_model)
                     .await?
+                    && db
+                        .repo_ids_requiring_embedding(embedding_provider, embedding_model)
+                        .await?
+                        .is_empty()
                 {
                     db.mark_vector_index_ready(embedding_provider, embedding_model)
                         .await?;
+                    db.mark_embedding_index_job_completed(embedding_provider, embedding_model)
+                        .await?;
+                    promote_active_embedding_model_if_desired(
+                        settings_db,
+                        embedding_provider,
+                        embedding_model,
+                    )
+                    .await?;
                 }
             }
             Ok(TaskRunOutcome {
@@ -306,6 +337,18 @@ async fn run_claimed_repository_task_with_settings_db(
             if let Some((embedding_provider, embedding_model)) = vector_index_key.as_ref() {
                 db.mark_vector_index_failed(embedding_provider, embedding_model, &message)
                     .await?;
+                db.mark_embedding_index_job_failed(embedding_provider, embedding_model, &message)
+                    .await?;
+                db.upsert_repo_embedding_status(RepoEmbeddingStatusInput {
+                    repo_id: repository_id_from_task(&task)?,
+                    embedding_provider: embedding_provider.to_string(),
+                    embedding_model: embedding_model.to_string(),
+                    embedding_dim: None,
+                    embedding_text_hash: String::new(),
+                    status: RepoEmbeddingStatusKind::Failed,
+                    error_message: Some(message.clone()),
+                })
+                .await?;
             }
             Ok(TaskRunOutcome {
                 task_id: task.id,
@@ -315,6 +358,26 @@ async fn run_claimed_repository_task_with_settings_db(
             })
         }
     }
+}
+
+async fn promote_active_embedding_model_if_desired(
+    settings_db: &Db,
+    embedding_provider: &str,
+    embedding_model: &str,
+) -> AppResult<()> {
+    let settings = settings_db.get_settings().await?;
+    let desired_matches = settings.as_ref().is_some_and(|settings| {
+        settings.embedding_provider.as_deref() == Some(embedding_provider)
+            && settings.embedding_model.as_deref() == Some(embedding_model)
+    });
+
+    if desired_matches {
+        settings_db
+            .set_active_embedding_model(embedding_provider, embedding_model)
+            .await?;
+    }
+
+    Ok(())
 }
 
 async fn refresh_repository_metadata_for_analysis(
@@ -439,6 +502,30 @@ fn vector_index_key_from_task(task: &StoredTask) -> Option<(String, String)> {
     ))
 }
 
+async fn desired_embedding_key_from_settings_db(db: &Db) -> AppResult<Option<(String, String)>> {
+    let Some(settings) = db.get_settings().await? else {
+        return Ok(None);
+    };
+    let Some(provider) = settings
+        .embedding_provider
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
+        return Ok(None);
+    };
+    let Some(model) = settings
+        .embedding_model
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
+        return Ok(None);
+    };
+
+    Ok(Some((provider.to_string(), model.to_string())))
+}
+
 fn configured_analyzer(settings: Option<&AppSettings>) -> AppResult<Option<RigRepoAnalyzer>> {
     let Some(settings) = settings else {
         return Ok(None);
@@ -464,4 +551,20 @@ async fn configured_vector_store(
 
 fn is_non_empty(value: Option<&str>) -> bool {
     value.map(str::trim).is_some_and(|value| !value.is_empty())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_transient_database_lock;
+    use crate::error::AppError;
+
+    #[test]
+    fn database_locked_storage_errors_are_transient_worker_errors() {
+        assert!(is_transient_database_lock(&AppError::Storage(
+            "error returned from database: (code: 5) database is locked".to_string(),
+        )));
+        assert!(!is_transient_database_lock(&AppError::Storage(
+            "missing repository".to_string(),
+        )));
+    }
 }

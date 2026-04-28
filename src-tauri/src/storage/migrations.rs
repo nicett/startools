@@ -111,6 +111,8 @@ pub async fn run(pool: &SqlitePool) -> AppResult<()> {
             embedding_base_url TEXT,
             embedding_api_key TEXT,
             embedding_model TEXT,
+            active_embedding_provider TEXT,
+            active_embedding_model TEXT,
             input_price_per_million REAL,
             output_price_per_million REAL
         )"#,
@@ -138,6 +140,30 @@ pub async fn run(pool: &SqlitePool) -> AppResult<()> {
             completed_at_ts INTEGER,
             updated_at_ts INTEGER,
             UNIQUE(embedding_provider, embedding_model)
+        )"#,
+        r#"CREATE TABLE IF NOT EXISTS embedding_index_jobs (
+            id TEXT PRIMARY KEY,
+            embedding_provider TEXT NOT NULL,
+            embedding_model TEXT NOT NULL,
+            embedding_dim INTEGER,
+            status TEXT NOT NULL CHECK (status IN ('pending', 'running', 'completed', 'failed')),
+            total_count INTEGER NOT NULL DEFAULT 0,
+            completed_count INTEGER NOT NULL DEFAULT 0,
+            failed_count INTEGER NOT NULL DEFAULT 0,
+            started_at TEXT,
+            finished_at TEXT,
+            error_message TEXT
+        )"#,
+        r#"CREATE TABLE IF NOT EXISTS repo_embedding_status (
+            repo_id INTEGER NOT NULL,
+            embedding_provider TEXT NOT NULL,
+            embedding_model TEXT NOT NULL,
+            embedding_dim INTEGER,
+            embedding_text_hash TEXT NOT NULL,
+            status TEXT NOT NULL CHECK (status IN ('pending', 'embedded', 'failed', 'stale')),
+            embedded_at TEXT,
+            error_message TEXT,
+            PRIMARY KEY (repo_id, embedding_provider, embedding_model)
         )"#,
         r#"CREATE TABLE IF NOT EXISTS collections (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -324,6 +350,8 @@ pub async fn run(pool: &SqlitePool) -> AppResult<()> {
     ensure_column(pool, "app_settings", "github_client_id", "TEXT").await?;
     ensure_column(pool, "app_settings", "github_client_secret", "TEXT").await?;
     ensure_column(pool, "app_settings", "active_account_id", "INTEGER").await?;
+    ensure_column(pool, "app_settings", "active_embedding_provider", "TEXT").await?;
+    ensure_column(pool, "app_settings", "active_embedding_model", "TEXT").await?;
     ensure_column(pool, "sync_runs", "account_id", "INTEGER").await?;
     ensure_column(pool, "sync_runs", "started_at_ts", "INTEGER").await?;
     ensure_column(pool, "sync_runs", "finished_at_ts", "INTEGER").await?;
