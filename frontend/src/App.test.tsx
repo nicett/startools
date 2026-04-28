@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import App from "./App";
 import i18n from "./i18n";
 import type {
+  ActivityCenterPayload,
   AiFinderCandidate,
   DashboardPayload,
   LocalEmbeddingModelsPayload,
@@ -17,6 +18,7 @@ import type {
 
 const apiMocks = vi.hoisted(() => ({
   analyzeRepository: vi.fn(),
+  getActivityCenter: vi.fn(),
   getDashboard: vi.fn(),
   getLocalEmbeddingModelInstallProgress: vi.fn(),
   getLocalEmbeddingModels: vi.fn(),
@@ -266,6 +268,17 @@ const taskCenterPayload: TaskCenterPayload = {
   ],
 };
 
+const emptyActivityCenterPayload: ActivityCenterPayload = {
+  summary: {
+    active_count: 0,
+    failed_count: 0,
+    primary_label: null,
+    primary_progress: null,
+  },
+  items: [],
+  updated_at_ts: 1_745_366_400,
+};
+
 const syncCenterPayload = {
   current: null,
   latest: null,
@@ -290,6 +303,7 @@ describe("App home shell", () => {
     apiMocks.getSettings.mockResolvedValue(disconnectedSettings);
     apiMocks.getLocalEmbeddingModels.mockResolvedValue(localEmbeddingModelsPayload);
     apiMocks.getDashboard.mockResolvedValue(emptyDashboard);
+    apiMocks.getActivityCenter.mockResolvedValue(emptyActivityCenterPayload);
     apiMocks.getSyncCenter.mockResolvedValue(syncCenterPayload);
     apiMocks.getTaskCenter.mockResolvedValue(taskCenterPayload);
     apiMocks.listRepositories.mockResolvedValue({ total: 0, repositories: [] });

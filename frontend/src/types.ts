@@ -61,6 +61,48 @@ export interface TaskCenterPayload {
   items: TaskCenterItem[];
 }
 
+export type ActivityStatus = "idle" | "pending" | "running" | "waiting" | "completed" | "failed";
+export type ActivityKind = "sync" | "analysis" | "embedding_index" | "model_download";
+export type ActivitySeverity = "info" | "success" | "warning" | "error";
+export type ActivityActionTarget = "sync_center" | "task_center" | "settings";
+
+export interface ActivityProgress {
+  completed: number;
+  total: number;
+  label: string;
+}
+
+export interface ActivityAction {
+  label: string;
+  target: ActivityActionTarget;
+  filter: string | null;
+}
+
+export interface ActivityItem {
+  id: string;
+  kind: ActivityKind;
+  title: string;
+  status: ActivityStatus;
+  detail: string;
+  progress: ActivityProgress | null;
+  severity: ActivitySeverity;
+  action: ActivityAction | null;
+  updated_at_ts: number | null;
+}
+
+export interface ActivitySummary {
+  active_count: number;
+  failed_count: number;
+  primary_label: string | null;
+  primary_progress: ActivityProgress | null;
+}
+
+export interface ActivityCenterPayload {
+  summary: ActivitySummary;
+  items: ActivityItem[];
+  updated_at_ts: number;
+}
+
 export interface SettingsPayload {
   github_configured: boolean;
   chat_provider: string | null;

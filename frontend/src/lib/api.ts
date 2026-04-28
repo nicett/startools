@@ -1,5 +1,6 @@
 ﻿import { invoke } from "@tauri-apps/api/core";
 import type {
+  ActivityCenterPayload,
   AiFinderInput,
   AiFinderPayload,
   AnalyzeRepositoryPayload,
@@ -34,6 +35,10 @@ export function getTaskCenter(filter?: TaskCenterFilter): Promise<TaskCenterPayl
       filter: filter ?? "all",
     },
   });
+}
+
+export function getActivityCenter(): Promise<ActivityCenterPayload> {
+  return invoke<ActivityCenterPayload>("get_activity_center");
 }
 
 export function getSettings(): Promise<SettingsPayload> {
