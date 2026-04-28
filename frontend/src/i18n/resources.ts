@@ -1174,3 +1174,58 @@ const zhSyncOverrides = (
   resources["zh-CN"].translation as Record<string, unknown>
 )["sync"] as Record<string, unknown>;
 zhSyncOverrides["navTitle"] = "\u540c\u6b65\u4efb\u52a1";
+
+const enActivity = ((resources.en.translation as Record<string, unknown>)["activity"] =
+  {}) as Record<string, unknown>;
+enActivity["open"] = "Open background activity";
+enActivity["idle"] = "No background activity";
+enActivity["none"] = "Idle";
+enActivity["activeCount"] = "{{count}} active";
+enActivity["failedCount"] = "{{count}} failed";
+enActivity["drawerTitle"] = "Background activity";
+enActivity["close"] = "Close background activity";
+enActivity["loading"] = "Loading activity";
+enActivity["empty"] = "No background work is running.";
+enActivity["updated"] = "Updated {{timestamp}}";
+enActivity["status"] = {
+  idle: "Idle",
+  pending: "Pending",
+  running: "Running",
+  waiting: "Waiting",
+  completed: "Completed",
+  failed: "Failed",
+};
+enActivity["kind"] = {
+  sync: "Sync",
+  analysis: "Analysis",
+  embedding_index: "Vector index",
+  model_download: "Model download",
+};
+
+const zhActivity = ((resources["zh-CN"].translation as Record<string, unknown>)["activity"] =
+  {}) as Record<string, unknown>;
+zhActivity["open"] = "\u6253\u5f00\u540e\u53f0\u6d3b\u52a8";
+zhActivity["idle"] = "\u6682\u65e0\u540e\u53f0\u6d3b\u52a8";
+zhActivity["none"] = "\u7a7a\u95f2";
+zhActivity["activeCount"] = "{{count}} \u4e2a\u6d3b\u52a8";
+zhActivity["failedCount"] = "{{count}} \u4e2a\u5931\u8d25";
+zhActivity["drawerTitle"] = "\u540e\u53f0\u6d3b\u52a8";
+zhActivity["close"] = "\u5173\u95ed\u540e\u53f0\u6d3b\u52a8";
+zhActivity["loading"] = "\u6b63\u5728\u52a0\u8f7d\u6d3b\u52a8";
+zhActivity["empty"] =
+  "\u5f53\u524d\u6ca1\u6709\u6b63\u5728\u8fd0\u884c\u7684\u540e\u53f0\u4efb\u52a1\u3002";
+zhActivity["updated"] = "\u66f4\u65b0\u4e8e {{timestamp}}";
+zhActivity["status"] = {
+  idle: "\u7a7a\u95f2",
+  pending: "\u7b49\u5f85",
+  running: "\u8fd0\u884c\u4e2d",
+  waiting: "\u7b49\u5f85\u4f9d\u8d56",
+  completed: "\u5b8c\u6210",
+  failed: "\u5931\u8d25",
+};
+zhActivity["kind"] = {
+  sync: "\u540c\u6b65",
+  analysis: "\u5206\u6790",
+  embedding_index: "\u5411\u91cf\u7d22\u5f15",
+  model_download: "\u6a21\u578b\u4e0b\u8f7d",
+};

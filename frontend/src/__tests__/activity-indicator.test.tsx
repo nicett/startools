@@ -1,0 +1,57 @@
+import { cleanup, render, screen } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
+
+import { ActivityIndicator } from "../components/ActivityIndicator";
+import i18n from "../i18n";
+import type { ActivityCenterPayload } from "../types";
+
+const payload: ActivityCenterPayload = {
+  summary: {
+    active_count: 2,
+    failed_count: 1,
+    primary_label: "Vector index",
+    primary_progress: { completed: 0, total: 706, label: "0 / 706" },
+  },
+  items: [
+    {
+      id: "embedding-index",
+      kind: "embedding_index",
+      title: "Vector index",
+      status: "waiting",
+      detail:
+        "Waiting for repository analysis. 706 repositories will be indexed automatically as analysis finishes.",
+      progress: { completed: 0, total: 706, label: "0 / 706" },
+      severity: "warning",
+      action: { label: "Open settings", target: "settings", filter: null },
+      updated_at_ts: null,
+    },
+  ],
+  updated_at_ts: 1_745_411_700,
+};
+
+beforeEach(async () => {
+  await i18n.changeLanguage("en");
+});
+
+afterEach(() => cleanup());
+
+test("renders active and failed counts with primary progress", () => {
+  render(<ActivityIndicator payload={payload} onOpenActivityCenter={vi.fn()} />);
+
+  expect(screen.getByRole("button", { name: /background activity/i })).toBeInTheDocument();
+  expect(screen.getByText("2 active")).toBeInTheDocument();
+  expect(screen.getByText("1 failed")).toBeInTheDocument();
+  expect(screen.getByText("Vector index")).toBeInTheDocument();
+  expect(screen.getByText("0 / 706")).toBeInTheDocument();
+});
+
+test("opens activity drawer from indicator", async () => {
+  const user = userEvent.setup();
+  const onOpenActivityCenter = vi.fn();
+  render(<ActivityIndicator payload={payload} onOpenActivityCenter={onOpenActivityCenter} />);
+
+  await user.click(screen.getByRole("button", { name: /background activity/i }));
+
+  expect(onOpenActivityCenter).toHaveBeenCalledTimes(1);
+});
