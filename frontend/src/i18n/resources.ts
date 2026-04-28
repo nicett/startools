@@ -1080,6 +1080,7 @@ enSettings["vectorIndexBuilding"] = "Building vector index: {{indexed}} / {{tota
 enSettings["vectorIndexReady"] = "Vector index ready: {{indexed}} / {{total}}";
 enSettings["vectorIndexMissing"] = "Vector index has not been built for the selected model.";
 enSettings["vectorIndexFailed"] = "Vector index build failed. {{error}}";
+enSettings["openActivityCenter"] = "Open activity center";
 
 const zhSettings = resources["zh-CN"].translation.settings as Record<string, unknown>;
 zhSettings["storageSection"] = "\u672c\u5730\u5b58\u50a8\u5360\u7528";
@@ -1129,6 +1130,7 @@ zhSettings["vectorIndexMissing"] =
   "\u5f53\u524d\u9009\u62e9\u7684\u6a21\u578b\u5c1a\u672a\u6784\u5efa\u5411\u91cf\u7d22\u5f15\u3002";
 zhSettings["vectorIndexFailed"] =
   "\u5411\u91cf\u7d22\u5f15\u6784\u5efa\u5931\u8d25\u3002{{error}}";
+zhSettings["openActivityCenter"] = "\u6253\u5f00\u6d3b\u52a8\u4e2d\u5fc3";
 
 const enBrowseFilterOverrides = (
   (resources.en.translation as Record<string, unknown>)["browse"] as Record<string, unknown>

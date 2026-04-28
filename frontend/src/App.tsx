@@ -3,6 +3,7 @@ import { useTranslation } from "react-i18next";
 import { FolderKanban, ListTodo, RefreshCw, Settings2, Sparkles } from "lucide-react";
 
 import { AiFinderPanel } from "./components/AiFinderPanel";
+import { ActivityDrawer } from "./components/ActivityDrawer";
 import { RepositoryBrowser } from "./components/RepositoryBrowser";
 import { RepositoryDetailPage } from "./components/RepositoryDetailPage";
 import { TaskCenterPage } from "./components/TaskCenterPage";
@@ -12,6 +13,7 @@ import { WorkspaceToolbarStatus } from "./components/WorkspaceToolbarStatus";
 import { normalizeLocale, persistLocale, type AppLocale } from "./i18n/locale";
 import {
   analyzeRepository,
+  getActivityCenter,
   getDashboard,
   getLocalEmbeddingModelInstallProgress,
   getLocalEmbeddingModels,
@@ -33,6 +35,8 @@ import {
   installLocalEmbeddingModel,
 } from "./lib/api";
 import type {
+  ActivityActionTarget,
+  ActivityCenterPayload,
   DashboardPayload,
   LocalEmbeddingModelInstallProgressPayload,
   LocalEmbeddingModelsPayload,
@@ -127,6 +131,8 @@ export function App() {
   const [homeMode, setHomeMode] = useState<HomeMode>("ai");
   const [taskCenterFilter, setTaskCenterFilter] = useState<TaskCenterFilter>("all");
   const [taskCenterPayload, setTaskCenterPayload] = useState<TaskCenterPayload | null>(null);
+  const [activityPayload, setActivityPayload] = useState<ActivityCenterPayload | null>(null);
+  const [isActivityDrawerOpen, setIsActivityDrawerOpen] = useState(false);
   const [isTaskCenterLoading, setIsTaskCenterLoading] = useState(false);
   const [taskCenterErrorMessage, setTaskCenterErrorMessage] = useState<string | null>(null);
   const [syncCenterPayload, setSyncCenterPayload] = useState<SyncCenterPayload | null>(null);
@@ -475,6 +481,52 @@ export function App() {
     return payload;
   }, [tauriRuntime]);
 
+  const refreshActivityCenter = useCallback(async () => {
+    if (!tauriRuntime) {
+      setActivityPayload(null);
+      return null;
+    }
+
+    const payload = await getActivityCenter();
+    setActivityPayload(payload);
+    return payload;
+  }, [tauriRuntime]);
+
+  useEffect(() => {
+    if (!tauriRuntime) {
+      setActivityPayload(null);
+      return;
+    }
+
+    let cancelled = false;
+    let timeoutId: number | null = null;
+
+    async function poll() {
+      try {
+        const payload = await getActivityCenter();
+        if (cancelled) {
+          return;
+        }
+        setActivityPayload(payload);
+        const hasActiveWork = payload.summary.active_count > 0 || payload.summary.failed_count > 0;
+        timeoutId = window.setTimeout(poll, hasActiveWork ? 2000 : 12000);
+      } catch {
+        if (!cancelled) {
+          timeoutId = window.setTimeout(poll, 12000);
+        }
+      }
+    }
+
+    void poll();
+
+    return () => {
+      cancelled = true;
+      if (timeoutId !== null) {
+        window.clearTimeout(timeoutId);
+      }
+    };
+  }, [tauriRuntime]);
+
   async function handleLocaleChange(locale: AppLocale) {
     persistLocale(locale);
     await i18n.changeLanguage(locale);
@@ -483,6 +535,22 @@ export function App() {
   function reloadBrowseResultsIfActive() {
     if (homeMode === "browse") {
       setBrowseReloadVersion((version) => version + 1);
+    }
+  }
+
+  function handleActivityNavigate(target: ActivityActionTarget, filter: string | null) {
+    setIsActivityDrawerOpen(false);
+    if (target === "sync_center") {
+      setActiveView("sync");
+      return;
+    }
+    if (target === "task_center") {
+      setTaskCenterFilter(filter === "running" || filter === "failed" ? filter : "all");
+      setActiveView("tasks");
+      return;
+    }
+    if (target === "settings") {
+      setActiveView("settings");
     }
   }
 
@@ -548,6 +616,7 @@ export function App() {
       if (syncPayload?.current?.status === "running") {
         setSyncCenterReloadVersion((version) => version + 1);
       }
+      void refreshActivityCenter();
       setCurrentStage({ key: "app.githubStarsSynced", values: { login: result.github_login } });
       setStatusMessage({
         key: "app.githubSyncSummary",
@@ -579,6 +648,7 @@ export function App() {
       if (syncPayload?.current?.status === "running") {
         setSyncCenterReloadVersion((version) => version + 1);
       }
+      void refreshActivityCenter();
       setCurrentStage({ key: "app.syncingGithubStars" });
       setStatusMessage(result.message);
       reloadBrowseResultsIfActive();
@@ -638,6 +708,7 @@ export function App() {
     try {
       const nextSettings = await saveSettings(input);
       setSettings(nextSettings);
+      void refreshActivityCenter();
       setCurrentStage({ key: "app.aiSettingsSaved" });
     } catch (error) {
       setStatusMessage(getErrorMessage(error));
@@ -726,6 +797,7 @@ export function App() {
       const nextSettings = await getSettings();
       setLocalEmbeddingModels(modelsPayload);
       setSettings(nextSettings);
+      void refreshActivityCenter();
     } catch (error) {
       setStatusMessage(getErrorMessage(error));
     } finally {
@@ -778,6 +850,7 @@ export function App() {
     try {
       const result = await analyzeRepository(repositoryId);
       setDashboard(result.dashboard);
+      void refreshActivityCenter();
       if (result.repository_full_name) {
         setCurrentStage({
           key: result.analyzed ? "app.repositoryAnalysisComplete" : "app.repositoryAnalysisQueued",
@@ -879,6 +952,7 @@ export function App() {
 
               <div className="min-w-0">
                 <WorkspaceToolbarStatus
+                  activityPayload={activityPayload}
                   currentLocale={currentLocale}
                   currentStage={toolbarCurrentStage}
                   failedRepositoriesCount={dashboard.failed_repositories_count}
@@ -896,6 +970,7 @@ export function App() {
                     setTaskCenterFilter("all");
                     setActiveView("tasks");
                   }}
+                  onOpenActivityCenter={() => setIsActivityDrawerOpen(true)}
                   onSyncStars={handleSyncStars}
                   pendingRepositoriesCount={dashboard.pending_repositories_count}
                   repositoriesCount={dashboard.repositories_count}
@@ -936,6 +1011,7 @@ export function App() {
                     onPurgeCurrentAccountAndSignOut={handlePurgeCurrentAccountAndSignOut}
                     onInstallLocalEmbeddingModel={handleInstallLocalEmbeddingModel}
                     onDeleteLocalEmbeddingModel={handleDeleteLocalEmbeddingModel}
+                    onOpenActivityCenter={() => setIsActivityDrawerOpen(true)}
                     onTestChatConnection={handleTestChatConnection}
                   />
                 </section>
@@ -1002,6 +1078,12 @@ export function App() {
           </section>
         </section>
       </section>
+      <ActivityDrawer
+        open={isActivityDrawerOpen}
+        payload={activityPayload}
+        onClose={() => setIsActivityDrawerOpen(false)}
+        onNavigate={handleActivityNavigate}
+      />
     </main>
   );
 }

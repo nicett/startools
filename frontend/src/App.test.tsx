@@ -1018,6 +1018,44 @@ describe("App home shell", () => {
     await waitFor(() => expect(apiMocks.getSyncCenter.mock.calls.length).toBeGreaterThanOrEqual(2));
   });
 
+  it("shows activity indicator and opens activity drawer", async () => {
+    const user = userEvent.setup();
+    apiMocks.hasTauriRuntime.mockReturnValue(true);
+    apiMocks.getSettings.mockResolvedValue(connectedSettings);
+    apiMocks.getDashboard.mockResolvedValue(connectedDashboard);
+    apiMocks.getActivityCenter.mockResolvedValue({
+      summary: {
+        active_count: 1,
+        failed_count: 0,
+        primary_label: "Vector index",
+        primary_progress: { completed: 0, total: 706, label: "0 / 706" },
+      },
+      items: [
+        {
+          id: "embedding-index",
+          kind: "embedding_index",
+          title: "Vector index",
+          status: "waiting",
+          detail:
+            "Waiting for repository analysis. 706 repositories will be indexed automatically as analysis finishes.",
+          progress: { completed: 0, total: 706, label: "0 / 706" },
+          severity: "warning",
+          action: { label: "Open settings", target: "settings", filter: null },
+          updated_at_ts: null,
+        },
+      ],
+      updated_at_ts: 1_745_411_700,
+    } satisfies ActivityCenterPayload);
+
+    render(<App />);
+
+    expect(await screen.findByRole("button", { name: /background activity/i })).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: /background activity/i }));
+
+    expect(screen.getByRole("dialog", { name: /background activity/i })).toBeInTheDocument();
+    expect(screen.getByText(/Waiting for repository analysis/i)).toBeInTheDocument();
+  });
+
   it("still allows locale switching while settings is a standalone view", async () => {
     const user = userEvent.setup();
 

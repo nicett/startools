@@ -32,6 +32,7 @@ interface SettingsPageProps {
   onPurgeCurrentAccountAndSignOut: () => void;
   onInstallLocalEmbeddingModel?: (modelId: string) => void | Promise<void>;
   onDeleteLocalEmbeddingModel?: (modelId: string) => void | Promise<void>;
+  onOpenActivityCenter?: () => void;
   onTestChatConnection: () => void;
 }
 
@@ -103,6 +104,7 @@ export function SettingsPage({
   onPurgeCurrentAccountAndSignOut,
   onInstallLocalEmbeddingModel,
   onDeleteLocalEmbeddingModel,
+  onOpenActivityCenter,
   onTestChatConnection,
 }: SettingsPageProps) {
   const { t } = useTranslation();
@@ -678,6 +680,12 @@ export function SettingsPage({
               <p className="rounded-md border bg-muted/30 px-3 py-2 text-sm text-muted-foreground">
                 {t("settings.vectorIndexMissing")}
               </p>
+            ) : null}
+            {onOpenActivityCenter &&
+            (vectorIndexBuilding || vectorIndexMissing || vectorIndexFailed) ? (
+              <button className={buttonClassName} onClick={onOpenActivityCenter} type="button">
+                {t("settings.openActivityCenter")}
+              </button>
             ) : null}
             <button
               className={buttonClassName}

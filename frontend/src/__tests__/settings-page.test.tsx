@@ -301,6 +301,51 @@ test("locks vector model controls while vector index is rebuilding", async () =>
   expect(screen.getByText(/Building vector index: 3 \/ 12/i)).toBeInTheDocument();
 });
 
+test("opens activity center from vector index status", async () => {
+  await i18n.changeLanguage("en");
+  const user = userEvent.setup();
+  const onOpenActivityCenter = vi.fn();
+
+  render(
+    <SettingsPage
+      settings={{
+        ...configuredSettings,
+        embedding_provider: "local-fastembed",
+        embedding_model: "intfloat/multilingual-e5-base",
+        embedding_configured: true,
+        local_embedding_ready: true,
+        embedding_base_url: null,
+        vector_index: {
+          status: "running",
+          embedding_provider: "local-fastembed",
+          embedding_model: "intfloat/multilingual-e5-base",
+          indexed_repositories: 3,
+          total_repositories: 12,
+          last_error: null,
+        },
+      }}
+      localEmbeddingModels={localEmbeddingModels}
+      currentLocale="en"
+      isSigningIn={false}
+      isSyncing={false}
+      isSavingAiSettings={false}
+      isTestingChat={false}
+      onLocaleChange={vi.fn()}
+      onSignInWithGitHub={vi.fn()}
+      onSyncStars={vi.fn()}
+      onSaveAiSettings={vi.fn()}
+      onSignOutCurrentAccount={vi.fn()}
+      onPurgeCurrentAccountAndSignOut={vi.fn()}
+      onOpenActivityCenter={onOpenActivityCenter}
+      onTestChatConnection={vi.fn()}
+    />,
+  );
+
+  await user.click(screen.getByRole("button", { name: /Open activity center/i }));
+
+  expect(onOpenActivityCenter).toHaveBeenCalledTimes(1);
+});
+
 test("shows local embedding install progress and download speed", async () => {
   await i18n.changeLanguage("en");
 

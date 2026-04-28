@@ -11,8 +11,11 @@ import { useTranslation } from "react-i18next";
 
 import type { AppLocale } from "../i18n/locale";
 import { formatUnixTimestamp } from "../lib/formatters";
+import type { ActivityCenterPayload } from "../types";
+import { ActivityIndicator } from "./ActivityIndicator";
 
 interface WorkspaceToolbarStatusProps {
+  activityPayload: ActivityCenterPayload | null;
   currentLocale: AppLocale;
   currentStage: string | null;
   failedRepositoriesCount: number;
@@ -24,6 +27,7 @@ interface WorkspaceToolbarStatusProps {
   onOpenFailedTasks: () => void;
   onOpenTaskCenter: () => void;
   onConnectGitHub: () => void;
+  onOpenActivityCenter: () => void;
   onSyncStars: () => void;
   pendingRepositoriesCount: number;
   repositoriesCount: number;
@@ -38,6 +42,7 @@ const secondaryActionButtonClassName =
   "inline-flex min-h-9 items-center rounded-md px-3 text-sm text-muted-foreground transition-colors hover:bg-background/70 hover:text-foreground disabled:cursor-not-allowed disabled:opacity-60";
 
 export function WorkspaceToolbarStatus({
+  activityPayload,
   currentLocale,
   currentStage,
   failedRepositoriesCount,
@@ -49,6 +54,7 @@ export function WorkspaceToolbarStatus({
   onOpenFailedTasks,
   onOpenTaskCenter,
   onConnectGitHub,
+  onOpenActivityCenter,
   onSyncStars,
   pendingRepositoriesCount,
   repositoriesCount,
@@ -134,6 +140,11 @@ export function WorkspaceToolbarStatus({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          <ActivityIndicator
+            payload={activityPayload}
+            onOpenActivityCenter={onOpenActivityCenter}
+          />
+
           <button
             className={actionButtonClassName}
             disabled={githubConfigured ? isSyncing : isSigningIn}
