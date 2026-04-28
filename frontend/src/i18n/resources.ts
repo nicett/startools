@@ -1002,6 +1002,9 @@ enFinderHints["vectorIndexStatus"] = {
   missing: "missing",
   ready: "ready",
   rebuilding: "rebuilding",
+  pending: "pending",
+  running: "running",
+  completed: "ready",
   failed: "failed",
 };
 
@@ -1015,6 +1018,9 @@ zhFinderHints["vectorIndexStatus"] = {
   missing: "\u672a\u5efa\u7acb",
   ready: "\u53ef\u7528",
   rebuilding: "\u91cd\u5efa\u4e2d",
+  pending: "\u7b49\u5f85\u4e2d",
+  running: "\u6784\u5efa\u4e2d",
+  completed: "\u53ef\u7528",
   failed: "\u5931\u8d25",
 };
 const enTaskOverrides = (resources.en.translation as Record<string, unknown>)["tasks"] as Record<
@@ -1069,7 +1075,11 @@ enSettings["localEmbeddingSelect"] = "Select";
 enSettings["installLocalEmbeddingModel"] = "Install";
 enSettings["installingLocalEmbeddingModel"] = "Installing...";
 enSettings["deleteLocalEmbeddingModel"] = "Delete";
-enSettings["vectorIndexRebuilding"] = "Rebuilding vector index: {{indexed}} / {{total}}";
+enSettings["activeEmbeddingModel"] = "Active search index";
+enSettings["vectorIndexBuilding"] = "Building vector index: {{indexed}} / {{total}}";
+enSettings["vectorIndexReady"] = "Vector index ready: {{indexed}} / {{total}}";
+enSettings["vectorIndexMissing"] = "Vector index has not been built for the selected model.";
+enSettings["vectorIndexFailed"] = "Vector index build failed. {{error}}";
 
 const zhSettings = resources["zh-CN"].translation.settings as Record<string, unknown>;
 zhSettings["storageSection"] = "\u672c\u5730\u5b58\u50a8\u5360\u7528";
@@ -1110,8 +1120,15 @@ zhSettings["localEmbeddingSelect"] = "\u9009\u62e9";
 zhSettings["installLocalEmbeddingModel"] = "\u5b89\u88c5";
 zhSettings["installingLocalEmbeddingModel"] = "\u5b89\u88c5\u4e2d...";
 zhSettings["deleteLocalEmbeddingModel"] = "\u5220\u9664";
-zhSettings["vectorIndexRebuilding"] =
-  "\u6b63\u5728\u91cd\u5efa\u5411\u91cf\u7d22\u5f15\uff1a{{indexed}} / {{total}}";
+zhSettings["activeEmbeddingModel"] = "\u5f53\u524d\u641c\u7d22\u7d22\u5f15";
+zhSettings["vectorIndexBuilding"] =
+  "\u6b63\u5728\u6784\u5efa\u5411\u91cf\u7d22\u5f15\uff1a{{indexed}} / {{total}}";
+zhSettings["vectorIndexReady"] =
+  "\u5411\u91cf\u7d22\u5f15\u5df2\u5c31\u7eea\uff1a{{indexed}} / {{total}}";
+zhSettings["vectorIndexMissing"] =
+  "\u5f53\u524d\u9009\u62e9\u7684\u6a21\u578b\u5c1a\u672a\u6784\u5efa\u5411\u91cf\u7d22\u5f15\u3002";
+zhSettings["vectorIndexFailed"] =
+  "\u5411\u91cf\u7d22\u5f15\u6784\u5efa\u5931\u8d25\u3002{{error}}";
 
 const enBrowseFilterOverrides = (
   (resources.en.translation as Record<string, unknown>)["browse"] as Record<string, unknown>

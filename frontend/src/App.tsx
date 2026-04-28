@@ -89,6 +89,8 @@ const demoSettings: SettingsPayload = {
   embedding_configured: false,
   local_embedding_ready: false,
   embedding_base_url: null,
+  active_embedding_provider: null,
+  active_embedding_model: null,
   input_price_per_million: null,
   output_price_per_million: null,
   local_credentials_notice:
@@ -221,11 +223,12 @@ export function App() {
     }
 
     let cancelled = false;
+    const modelId = installingLocalEmbeddingModelId;
     let lastSample: { bytes: number; timestamp: number } | null = null;
 
     async function pollInstallProgress() {
       try {
-        const progress = await getLocalEmbeddingModelInstallProgress(installingLocalEmbeddingModelId);
+        const progress = await getLocalEmbeddingModelInstallProgress(modelId);
         if (cancelled) {
           return;
         }
@@ -984,6 +987,7 @@ export function App() {
                         settings.embedding_provider === "local-fastembed" ||
                         settings.embedding_provider === "local_fastembed"
                       }
+                      activeEmbeddingModel={settings.active_embedding_model}
                       vectorIndexStatus={settings.vector_index.status}
                       vectorIndexLabel={`${settings.vector_index.indexed_repositories} / ${settings.vector_index.total_repositories}`}
                       isRuntimeAvailable={tauriRuntime}

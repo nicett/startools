@@ -22,6 +22,8 @@ const configuredSettings: SettingsPayload = {
   embedding_configured: true,
   local_embedding_ready: true,
   embedding_base_url: "https://api.example.test/v1",
+  active_embedding_provider: "openai-compatible",
+  active_embedding_model: "text-embedding-3-small",
   input_price_per_million: 0.15,
   output_price_per_million: 0.6,
   local_credentials_notice:
@@ -146,7 +148,7 @@ test("renders configured model values", () => {
 
   expect(screen.getByText("已连接")).toBeInTheDocument();
   expect(screen.getByText("gpt-4o-mini")).toBeInTheDocument();
-  expect(screen.getByText("text-embedding-3-small")).toBeInTheDocument();
+  expect(screen.getAllByText("text-embedding-3-small").length).toBeGreaterThan(0);
 });
 
 test("renders locale switch in settings while keeping GitHub account controls out", () => {
@@ -192,6 +194,8 @@ test("calls locale change from the settings locale switch", async () => {
       onSignInWithGitHub={vi.fn()}
       onSyncStars={vi.fn()}
       onSaveAiSettings={vi.fn()}
+      onSignOutCurrentAccount={vi.fn()}
+      onPurgeCurrentAccountAndSignOut={vi.fn()}
       onTestChatConnection={vi.fn()}
     />,
   );
@@ -281,7 +285,7 @@ test("locks vector model controls while vector index is rebuilding", async () =>
       local_embedding_ready: true,
       embedding_base_url: null,
       vector_index: {
-        status: "rebuilding",
+        status: "running",
         embedding_provider: "local-fastembed",
         embedding_model: "intfloat/multilingual-e5-base",
         indexed_repositories: 3,
@@ -294,7 +298,7 @@ test("locks vector model controls while vector index is rebuilding", async () =>
 
   expect(screen.getByRole("combobox", { name: /Embedding provider/i })).toBeDisabled();
   expect(screen.getByRole("combobox", { name: /Local embedding model/i })).toBeDisabled();
-  expect(screen.getByText(/Rebuilding vector index: 3 \/ 12/i)).toBeInTheDocument();
+  expect(screen.getByText(/Building vector index: 3 \/ 12/i)).toBeInTheDocument();
 });
 
 test("shows local embedding install progress and download speed", async () => {

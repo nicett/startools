@@ -100,6 +100,8 @@ const disconnectedSettings: SettingsPayload = {
   embedding_configured: false,
   local_embedding_ready: false,
   embedding_base_url: null,
+  active_embedding_provider: null,
+  active_embedding_model: null,
   input_price_per_million: null,
   output_price_per_million: null,
   local_credentials_notice:

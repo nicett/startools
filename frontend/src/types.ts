@@ -73,6 +73,8 @@ export interface SettingsPayload {
   embedding_configured: boolean;
   local_embedding_ready: boolean;
   embedding_base_url: string | null;
+  active_embedding_provider: string | null;
+  active_embedding_model: string | null;
   input_price_per_million: number | null;
   output_price_per_million: number | null;
   local_credentials_notice: string;
@@ -80,7 +82,14 @@ export interface SettingsPayload {
   vector_index: VectorIndexPayload;
 }
 
-export type VectorIndexStatus = "missing" | "ready" | "rebuilding" | "failed";
+export type VectorIndexStatus =
+  | "missing"
+  | "ready"
+  | "rebuilding"
+  | "pending"
+  | "running"
+  | "completed"
+  | "failed";
 
 export interface VectorIndexPayload {
   status: VectorIndexStatus;
