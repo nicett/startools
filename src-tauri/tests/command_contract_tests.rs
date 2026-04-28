@@ -417,6 +417,53 @@ fn sync_center_payload_serializes_expected_keys() {
 }
 
 #[test]
+fn activity_center_payload_serializes_expected_keys() {
+    let payload = startools_lib::activity::ActivityCenterPayload {
+        summary: startools_lib::activity::ActivitySummaryPayload {
+            active_count: 2,
+            failed_count: 1,
+            primary_label: Some("Vector index 12 / 100".to_string()),
+            primary_progress: Some(startools_lib::activity::ActivityProgressPayload {
+                completed: 12,
+                total: 100,
+                label: "12 / 100".to_string(),
+            }),
+        },
+        items: vec![startools_lib::activity::ActivityItemPayload {
+            id: "embedding-index".to_string(),
+            kind: "embedding_index".to_string(),
+            title: "Vector index".to_string(),
+            status: "running".to_string(),
+            detail: "Indexing repositories for Multilingual E5 Base".to_string(),
+            progress: Some(startools_lib::activity::ActivityProgressPayload {
+                completed: 12,
+                total: 100,
+                label: "12 / 100".to_string(),
+            }),
+            severity: "info".to_string(),
+            action: Some(startools_lib::activity::ActivityActionPayload {
+                label: "Open settings".to_string(),
+                target: "settings".to_string(),
+                filter: None,
+            }),
+            updated_at_ts: Some(1_745_411_696),
+        }],
+        updated_at_ts: 1_745_411_700,
+    };
+
+    let json = serde_json::to_value(payload).unwrap();
+
+    assert_eq!(json["summary"]["active_count"], 2);
+    assert_eq!(json["summary"]["failed_count"], 1);
+    assert_eq!(json["summary"]["primary_label"], "Vector index 12 / 100");
+    assert_eq!(json["summary"]["primary_progress"]["completed"], 12);
+    assert_eq!(json["items"][0]["kind"], "embedding_index");
+    assert_eq!(json["items"][0]["status"], "running");
+    assert_eq!(json["items"][0]["action"]["target"], "settings");
+    assert_eq!(json["updated_at_ts"], 1_745_411_700);
+}
+
+#[test]
 fn sync_request_payload_serializes_singleton_response() {
     let payload = SyncRequestPayload {
         accepted: false,

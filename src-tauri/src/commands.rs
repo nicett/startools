@@ -9,6 +9,7 @@ use tokio::{
 };
 use url::Url;
 
+use crate::activity::{load_activity_center_payload_for_state, ActivityCenterPayload};
 use crate::ai::{rig_chat_config_from_settings, RigChatConfig, RigRepoAnalyzer};
 use crate::app_state::{AppState, MountedAccountState};
 use crate::domain::TaskKind;
@@ -2067,6 +2068,15 @@ pub async fn get_sync_center(
     load_sync_center_payload_for_state(&state)
         .await
         .map_err(|error| sanitize_command_error(error, "Failed to load sync center"))
+}
+
+#[tauri::command]
+pub async fn get_activity_center(
+    state: State<'_, AppState>,
+) -> Result<ActivityCenterPayload, CommandError> {
+    load_activity_center_payload_for_state(&state)
+        .await
+        .map_err(|error| sanitize_command_error(error, "Failed to load activity center"))
 }
 
 #[tauri::command]

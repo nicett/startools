@@ -115,6 +115,75 @@ async fn seed_analyzed_repository(db: &Db, github_id: i64, is_starred: bool) -> 
 }
 
 #[tokio::test]
+async fn embedding_dependency_counts_distinguish_ready_waiting_and_failed_repos() {
+    let db = Db::in_memory().await.unwrap();
+    let account_id = db.upsert_account("octo", "token").await.unwrap();
+
+    let analyzed_id = db
+        .upsert_repository(sample_repository_input(account_id, 101, true))
+        .await
+        .unwrap();
+    db.upsert_repo_analysis(analyzed_id, &sample_output("Analyzed"))
+        .await
+        .unwrap();
+
+    let waiting_id = db
+        .upsert_repository(sample_repository_input(account_id, 102, true))
+        .await
+        .unwrap();
+
+    let embedded_id = db
+        .upsert_repository(sample_repository_input(account_id, 103, true))
+        .await
+        .unwrap();
+    db.upsert_repo_analysis(embedded_id, &sample_output("Embedded"))
+        .await
+        .unwrap();
+    db.upsert_repo_embedding_status(RepoEmbeddingStatusInput {
+        repo_id: embedded_id,
+        embedding_provider: "local-fastembed".to_string(),
+        embedding_model: "intfloat/multilingual-e5-base".to_string(),
+        embedding_dim: Some(768),
+        embedding_text_hash: "hash".to_string(),
+        status: RepoEmbeddingStatusKind::Embedded,
+        error_message: None,
+    })
+    .await
+    .unwrap();
+
+    let failed_id = db
+        .upsert_repository(sample_repository_input(account_id, 104, true))
+        .await
+        .unwrap();
+    db.upsert_repo_analysis(failed_id, &sample_output("Failed"))
+        .await
+        .unwrap();
+    db.upsert_repo_embedding_status(RepoEmbeddingStatusInput {
+        repo_id: failed_id,
+        embedding_provider: "local-fastembed".to_string(),
+        embedding_model: "intfloat/multilingual-e5-base".to_string(),
+        embedding_dim: Some(768),
+        embedding_text_hash: "old-hash".to_string(),
+        status: RepoEmbeddingStatusKind::Failed,
+        error_message: Some("embed failed".to_string()),
+    })
+    .await
+    .unwrap();
+
+    let counts = db
+        .embedding_dependency_counts("local-fastembed", "intfloat/multilingual-e5-base")
+        .await
+        .unwrap();
+
+    assert_eq!(counts.starred_total, 4);
+    assert_eq!(counts.embedded_count, 1);
+    assert_eq!(counts.ready_to_index_count, 2);
+    assert_eq!(counts.waiting_for_analysis_count, 1);
+    assert_eq!(counts.failed_count, 1);
+    assert!(waiting_id > 0);
+}
+
+#[tokio::test]
 async fn vector_document_mapping_round_trips_full_row() {
     let db = Db::in_memory().await.unwrap();
     db.upsert_vector_document(doc(

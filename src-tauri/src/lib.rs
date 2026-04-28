@@ -1,3 +1,4 @@
+pub mod activity;
 pub mod ai;
 pub mod analysis;
 pub mod app_state;
@@ -114,6 +115,7 @@ pub fn run() {
             commands::get_dashboard,
             commands::get_task_center,
             commands::get_sync_center,
+            commands::get_activity_center,
             commands::get_settings,
             commands::get_local_embedding_models,
             commands::get_local_embedding_model_install_progress,

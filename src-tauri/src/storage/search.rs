@@ -173,6 +173,15 @@ pub struct RepoEmbeddingStatusRow {
     pub error_message: Option<String>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EmbeddingDependencyCounts {
+    pub starred_total: i64,
+    pub embedded_count: i64,
+    pub ready_to_index_count: i64,
+    pub waiting_for_analysis_count: i64,
+    pub failed_count: i64,
+}
+
 impl Db {
     pub async fn upsert_vector_document(&self, input: VectorDocumentInput) -> AppResult<()> {
         let VectorDocumentInput {
@@ -564,6 +573,49 @@ impl Db {
         })?;
 
         Ok(count > 0)
+    }
+
+    pub async fn embedding_dependency_counts(
+        &self,
+        provider: &str,
+        model: &str,
+    ) -> AppResult<EmbeddingDependencyCounts> {
+        let row = sqlx::query_as::<_, (i64, i64, i64, i64, i64)>(
+            r#"SELECT
+                COUNT(*) AS starred_total,
+                COALESCE(SUM(CASE WHEN s.status = 'embedded' THEN 1 ELSE 0 END), 0) AS embedded_count,
+                COALESCE(SUM(CASE
+                    WHEN a.repository_id IS NOT NULL
+                     AND (s.repo_id IS NULL OR s.status IN ('pending', 'failed', 'stale'))
+                    THEN 1 ELSE 0 END
+                ), 0) AS ready_to_index_count,
+                COALESCE(SUM(CASE WHEN a.repository_id IS NULL THEN 1 ELSE 0 END), 0) AS waiting_for_analysis_count,
+                COALESCE(SUM(CASE WHEN s.status = 'failed' THEN 1 ELSE 0 END), 0) AS failed_count
+            FROM repositories r
+            LEFT JOIN repo_analyses a ON a.repository_id = r.id
+            LEFT JOIN repo_embedding_status s
+              ON s.repo_id = r.id
+             AND s.embedding_provider = ?1
+             AND s.embedding_model = ?2
+            WHERE r.is_starred = 1"#,
+        )
+        .bind(provider)
+        .bind(model)
+        .fetch_one(self.pool())
+        .await
+        .map_err(|err| {
+            AppError::Storage(format!(
+                "load embedding dependency counts for {provider}:{model}: {err}"
+            ))
+        })?;
+
+        Ok(EmbeddingDependencyCounts {
+            starred_total: row.0,
+            embedded_count: row.1,
+            ready_to_index_count: row.2,
+            waiting_for_analysis_count: row.3,
+            failed_count: row.4,
+        })
     }
 
     pub async fn vector_index_state(
