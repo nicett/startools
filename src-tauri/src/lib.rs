@@ -88,7 +88,6 @@ pub fn run() {
                     controller_db_path.to_string_lossy().into_owned(),
                 )
             };
-            spawn_repository_task_worker(state.clone());
             let startup_state = state.clone();
             tauri::async_runtime::spawn(async move {
                 if let Some(account) = startup_state.mounted_account() {
@@ -106,6 +105,7 @@ pub fn run() {
                         eprintln!("startup sync request skipped: {error}");
                     }
                 }
+                spawn_repository_task_worker(startup_state);
             });
             app.manage(state);
             Ok(())

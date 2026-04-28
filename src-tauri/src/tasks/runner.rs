@@ -171,11 +171,18 @@ async fn run_repository_task_worker(state: AppState) -> AppResult<()> {
                 }
             }
             Err(error) => {
-                eprintln!("repository task worker iteration failed: {error}");
+                if !is_transient_database_lock(&error) {
+                    eprintln!("repository task worker iteration failed: {error}");
+                }
                 sleep(TASK_WORKER_POLL_INTERVAL).await;
             }
         }
     }
+}
+
+fn is_transient_database_lock(error: &AppError) -> bool {
+    let message = error.to_string().to_ascii_lowercase();
+    message.contains("database is locked") || message.contains("code: 5")
 }
 
 #[doc(hidden)]
@@ -544,4 +551,20 @@ async fn configured_vector_store(
 
 fn is_non_empty(value: Option<&str>) -> bool {
     value.map(str::trim).is_some_and(|value| !value.is_empty())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_transient_database_lock;
+    use crate::error::AppError;
+
+    #[test]
+    fn database_locked_storage_errors_are_transient_worker_errors() {
+        assert!(is_transient_database_lock(&AppError::Storage(
+            "error returned from database: (code: 5) database is locked".to_string(),
+        )));
+        assert!(!is_transient_database_lock(&AppError::Storage(
+            "missing repository".to_string(),
+        )));
+    }
 }
