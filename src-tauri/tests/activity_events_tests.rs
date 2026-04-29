@@ -11,7 +11,31 @@ use startools_lib::{
 
 #[test]
 fn activity_event_types_serialize_with_stable_snake_case_values() {
+    let payload = ActivityEventPayload {
+        job_id: "repo-task:42".to_string(),
+        kind: ActivityEventKind::RepositoryAnalysis,
+        status: ActivityEventStatus::Running,
+        stage: ActivityEventStage::AnalysisRunningLlm,
+        title: "Repository analysis".to_string(),
+        message: "Analyzing tauri-apps/tauri".to_string(),
+        current: Some(3),
+        total: Some(10),
+        repository_id: Some(42),
+        repository_full_name: Some("tauri-apps/tauri".to_string()),
+        embedding_provider: None,
+        embedding_model: None,
+        error: None,
+        updated_at_ts: 1_777_399_200,
+    };
+    let json = serde_json::to_value(&payload).unwrap();
+
     assert_eq!(ACTIVITY_EVENT_NAME, "activity:event");
+    assert_eq!(json["kind"], "repository_analysis");
+    assert_eq!(json["status"], "running");
+    assert_eq!(json["stage"], "analysis_running_llm");
+    assert_eq!(json["job_id"], "repo-task:42");
+    assert_eq!(json["repository_full_name"], "tauri-apps/tauri");
+    assert_eq!(json["embedding_provider"], serde_json::Value::Null);
     assert_eq!(
         serde_json::to_value(ActivityEventKind::RepositoryAnalysis).unwrap(),
         "repository_analysis"
