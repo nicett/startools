@@ -1,5 +1,8 @@
 use async_trait::async_trait;
 use serde_json::json;
+use startools_lib::activity_events::{
+    ActivityEventPayload, ActivityEventSink, ActivityEventStage, ActivityEventStatus,
+};
 use startools_lib::ai::{AiResponse, RepoAnalysisInput, RepoAnalysisOutput, RepoAnalyzer};
 use startools_lib::app_state::AppState;
 use startools_lib::domain::{TaskKind, TaskStatus, UsageRecord};
@@ -12,7 +15,8 @@ use startools_lib::storage::search::{
 };
 use startools_lib::storage::{Db, NewTask, RepositoryInput, SettingsInput};
 use startools_lib::tasks::runner::{
-    run_next_repository_task, run_next_repository_task_with_refresher, RepositoryMetadataRefresher,
+    run_next_repository_task, run_next_repository_task_with_events,
+    run_next_repository_task_with_refresher, RepositoryMetadataRefresher,
 };
 use std::sync::{Arc, Mutex};
 
@@ -103,6 +107,29 @@ impl RepoAnalyzer for MockAnalyzer {
             usage: Some(sample_usage()),
             raw_usage_json: Some(json!({ "total_tokens": 150 })),
         })
+    }
+}
+
+#[derive(Clone, Default)]
+struct RecordingActivitySink {
+    events: Arc<Mutex<Vec<ActivityEventPayload>>>,
+}
+
+impl RecordingActivitySink {
+    fn events(&self) -> Vec<ActivityEventPayload> {
+        self.events
+            .lock()
+            .expect("activity event lock poisoned")
+            .clone()
+    }
+}
+
+impl ActivityEventSink for RecordingActivitySink {
+    fn emit_activity_event(&self, payload: ActivityEventPayload) {
+        self.events
+            .lock()
+            .expect("activity event lock poisoned")
+            .push(payload);
     }
 }
 
@@ -231,6 +258,40 @@ fn refreshed_github_repository(github_id: i64) -> GitHubRepository {
         updated_at: "2026-04-20T12:00:00Z".to_string(),
         pushed_at: Some("2026-04-21T12:00:00Z".to_string()),
     }
+}
+
+#[tokio::test]
+async fn analysis_task_emits_activity_stage_events() {
+    let db = Db::in_memory().await.unwrap();
+    let repository_id = seed_repo(&db, 777).await;
+    db.enqueue_task(NewTask {
+        kind: TaskKind::AnalyzeRepo,
+        payload: json!({
+            "repository_id": repository_id,
+            "repository_full_name": "tauri-apps/tauri",
+            "force_vector_reindex": false
+        }),
+    })
+    .await
+    .unwrap();
+    let sink = Arc::new(RecordingActivitySink::default());
+
+    let outcome =
+        run_next_repository_task_with_events(&db, Some(&MockAnalyzer), None, None, sink.clone())
+            .await
+            .unwrap()
+            .unwrap();
+
+    assert_eq!(outcome.status, TaskStatus::Succeeded);
+    let events = sink.events();
+    assert!(events.iter().any(|event| {
+        event.status == ActivityEventStatus::Running
+            && event.stage == ActivityEventStage::AnalysisRunningLlm
+    }));
+    assert!(events.iter().any(|event| {
+        event.status == ActivityEventStatus::Completed
+            && event.message.contains("Repository analysis completed")
+    }));
 }
 
 #[tokio::test]

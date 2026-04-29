@@ -4,6 +4,10 @@ use std::sync::Arc;
 use tokio::time::{sleep, Duration};
 
 use crate::{
+    activity_events::{
+        now_ts, repo_task_job_id, ActivityEventKind, ActivityEventPayload, ActivityEventSink,
+        ActivityEventStage, ActivityEventStatus, NoopActivityEventSink,
+    },
     ai::{rig_chat_config_from_settings, RepoAnalyzer, RigRepoAnalyzer},
     analysis::analyze_repository_with_embedding_index_options,
     app_state::AppState,
@@ -77,6 +81,23 @@ pub async fn run_next_repository_task_with_refresher(
     vector_store: Option<&dyn VectorStore>,
     refresher: Option<&dyn RepositoryMetadataRefresher>,
 ) -> AppResult<Option<TaskRunOutcome>> {
+    run_next_repository_task_with_events(
+        db,
+        analyzer,
+        vector_store,
+        refresher,
+        Arc::new(NoopActivityEventSink),
+    )
+    .await
+}
+
+pub async fn run_next_repository_task_with_events(
+    db: &Db,
+    analyzer: Option<&dyn RepoAnalyzer>,
+    vector_store: Option<&dyn VectorStore>,
+    refresher: Option<&dyn RepositoryMetadataRefresher>,
+    event_sink: Arc<dyn ActivityEventSink>,
+) -> AppResult<Option<TaskRunOutcome>> {
     let supported_kinds =
         supported_repository_task_kinds(analyzer.is_some(), vector_store.is_some());
     if supported_kinds.is_empty() {
@@ -88,9 +109,17 @@ pub async fn run_next_repository_task_with_refresher(
         return Ok(None);
     };
 
-    run_claimed_repository_task(db, analyzer, vector_store, refresher, task)
-        .await
-        .map(Some)
+    run_claimed_repository_task_with_settings_db(
+        db,
+        db,
+        analyzer,
+        vector_store,
+        refresher,
+        task,
+        event_sink,
+    )
+    .await
+    .map(Some)
 }
 
 pub fn spawn_repository_task_worker(state: AppState) {
@@ -138,7 +167,9 @@ async fn run_repository_task_worker(state: AppState) -> AppResult<()> {
                     eprintln!("repository task claim batch failed after partial claim: {error}");
                 }
 
+                let event_sink = state.activity_event_sink();
                 for result in join_all(tasks.into_iter().map(|task| {
+                    let event_sink = event_sink.clone();
                     run_claimed_repository_task_with_settings_db(
                         &account.db,
                         &state.controller_db,
@@ -146,6 +177,7 @@ async fn run_repository_task_worker(state: AppState) -> AppResult<()> {
                         vector_store,
                         None,
                         task,
+                        event_sink,
                     )
                 }))
                 .await
@@ -226,8 +258,16 @@ pub async fn run_claimed_repository_task(
     refresher: Option<&dyn RepositoryMetadataRefresher>,
     task: StoredTask,
 ) -> AppResult<TaskRunOutcome> {
-    run_claimed_repository_task_with_settings_db(db, db, analyzer, vector_store, refresher, task)
-        .await
+    run_claimed_repository_task_with_settings_db(
+        db,
+        db,
+        analyzer,
+        vector_store,
+        refresher,
+        task,
+        Arc::new(NoopActivityEventSink),
+    )
+    .await
 }
 
 async fn run_claimed_repository_task_with_settings_db(
@@ -237,6 +277,7 @@ async fn run_claimed_repository_task_with_settings_db(
     vector_store: Option<&dyn VectorStore>,
     refresher: Option<&dyn RepositoryMetadataRefresher>,
     task: StoredTask,
+    event_sink: Arc<dyn ActivityEventSink>,
 ) -> AppResult<TaskRunOutcome> {
     let vector_index_key = match task.kind {
         TaskKind::BuildRepoVectorIndex => vector_index_key_from_task(&task),
@@ -249,12 +290,28 @@ async fn run_claimed_repository_task_with_settings_db(
                     "repository analyzer is unavailable for AnalyzeRepo tasks".to_string(),
                 )
             })?;
+            emit_repository_task_event(
+                event_sink.as_ref(),
+                &task,
+                ActivityEventStatus::Running,
+                ActivityEventStage::AnalysisFetchingReadme,
+                "Preparing repository context",
+                None,
+            );
             let repository_id = repository_id_from_task(&task)?;
             if bool_from_task(&task, "refresh_repository_metadata") {
                 refresh_repository_metadata_for_analysis(db, settings_db, repository_id, refresher)
                     .await?;
             }
             let desired_embedding_key = desired_embedding_key_from_settings_db(settings_db).await?;
+            emit_repository_task_event(
+                event_sink.as_ref(),
+                &task,
+                ActivityEventStatus::Running,
+                ActivityEventStage::AnalysisRunningLlm,
+                "Running repository analysis",
+                None,
+            );
             analyze_repository_with_embedding_index_options(
                 db,
                 analyzer,
@@ -280,6 +337,14 @@ async fn run_claimed_repository_task_with_settings_db(
                 .unwrap_or_else(|| "legacy".to_string());
             let embedding_model = optional_string_from_task(&task, "embedding_model")
                 .unwrap_or_else(|| "legacy".to_string());
+            emit_repository_task_event(
+                event_sink.as_ref(),
+                &task,
+                ActivityEventStatus::Running,
+                ActivityEventStage::EmbeddingGenerating,
+                "Generating repository embedding",
+                None,
+            );
             build_repository_vector_index_for_model(
                 db,
                 vector_store,
@@ -324,6 +389,24 @@ async fn run_claimed_repository_task_with_settings_db(
                     .await?;
                 }
             }
+            let (stage, message) = match task.kind {
+                TaskKind::BuildRepoVectorIndex => (
+                    ActivityEventStage::EmbeddingIndexReady,
+                    "Repository vector index updated",
+                ),
+                _ => (
+                    ActivityEventStage::AnalysisSavingResult,
+                    "Repository analysis completed",
+                ),
+            };
+            emit_repository_task_event(
+                event_sink.as_ref(),
+                &task,
+                ActivityEventStatus::Completed,
+                stage,
+                message,
+                None,
+            );
             Ok(TaskRunOutcome {
                 task_id: task.id,
                 kind: task.kind,
@@ -350,6 +433,18 @@ async fn run_claimed_repository_task_with_settings_db(
                 })
                 .await?;
             }
+            let stage = match task.kind {
+                TaskKind::BuildRepoVectorIndex => ActivityEventStage::EmbeddingWritingLancedb,
+                _ => ActivityEventStage::AnalysisRunningLlm,
+            };
+            emit_repository_task_event(
+                event_sink.as_ref(),
+                &task,
+                ActivityEventStatus::Failed,
+                stage,
+                "Repository task failed",
+                Some(&message),
+            );
             Ok(TaskRunOutcome {
                 task_id: task.id,
                 kind: task.kind,
@@ -358,6 +453,38 @@ async fn run_claimed_repository_task_with_settings_db(
             })
         }
     }
+}
+
+fn emit_repository_task_event(
+    sink: &dyn ActivityEventSink,
+    task: &StoredTask,
+    status: ActivityEventStatus,
+    stage: ActivityEventStage,
+    message: &str,
+    error: Option<&str>,
+) {
+    let (kind, title) = match task.kind {
+        TaskKind::AnalyzeRepo => (ActivityEventKind::RepositoryAnalysis, "Repository analysis"),
+        TaskKind::BuildRepoVectorIndex => (ActivityEventKind::EmbeddingIndex, "Vector index"),
+        _ => (ActivityEventKind::RepositoryAnalysis, "Repository task"),
+    };
+
+    sink.emit_activity_event(ActivityEventPayload {
+        job_id: repo_task_job_id(task.id),
+        kind,
+        status,
+        stage,
+        title: title.to_string(),
+        message: message.to_string(),
+        current: None,
+        total: None,
+        repository_id: repository_id_from_task(task).ok(),
+        repository_full_name: optional_string_from_task(task, "repository_full_name"),
+        embedding_provider: optional_string_from_task(task, "embedding_provider"),
+        embedding_model: optional_string_from_task(task, "embedding_model"),
+        error: error.map(str::to_string),
+        updated_at_ts: now_ts(),
+    });
 }
 
 async fn promote_active_embedding_model_if_desired(
