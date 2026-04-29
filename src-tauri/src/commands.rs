@@ -99,6 +99,7 @@ pub struct SettingsPayload {
     pub local_credentials_notice: String,
     pub storage_usage: StorageUsagePayload,
     pub vector_index: VectorIndexPayload,
+    pub embedding_search: EmbeddingSearchPayload,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -109,6 +110,21 @@ pub struct VectorIndexPayload {
     pub indexed_repositories: i64,
     pub total_repositories: i64,
     pub last_error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct EmbeddingSearchPayload {
+    pub desired_provider: Option<String>,
+    pub desired_model: Option<String>,
+    pub active_provider: Option<String>,
+    pub active_model: Option<String>,
+    pub desired_index: VectorIndexPayload,
+    pub active_index: VectorIndexPayload,
+    pub active_search_available: bool,
+    pub search_provider: Option<String>,
+    pub search_model: Option<String>,
+    pub search_unavailable_reason: Option<String>,
+    pub pending_promotion: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -324,6 +340,7 @@ impl SettingsPayload {
             local_credentials_notice: "Credentials are stored locally on this machine and are not uploaded to an application backend.".to_string(),
             storage_usage: StorageUsagePayload::empty(),
             vector_index: VectorIndexPayload::missing(None, None),
+            embedding_search: EmbeddingSearchPayload::empty(),
         }
     }
 }
@@ -337,6 +354,24 @@ impl VectorIndexPayload {
             indexed_repositories: 0,
             total_repositories: 0,
             last_error: None,
+        }
+    }
+}
+
+impl EmbeddingSearchPayload {
+    fn empty() -> Self {
+        Self {
+            desired_provider: None,
+            desired_model: None,
+            active_provider: None,
+            active_model: None,
+            desired_index: VectorIndexPayload::missing(None, None),
+            active_index: VectorIndexPayload::missing(None, None),
+            active_search_available: false,
+            search_provider: None,
+            search_model: None,
+            search_unavailable_reason: Some("no_active_embedding_model".to_string()),
+            pending_promotion: false,
         }
     }
 }
@@ -533,9 +568,13 @@ async fn build_settings_payload(
                 local_embedding_data_dir_override,
             )
             .await;
-            let vector_index =
-                vector_index_payload_for_settings(account_db, embedding_provider, embedding_model)
-                    .await?;
+            let embedding_search = embedding_search_payload_for_settings(
+                account_db,
+                &settings,
+                local_embedding_data_dir_override,
+            )
+            .await?;
+            let vector_index = embedding_search.desired_index.clone();
             SettingsPayload {
                 github_configured,
                 chat_provider: settings.chat_provider,
@@ -555,6 +594,7 @@ async fn build_settings_payload(
                 local_credentials_notice: SettingsPayload::empty().local_credentials_notice,
                 storage_usage,
                 vector_index,
+                embedding_search,
             }
         }
         None => SettingsPayload {
@@ -591,6 +631,86 @@ async fn vector_index_payload_for_settings(
         }),
         None => Ok(VectorIndexPayload::missing(provider, model)),
     }
+}
+
+async fn embedding_search_payload_for_settings(
+    account_db: Option<&Db>,
+    settings: &AppSettings,
+    local_embedding_data_dir_override: Option<&std::path::Path>,
+) -> AppResult<EmbeddingSearchPayload> {
+    let desired = embedding_key_from_settings(Some(settings));
+    let active = active_embedding_key_from_settings(Some(settings));
+
+    let desired_index = match desired.as_ref() {
+        Some((provider, model)) => {
+            vector_index_payload_for_settings(account_db, Some(provider), Some(model)).await?
+        }
+        None => VectorIndexPayload::missing(None, None),
+    };
+    let active_index = match active.as_ref() {
+        Some((provider, model)) => {
+            vector_index_payload_for_settings(account_db, Some(provider), Some(model)).await?
+        }
+        None => VectorIndexPayload::missing(None, None),
+    };
+
+    let active_model_installed = match active.as_ref() {
+        Some((provider, model)) => {
+            local_embedding_ready_for_catalog_model(
+                Some(provider),
+                Some(model),
+                local_embedding_data_dir_override,
+            )
+            .await
+        }
+        None => false,
+    };
+    let active_is_local = active.as_ref().is_some_and(|(provider, _)| {
+        matches!(provider.as_str(), "local-fastembed" | "local_fastembed")
+    });
+    let active_index_ready = matches!(active_index.status.as_str(), "ready" | "completed");
+
+    let search_unavailable_reason = if active.is_none() {
+        Some("no_active_embedding_model".to_string())
+    } else if active_is_local && !active_model_installed {
+        Some("active_model_not_installed".to_string())
+    } else if !active_index_ready {
+        Some(
+            match active_index.status.as_str() {
+                "missing" => "active_index_missing",
+                "failed" => "active_index_failed",
+                "pending" | "running" | "rebuilding" => "active_index_building",
+                _ => "active_index_unavailable",
+            }
+            .to_string(),
+        )
+    } else {
+        None
+    };
+
+    let active_search_available = search_unavailable_reason.is_none();
+    let (search_provider, search_model) = if active_search_available {
+        active.clone().map_or((None, None), |(provider, model)| {
+            (Some(provider), Some(model))
+        })
+    } else {
+        (None, None)
+    };
+    let pending_promotion = desired.is_some() && active.is_some() && desired != active;
+
+    Ok(EmbeddingSearchPayload {
+        desired_provider: desired.as_ref().map(|(provider, _)| provider.clone()),
+        desired_model: desired.as_ref().map(|(_, model)| model.clone()),
+        active_provider: active.as_ref().map(|(provider, _)| provider.clone()),
+        active_model: active.as_ref().map(|(_, model)| model.clone()),
+        desired_index,
+        active_index,
+        active_search_available,
+        search_provider,
+        search_model,
+        search_unavailable_reason,
+        pending_promotion,
+    })
 }
 
 async fn local_embedding_ready_for_catalog_model(

@@ -497,6 +497,7 @@ fn empty_settings_payload_serializes_with_all_frontend_keys() {
             "embedding_configured",
             "embedding_model",
             "embedding_provider",
+            "embedding_search",
             "active_embedding_model",
             "active_embedding_provider",
             "github_configured",
@@ -532,6 +533,10 @@ fn empty_settings_payload_serializes_with_all_frontend_keys() {
     assert_eq!(json["storage_usage"]["total_bytes"], 0);
     assert!(json["storage_usage"]["calculated_at"].is_number());
     assert_eq!(json["vector_index"]["status"], "missing");
+    assert_eq!(
+        json["embedding_search"]["search_unavailable_reason"],
+        "no_active_embedding_model"
+    );
 }
 
 #[test]
@@ -566,6 +571,33 @@ fn settings_payload_serializes_ai_status_without_secrets() {
             indexed_repositories: 12,
             total_repositories: 12,
             last_error: None,
+        },
+        embedding_search: startools_lib::commands::EmbeddingSearchPayload {
+            desired_provider: Some("openai-compatible".to_string()),
+            desired_model: Some("text-embedding-3-small".to_string()),
+            active_provider: Some("openai-compatible".to_string()),
+            active_model: Some("text-embedding-3-small".to_string()),
+            desired_index: startools_lib::commands::VectorIndexPayload {
+                status: "ready".to_string(),
+                embedding_provider: Some("openai-compatible".to_string()),
+                embedding_model: Some("text-embedding-3-small".to_string()),
+                indexed_repositories: 12,
+                total_repositories: 12,
+                last_error: None,
+            },
+            active_index: startools_lib::commands::VectorIndexPayload {
+                status: "ready".to_string(),
+                embedding_provider: Some("openai-compatible".to_string()),
+                embedding_model: Some("text-embedding-3-small".to_string()),
+                indexed_repositories: 12,
+                total_repositories: 12,
+                last_error: None,
+            },
+            active_search_available: true,
+            search_provider: Some("openai-compatible".to_string()),
+            search_model: Some("text-embedding-3-small".to_string()),
+            search_unavailable_reason: None,
+            pending_promotion: false,
         },
     };
 
@@ -626,6 +658,33 @@ fn settings_payload_serializes_desired_and_active_embedding_models() {
             total_repositories: 12,
             last_error: None,
         },
+        embedding_search: startools_lib::commands::EmbeddingSearchPayload {
+            desired_provider: Some("local-fastembed".to_string()),
+            desired_model: Some("BAAI/bge-m3".to_string()),
+            active_provider: Some("local-fastembed".to_string()),
+            active_model: Some("intfloat/multilingual-e5-base".to_string()),
+            desired_index: startools_lib::commands::VectorIndexPayload {
+                status: "running".to_string(),
+                embedding_provider: Some("local-fastembed".to_string()),
+                embedding_model: Some("BAAI/bge-m3".to_string()),
+                indexed_repositories: 3,
+                total_repositories: 12,
+                last_error: None,
+            },
+            active_index: startools_lib::commands::VectorIndexPayload {
+                status: "completed".to_string(),
+                embedding_provider: Some("local-fastembed".to_string()),
+                embedding_model: Some("intfloat/multilingual-e5-base".to_string()),
+                indexed_repositories: 12,
+                total_repositories: 12,
+                last_error: None,
+            },
+            active_search_available: true,
+            search_provider: Some("local-fastembed".to_string()),
+            search_model: Some("intfloat/multilingual-e5-base".to_string()),
+            search_unavailable_reason: None,
+            pending_promotion: true,
+        },
     };
 
     let json = serde_json::to_value(payload).unwrap();
@@ -636,6 +695,77 @@ fn settings_payload_serializes_desired_and_active_embedding_models() {
         "intfloat/multilingual-e5-base"
     );
     assert_eq!(json["vector_index"]["status"], "running");
+}
+
+#[test]
+fn settings_payload_serializes_embedding_search_contract() {
+    let payload = startools_lib::commands::SettingsPayload {
+        github_configured: true,
+        chat_provider: Some("openai-compatible".to_string()),
+        chat_model: Some("qwen".to_string()),
+        chat_api_key: None,
+        chat_configured: true,
+        chat_base_url: None,
+        embedding_provider: Some("local-fastembed".to_string()),
+        embedding_model: Some("intfloat/multilingual-e5-base".to_string()),
+        embedding_configured: true,
+        local_embedding_ready: true,
+        embedding_base_url: None,
+        active_embedding_provider: Some("local-fastembed".to_string()),
+        active_embedding_model: Some("intfloat/multilingual-e5-small".to_string()),
+        input_price_per_million: None,
+        output_price_per_million: None,
+        local_credentials_notice: "local".to_string(),
+        storage_usage: startools_lib::commands::StorageUsagePayload::empty(),
+        vector_index: startools_lib::commands::VectorIndexPayload {
+            status: "running".to_string(),
+            embedding_provider: Some("local-fastembed".to_string()),
+            embedding_model: Some("intfloat/multilingual-e5-base".to_string()),
+            indexed_repositories: 3,
+            total_repositories: 10,
+            last_error: None,
+        },
+        embedding_search: startools_lib::commands::EmbeddingSearchPayload {
+            desired_provider: Some("local-fastembed".to_string()),
+            desired_model: Some("intfloat/multilingual-e5-base".to_string()),
+            active_provider: Some("local-fastembed".to_string()),
+            active_model: Some("intfloat/multilingual-e5-small".to_string()),
+            desired_index: startools_lib::commands::VectorIndexPayload {
+                status: "running".to_string(),
+                embedding_provider: Some("local-fastembed".to_string()),
+                embedding_model: Some("intfloat/multilingual-e5-base".to_string()),
+                indexed_repositories: 3,
+                total_repositories: 10,
+                last_error: None,
+            },
+            active_index: startools_lib::commands::VectorIndexPayload {
+                status: "completed".to_string(),
+                embedding_provider: Some("local-fastembed".to_string()),
+                embedding_model: Some("intfloat/multilingual-e5-small".to_string()),
+                indexed_repositories: 10,
+                total_repositories: 10,
+                last_error: None,
+            },
+            active_search_available: true,
+            search_provider: Some("local-fastembed".to_string()),
+            search_model: Some("intfloat/multilingual-e5-small".to_string()),
+            search_unavailable_reason: None,
+            pending_promotion: true,
+        },
+    };
+
+    let json = serde_json::to_value(payload).unwrap();
+
+    assert_eq!(
+        json["embedding_search"]["desired_model"],
+        "intfloat/multilingual-e5-base"
+    );
+    assert_eq!(
+        json["embedding_search"]["active_model"],
+        "intfloat/multilingual-e5-small"
+    );
+    assert_eq!(json["embedding_search"]["active_search_available"], true);
+    assert_eq!(json["embedding_search"]["pending_promotion"], true);
 }
 
 #[test]
@@ -2163,6 +2293,90 @@ async fn settings_helper_marks_removed_runtime_model_as_not_ready() {
     assert!(!payload.local_embedding_ready);
 
     fs::remove_dir_all(app_data_dir).unwrap();
+}
+
+#[tokio::test]
+async fn settings_payload_reports_active_search_ready_while_desired_index_builds() {
+    let root = unique_temp_path("settings-active-ready-desired-running");
+    let local_embedding_data_dir = root.join("startools-data");
+    write_runtime_catalog(
+        &local_embedding_data_dir,
+        r#"{"models":[{"id":"intfloat/multilingual-e5-small","label":"Small","recommended":true},{"id":"intfloat/multilingual-e5-base","label":"Base","recommended":false}]}"#,
+    );
+    seed_installed_local_model(&local_embedding_data_dir, "intfloat/multilingual-e5-small");
+    seed_installed_local_model(&local_embedding_data_dir, "intfloat/multilingual-e5-base");
+
+    let db = Db::in_memory().await.unwrap();
+    db.upsert_settings(SettingsInput {
+        github_client_id: None,
+        github_client_secret: None,
+        github_token: None,
+        active_account_id: None,
+        chat_provider: None,
+        chat_base_url: None,
+        chat_api_key: None,
+        chat_model: None,
+        embedding_provider: Some("local-fastembed".to_string()),
+        embedding_base_url: None,
+        embedding_api_key: None,
+        embedding_model: Some("intfloat/multilingual-e5-base".to_string()),
+        active_embedding_provider: Some("local-fastembed".to_string()),
+        active_embedding_model: Some("intfloat/multilingual-e5-small".to_string()),
+        input_price_per_million: None,
+        output_price_per_million: None,
+    })
+    .await
+    .unwrap();
+    db.upsert_embedding_index_job(EmbeddingIndexJobInput {
+        id: "embedding-index-local-fastembed-intfloat-multilingual-e5-small".to_string(),
+        embedding_provider: "local-fastembed".to_string(),
+        embedding_model: "intfloat/multilingual-e5-small".to_string(),
+        embedding_dim: Some(384),
+        status: EmbeddingIndexJobStatus::Completed,
+        total_count: 10,
+        completed_count: 10,
+        failed_count: 0,
+        error_message: None,
+    })
+    .await
+    .unwrap();
+    db.upsert_embedding_index_job(EmbeddingIndexJobInput {
+        id: "embedding-index-local-fastembed-intfloat-multilingual-e5-base".to_string(),
+        embedding_provider: "local-fastembed".to_string(),
+        embedding_model: "intfloat/multilingual-e5-base".to_string(),
+        embedding_dim: Some(768),
+        status: EmbeddingIndexJobStatus::Running,
+        total_count: 10,
+        completed_count: 4,
+        failed_count: 0,
+        error_message: None,
+    })
+    .await
+    .unwrap();
+
+    let payload = load_settings_payload_with_storage_paths_and_local_embedding_data_dir(
+        &db,
+        root.join("app.sqlite").to_string_lossy().as_ref(),
+        root.join("vectors").to_string_lossy().as_ref(),
+        &local_embedding_data_dir,
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(payload.vector_index.status, "running");
+    assert_eq!(
+        payload.embedding_search.desired_index.indexed_repositories,
+        4
+    );
+    assert_eq!(payload.embedding_search.active_index.status, "completed");
+    assert_eq!(payload.embedding_search.active_search_available, true);
+    assert_eq!(
+        payload.embedding_search.search_model.as_deref(),
+        Some("intfloat/multilingual-e5-small")
+    );
+    assert_eq!(payload.embedding_search.pending_promotion, true);
+
+    let _ = std::fs::remove_dir_all(root);
 }
 
 #[tokio::test]
