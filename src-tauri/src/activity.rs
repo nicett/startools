@@ -3,7 +3,12 @@ use serde::{Deserialize, Serialize};
 use crate::{
     app_state::AppState,
     error::AppResult,
-    search::embedding_index_readiness::{embedding_index_readiness, EmbeddingIndexReadiness},
+    search::{
+        embedding_index_readiness::{embedding_index_readiness, EmbeddingIndexReadiness},
+        fastembed_store::recognize_local_embedding_provider,
+        local_embedding_runtime::local_embedding_cache_dir_from_data_dir,
+        local_model_manager::local_model_statuses_for_app_data_dir,
+    },
     storage::{
         tasks::{TaskCenterFilter, TaskCenterOverviewCounts},
         Db,
@@ -378,24 +383,83 @@ async fn embedding_summary_for_state(
         }
         _ => None,
     };
-    let active_search_available =
-        active_readiness.is_some_and(EmbeddingIndexReadiness::is_strictly_ready);
+    let local_embedding_data_dir = state.local_embedding_data_dir();
+    let active_configuration_reason = active_embedding_configuration_unavailable_reason(
+        &settings,
+        local_embedding_data_dir.as_path(),
+        active_provider,
+        active_model,
+    )
+    .await?;
+    let active_index_ready = active_readiness
+        .as_ref()
+        .is_some_and(|readiness| readiness.is_strictly_ready());
+    let active_search_available = active_configuration_reason.is_none() && active_index_ready;
     let search_unavailable_reason = if active_provider.is_none() || active_model.is_none() {
         Some("no_active_embedding_model".to_string())
     } else if active_search_available {
         None
+    } else if let Some(reason) = active_configuration_reason {
+        Some(reason.to_string())
     } else {
         Some(active_index_unavailable_reason(active_readiness).to_string())
+    };
+    let search_model = if active_search_available {
+        active_model.map(str::to_string)
+    } else {
+        None
     };
     Ok(Some(ActivityEmbeddingSummaryPayload {
         desired_model: desired_model.map(str::to_string),
         active_model: active_model.map(str::to_string),
-        search_model: active_model.map(str::to_string),
+        search_model,
         active_search_available,
         search_unavailable_reason,
         pending_promotion,
         progress: embedding_item.and_then(|item| item.progress.clone()),
     }))
+}
+
+async fn active_embedding_configuration_unavailable_reason(
+    settings: &crate::storage::AppSettings,
+    local_embedding_data_dir: &std::path::Path,
+    active_provider: Option<&str>,
+    active_model: Option<&str>,
+) -> AppResult<Option<&'static str>> {
+    let (Some(provider), Some(model)) = (active_provider, active_model) else {
+        return Ok(Some("no_active_embedding_model"));
+    };
+
+    if recognize_local_embedding_provider(provider).is_some() {
+        let cache_dir = local_embedding_cache_dir_from_data_dir(local_embedding_data_dir);
+        let installed = local_model_statuses_for_app_data_dir(local_embedding_data_dir, &cache_dir)
+            .await?
+            .into_iter()
+            .any(|status| status.id == model && status.installed);
+        return Ok(if installed {
+            None
+        } else {
+            Some("active_model_not_installed")
+        });
+    }
+
+    if matches!(
+        provider.trim(),
+        "openai" | "openai-compatible" | "openai_compatible"
+    ) {
+        let has_api_key = settings
+            .embedding_api_key
+            .as_deref()
+            .map(str::trim)
+            .is_some_and(|value| !value.is_empty());
+        return Ok(if has_api_key {
+            None
+        } else {
+            Some("active_index_unavailable")
+        });
+    }
+
+    Ok(Some("active_index_unavailable"))
 }
 
 fn active_index_unavailable_reason(readiness: Option<EmbeddingIndexReadiness>) -> &'static str {
