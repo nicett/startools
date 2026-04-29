@@ -429,6 +429,19 @@ fn activity_center_payload_serializes_expected_keys() {
                 label: "12 / 100".to_string(),
             }),
         },
+        embedding: Some(startools_lib::activity::ActivityEmbeddingSummaryPayload {
+            desired_model: Some("intfloat/multilingual-e5-base".to_string()),
+            active_model: Some("intfloat/multilingual-e5-small".to_string()),
+            search_model: Some("intfloat/multilingual-e5-small".to_string()),
+            active_search_available: true,
+            search_unavailable_reason: None,
+            pending_promotion: true,
+            progress: Some(startools_lib::activity::ActivityProgressPayload {
+                completed: 12,
+                total: 100,
+                label: "12 / 100".to_string(),
+            }),
+        }),
         items: vec![startools_lib::activity::ActivityItemPayload {
             id: "embedding-index".to_string(),
             kind: "embedding_index".to_string(),
@@ -457,6 +470,11 @@ fn activity_center_payload_serializes_expected_keys() {
     assert_eq!(json["summary"]["failed_count"], 1);
     assert_eq!(json["summary"]["primary_label"], "Vector index 12 / 100");
     assert_eq!(json["summary"]["primary_progress"]["completed"], 12);
+    assert_eq!(
+        json["embedding"]["search_model"],
+        "intfloat/multilingual-e5-small"
+    );
+    assert_eq!(json["embedding"]["pending_promotion"], true);
     assert_eq!(json["items"][0]["kind"], "embedding_index");
     assert_eq!(json["items"][0]["status"], "running");
     assert_eq!(json["items"][0]["action"]["target"], "settings");
