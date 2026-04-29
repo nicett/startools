@@ -48,7 +48,7 @@ use crate::search::{
 use crate::storage::repositories::AccountRow;
 pub use crate::storage::repositories::RepositoryListInput;
 use crate::storage::repositories::{ensure_account_storage_initialized, RepositoryBrowseRow};
-use crate::storage::search::{VectorIndexStatus, VectorIndexStatusRow};
+use crate::storage::search::{EmbeddingIndexJobStatus, VectorIndexStatus, VectorIndexStatusRow};
 use crate::storage::tasks::{TaskCenterFilter, TaskCenterOverviewCounts, TaskCenterRow};
 use crate::storage::{AppSettings, Db, NewTask, SettingsInput};
 use crate::system::storage_usage::{calculate_storage_usage, StorageUsageSnapshot};
@@ -1226,10 +1226,13 @@ pub async fn start_embedding_index_build_payload(state: &AppState) -> AppResult<
     )
     .await?;
     if completed {
-        state
-            .controller_db
-            .set_active_embedding_model(&provider, &model)
-            .await?;
+        promote_active_embedding_model_if_strictly_ready(
+            &state.controller_db,
+            &account_db,
+            &provider,
+            &model,
+        )
+        .await?;
     }
     load_settings_payload_for_state(state).await
 }
@@ -1306,11 +1309,69 @@ async fn start_or_promote_embedding_index_job(
     )
     .await?;
     if completed {
-        state
-            .controller_db
-            .set_active_embedding_model(embedding_provider, embedding_model)
-            .await?;
+        promote_active_embedding_model_if_strictly_ready(
+            &state.controller_db,
+            db,
+            embedding_provider,
+            embedding_model,
+        )
+        .await?;
     }
+
+    Ok(())
+}
+
+pub(crate) async fn promote_active_embedding_model_if_strictly_ready(
+    settings_db: &Db,
+    account_db: &Db,
+    embedding_provider: &str,
+    embedding_model: &str,
+) -> AppResult<()> {
+    let settings = settings_db.get_settings().await?;
+    let desired_matches = settings.as_ref().is_some_and(|settings| {
+        settings.embedding_provider.as_deref() == Some(embedding_provider)
+            && settings.embedding_model.as_deref() == Some(embedding_model)
+    });
+    if !desired_matches {
+        return Ok(());
+    }
+
+    let job_completed = account_db
+        .embedding_index_job_for_model(embedding_provider, embedding_model)
+        .await?
+        .is_some_and(|job| job.status == EmbeddingIndexJobStatus::Completed);
+    if !job_completed {
+        return Ok(());
+    }
+
+    if account_db
+        .has_pending_or_running_vector_index_tasks(embedding_provider, embedding_model)
+        .await?
+    {
+        return Ok(());
+    }
+
+    let counts = account_db
+        .embedding_dependency_counts(embedding_provider, embedding_model)
+        .await?;
+    if counts.ready_to_index_count > 0 {
+        return Ok(());
+    }
+
+    let vector_index_ready = match account_db
+        .vector_index_state(embedding_provider, embedding_model)
+        .await?
+    {
+        Some(state) => state.status == VectorIndexStatus::Ready,
+        None => counts.starred_total == 0,
+    };
+    if !vector_index_ready {
+        return Ok(());
+    }
+
+    settings_db
+        .set_active_embedding_model(embedding_provider, embedding_model)
+        .await?;
 
     Ok(())
 }
@@ -1564,6 +1625,25 @@ pub async fn run_ai_finder_command_payload_for_state(
     let account = mounted_account(state)
         .ok_or_else(|| AppError::Config("GitHub account is not configured".to_string()))?;
     let settings = state.controller_db.get_settings().await?;
+    let Some(settings_ref) = settings.as_ref() else {
+        return Err(AppError::Config(
+            "AI search is unavailable: no_active_embedding_model".to_string(),
+        ));
+    };
+    let readiness = embedding_search_payload_for_settings(
+        Some(&account.db),
+        settings_ref,
+        Some(&state.local_embedding_data_dir()),
+    )
+    .await?;
+    if !readiness.active_search_available {
+        let reason = readiness
+            .search_unavailable_reason
+            .unwrap_or_else(|| "active_index_unavailable".to_string());
+        return Err(AppError::Config(format!(
+            "AI search is unavailable: {reason}"
+        )));
+    }
     run_ai_finder_command_payload(
         &account.db,
         &account.vector_db_path,

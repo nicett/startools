@@ -163,33 +163,14 @@ async fn recover_embedding_index_jobs(state: &AppState) -> AppResult<()> {
         )
         .await?;
         if completed {
-            promote_active_embedding_model_if_desired(
+            commands::promote_active_embedding_model_if_strictly_ready(
                 &state.controller_db,
+                &account.db,
                 &job.embedding_provider,
                 &job.embedding_model,
             )
             .await?;
         }
-    }
-
-    Ok(())
-}
-
-async fn promote_active_embedding_model_if_desired(
-    settings_db: &storage::Db,
-    embedding_provider: &str,
-    embedding_model: &str,
-) -> AppResult<()> {
-    let settings = settings_db.get_settings().await?;
-    let desired_matches = settings.as_ref().is_some_and(|settings| {
-        settings.embedding_provider.as_deref() == Some(embedding_provider)
-            && settings.embedding_model.as_deref() == Some(embedding_model)
-    });
-
-    if desired_matches {
-        settings_db
-            .set_active_embedding_model(embedding_provider, embedding_model)
-            .await?;
     }
 
     Ok(())

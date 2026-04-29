@@ -2801,6 +2801,17 @@ async fn saving_embedding_model_with_completed_index_promotes_active_without_reb
             .unwrap();
     }
     account_db
+        .upsert_vector_index_state(VectorIndexStateInput {
+            embedding_provider: "local-fastembed".to_string(),
+            embedding_model: "intfloat/multilingual-e5-base".to_string(),
+            status: VectorIndexStatus::Ready,
+            total_repositories: 2,
+            indexed_repositories: 2,
+            last_error: None,
+        })
+        .await
+        .unwrap();
+    account_db
         .upsert_embedding_index_job(EmbeddingIndexJobInput {
             id: "embedding-index-local-fastembed-intfloat-multilingual-e5-base".to_string(),
             embedding_provider: "local-fastembed".to_string(),
@@ -3078,8 +3089,8 @@ async fn saving_embedding_model_starts_job_while_legacy_vector_rebuild_is_runnin
 }
 
 #[tokio::test]
-async fn ai_finder_does_not_reject_when_desired_vector_index_is_rebuilding() {
-    let root = unique_temp_path("ai-finder-rebuild-blocked");
+async fn ai_finder_rejects_when_no_active_embedding_index_is_ready() {
+    let root = unique_temp_path("ai-finder-no-active-index");
     let local_embedding_data_dir = root.join("startools-data");
     write_runtime_catalog(
         &local_embedding_data_dir,
@@ -3110,17 +3121,6 @@ async fn ai_finder_does_not_reject_when_desired_vector_index_is_rebuilding() {
         .await
         .unwrap();
     let account_db = Db::in_memory().await.unwrap();
-    account_db
-        .upsert_vector_index_state(VectorIndexStateInput {
-            embedding_provider: "local-fastembed".to_string(),
-            embedding_model: "intfloat/multilingual-e5-base".to_string(),
-            status: VectorIndexStatus::Rebuilding,
-            total_repositories: 10,
-            indexed_repositories: 4,
-            last_error: None,
-        })
-        .await
-        .unwrap();
     let state = AppState::with_mounted_account(
         controller_db.clone(),
         root.join("controller.sqlite").to_string_lossy(),
@@ -3134,6 +3134,89 @@ async fn ai_finder_does_not_reject_when_desired_vector_index_is_rebuilding() {
     )
     .with_local_embedding_data_dir(local_embedding_data_dir);
 
+    let error = run_ai_finder_command_payload_for_state(
+        &state,
+        AiFinderInput {
+            query: "react dashboard".to_string(),
+            clarification_answer: None,
+            locale: Some("en".to_string()),
+        },
+    )
+    .await
+    .unwrap_err();
+
+    assert!(error.to_string().contains("no_active_embedding_model"));
+
+    let _ = fs::remove_dir_all(root);
+}
+
+#[tokio::test]
+async fn ai_finder_uses_active_ready_index_while_desired_index_is_rebuilding() {
+    let root = unique_temp_path("ai-finder-active-ready-desired-rebuilding");
+
+    let controller_db = Db::controller_in_memory().await.unwrap();
+    controller_db
+        .upsert_settings(SettingsInput {
+            github_client_id: None,
+            github_client_secret: None,
+            github_token: None,
+            active_account_id: None,
+            chat_provider: None,
+            chat_base_url: None,
+            chat_api_key: None,
+            chat_model: None,
+            embedding_provider: Some("local-fastembed".to_string()),
+            embedding_base_url: None,
+            embedding_api_key: Some("embedding-key".to_string()),
+            embedding_model: Some("intfloat/multilingual-e5-base".to_string()),
+            active_embedding_provider: Some("openai-compatible".to_string()),
+            active_embedding_model: Some("text-embedding-3-small".to_string()),
+            input_price_per_million: None,
+            output_price_per_million: None,
+        })
+        .await
+        .unwrap();
+    let account_db = Db::in_memory().await.unwrap();
+    account_db
+        .upsert_embedding_index_job(EmbeddingIndexJobInput {
+            id: "embedding-index-openai-compatible-text-embedding-3-small".to_string(),
+            embedding_provider: "openai-compatible".to_string(),
+            embedding_model: "text-embedding-3-small".to_string(),
+            embedding_dim: Some(1536),
+            status: EmbeddingIndexJobStatus::Completed,
+            total_count: 0,
+            completed_count: 0,
+            failed_count: 0,
+            error_message: None,
+        })
+        .await
+        .unwrap();
+    account_db
+        .upsert_embedding_index_job(EmbeddingIndexJobInput {
+            id: "embedding-index-local-fastembed-intfloat-multilingual-e5-base".to_string(),
+            embedding_provider: "local-fastembed".to_string(),
+            embedding_model: "intfloat/multilingual-e5-base".to_string(),
+            embedding_dim: Some(768),
+            status: EmbeddingIndexJobStatus::Running,
+            total_count: 10,
+            completed_count: 4,
+            failed_count: 0,
+            error_message: None,
+        })
+        .await
+        .unwrap();
+    let state = AppState::with_mounted_account(
+        controller_db.clone(),
+        root.join("controller.sqlite").to_string_lossy(),
+        MountedAccountState::new(
+            controller_db,
+            1,
+            account_db,
+            root.join("accounts/1000001/app.sqlite").to_string_lossy(),
+            root.join("accounts/1000001/vectors").to_string_lossy(),
+        ),
+    );
+
     let payload = run_ai_finder_command_payload_for_state(
         &state,
         AiFinderInput {
@@ -3145,7 +3228,7 @@ async fn ai_finder_does_not_reject_when_desired_vector_index_is_rebuilding() {
     .await
     .unwrap();
 
-    assert_eq!(payload.search_mode, "basic");
+    assert_eq!(payload.search_mode, "semantic");
     assert!(payload.candidates.is_empty());
 
     let _ = fs::remove_dir_all(root);
