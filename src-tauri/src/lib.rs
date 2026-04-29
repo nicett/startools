@@ -1,4 +1,5 @@
 pub mod activity;
+pub mod activity_events;
 pub mod ai;
 pub mod analysis;
 pub mod app_state;
@@ -11,8 +12,9 @@ pub mod storage;
 pub mod system;
 pub mod tasks;
 
-use std::fs;
+use std::{fs, sync::Arc};
 
+use activity_events::TauriActivityEventSink;
 use app_state::{AppState, MountedAccountState};
 use error::AppResult;
 use search::embedding_index_job::start_or_resume_embedding_index_job;
@@ -89,6 +91,9 @@ pub fn run() {
                     controller_db_path.to_string_lossy().into_owned(),
                 )
             };
+            state.set_activity_event_sink(Arc::new(TauriActivityEventSink::new(
+                app.handle().clone(),
+            )));
             let startup_state = state.clone();
             tauri::async_runtime::spawn(async move {
                 if let Some(account) = startup_state.mounted_account() {

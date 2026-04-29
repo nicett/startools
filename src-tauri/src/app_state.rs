@@ -4,7 +4,10 @@ use std::{
 };
 
 use crate::{
-    github::SyncSupervisor, search::local_embedding_runtime::local_embedding_data_dir, storage::Db,
+    activity_events::{ActivityEventPayload, ActivityEventSink, NoopActivityEventSink},
+    github::SyncSupervisor,
+    search::local_embedding_runtime::local_embedding_data_dir,
+    storage::Db,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -58,6 +61,7 @@ pub struct AppState {
     pub controller_db_path: String,
     local_embedding_data_dir: Arc<PathBuf>,
     mounted_account: Arc<RwLock<Option<MountedAccountState>>>,
+    activity_event_sink: Arc<RwLock<Arc<dyn ActivityEventSink>>>,
 }
 
 impl AppState {
@@ -67,6 +71,7 @@ impl AppState {
             controller_db_path: controller_db_path.into(),
             local_embedding_data_dir: Arc::new(default_local_embedding_data_dir()),
             mounted_account: Arc::new(RwLock::new(None)),
+            activity_event_sink: Arc::new(RwLock::new(Arc::new(NoopActivityEventSink))),
         }
     }
 
@@ -80,6 +85,7 @@ impl AppState {
             controller_db_path: controller_db_path.into(),
             local_embedding_data_dir: Arc::new(default_local_embedding_data_dir()),
             mounted_account: Arc::new(RwLock::new(Some(mounted_account))),
+            activity_event_sink: Arc::new(RwLock::new(Arc::new(NoopActivityEventSink))),
         }
     }
 
@@ -104,6 +110,24 @@ impl AppState {
             .mounted_account
             .write()
             .expect("mounted account write lock poisoned") = mounted_account;
+    }
+
+    pub fn set_activity_event_sink(&self, sink: Arc<dyn ActivityEventSink>) {
+        *self
+            .activity_event_sink
+            .write()
+            .expect("activity event sink write lock poisoned") = sink;
+    }
+
+    pub fn activity_event_sink(&self) -> Arc<dyn ActivityEventSink> {
+        self.activity_event_sink
+            .read()
+            .expect("activity event sink read lock poisoned")
+            .clone()
+    }
+
+    pub fn emit_activity_event(&self, payload: ActivityEventPayload) {
+        self.activity_event_sink().emit_activity_event(payload);
     }
 }
 
