@@ -2425,6 +2425,7 @@ async fn settings_payload_requires_remote_embedding_key_for_active_search() {
     .await
     .unwrap();
 
+    assert_eq!(payload.embedding_configured, false);
     assert_eq!(payload.embedding_search.active_index.status, "completed");
     assert_eq!(payload.embedding_search.active_search_available, false);
     assert_eq!(payload.embedding_search.search_provider, None);
@@ -2486,6 +2487,7 @@ async fn settings_payload_rejects_unsupported_active_embedding_provider_for_sear
     .await
     .unwrap();
 
+    assert_eq!(payload.embedding_configured, false);
     assert_eq!(payload.embedding_search.active_index.status, "completed");
     assert_eq!(payload.embedding_search.active_search_available, false);
     assert_eq!(payload.embedding_search.search_provider, None);

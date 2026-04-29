@@ -559,7 +559,10 @@ async fn build_settings_payload(
                 Some("local-fastembed") | Some("local_fastembed") => {
                     embedding_model.is_some_and(is_supported_fastembed_model)
                 }
-                Some(_) => embedding_model.is_some() && embedding_api_key.is_some(),
+                Some("openai" | "openai-compatible" | "openai_compatible") => {
+                    embedding_model.is_some() && embedding_api_key.is_some()
+                }
+                Some(_) => false,
                 None => false,
             };
             let local_embedding_ready = local_embedding_ready_for_catalog_model(
