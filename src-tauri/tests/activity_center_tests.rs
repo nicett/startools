@@ -4,14 +4,17 @@ use startools_lib::{
     ai::RepoAnalysisOutput,
     app_state::{AppState, MountedAccountState},
     domain::TaskKind,
+    search::local_embedding_runtime::local_embedding_cache_dir_from_data_dir,
     storage::{
         search::{
             EmbeddingIndexJobInput, EmbeddingIndexJobStatus, RepoEmbeddingStatusInput,
-            RepoEmbeddingStatusKind,
+            RepoEmbeddingStatusKind, VectorIndexStateInput, VectorIndexStatus,
         },
         Db, NewTask, RepositoryInput, SettingsInput,
     },
 };
+use std::{fs, path::PathBuf};
+use uuid::Uuid;
 
 fn test_repository_input(account_id: i64, github_id: i64) -> RepositoryInput {
     RepositoryInput {
@@ -79,6 +82,14 @@ fn sample_output(summary: &str) -> RepoAnalysisOutput {
 
 #[tokio::test]
 async fn activity_center_reports_embedding_waiting_for_analysis() {
+    let root = unique_temp_path("embedding-waiting");
+    let local_embedding_data_dir = root.join("startools-data");
+    write_runtime_catalog(
+        &local_embedding_data_dir,
+        r#"{"models":[{"id":"intfloat/multilingual-e5-small","label":"Small","recommended":true},{"id":"intfloat/multilingual-e5-base","label":"Base","recommended":false}]}"#,
+    );
+    seed_installed_local_model(&local_embedding_data_dir, "intfloat/multilingual-e5-small");
+
     let controller_db = Db::controller_in_memory().await.unwrap();
     controller_db
         .upsert_settings(SettingsInput {
@@ -124,8 +135,34 @@ async fn activity_center_reports_embedding_waiting_for_analysis() {
         })
         .await
         .unwrap();
+    account_db
+        .upsert_embedding_index_job(EmbeddingIndexJobInput {
+            id: "embedding-index-local-fastembed-intfloat-multilingual-e5-small".to_string(),
+            embedding_provider: "local-fastembed".to_string(),
+            embedding_model: "intfloat/multilingual-e5-small".to_string(),
+            embedding_dim: Some(384),
+            status: EmbeddingIndexJobStatus::Completed,
+            total_count: 0,
+            completed_count: 0,
+            failed_count: 0,
+            error_message: None,
+        })
+        .await
+        .unwrap();
+    account_db
+        .upsert_vector_index_state(VectorIndexStateInput {
+            embedding_provider: "local-fastembed".to_string(),
+            embedding_model: "intfloat/multilingual-e5-small".to_string(),
+            status: VectorIndexStatus::Ready,
+            total_repositories: 2,
+            indexed_repositories: 2,
+            last_error: None,
+        })
+        .await
+        .unwrap();
 
-    let state = state_with_account(controller_db, account_db);
+    let state = state_with_account(controller_db, account_db)
+        .with_local_embedding_data_dir(&local_embedding_data_dir);
     let payload = load_activity_center_payload_for_state(&state)
         .await
         .unwrap();
@@ -139,6 +176,43 @@ async fn activity_center_reports_embedding_waiting_for_analysis() {
     assert!(item.detail.contains("Waiting for repository analysis"));
     assert_eq!(item.progress.as_ref().unwrap().completed, 0);
     assert_eq!(item.progress.as_ref().unwrap().total, 2);
+    let embedding = payload.embedding.unwrap();
+    assert_eq!(
+        embedding.desired_model.as_deref(),
+        Some("intfloat/multilingual-e5-base")
+    );
+    assert_eq!(
+        embedding.search_model.as_deref(),
+        Some("intfloat/multilingual-e5-small")
+    );
+    assert_eq!(embedding.progress.as_ref().unwrap().label, "0 / 2");
+    assert!(embedding.pending_promotion);
+
+    let _ = fs::remove_dir_all(root);
+}
+
+fn unique_temp_path(label: &str) -> PathBuf {
+    std::env::temp_dir().join(format!("startools-activity-{label}-{}", Uuid::new_v4()))
+}
+
+fn write_runtime_catalog(app_data_dir: &std::path::Path, catalog_fixture: &str) {
+    fs::create_dir_all(app_data_dir).unwrap();
+    fs::write(
+        app_data_dir.join("local-embedding-models.json"),
+        catalog_fixture,
+    )
+    .unwrap();
+}
+
+fn seed_installed_local_model(app_data_dir: &std::path::Path, model_id: &str) {
+    let model_dir = local_embedding_cache_dir_from_data_dir(app_data_dir)
+        .join(format!("models--{}", model_id.replace('/', "--")));
+    let blobs_dir = model_dir.join("blobs");
+    let snapshot_dir = model_dir.join("snapshots").join("revision-1");
+    fs::create_dir_all(&blobs_dir).unwrap();
+    fs::create_dir_all(&snapshot_dir).unwrap();
+    fs::write(blobs_dir.join("blob-a"), [1_u8, 2, 3, 4]).unwrap();
+    fs::write(snapshot_dir.join("model.onnx"), [5_u8, 6, 7, 8]).unwrap();
 }
 
 #[tokio::test]
@@ -187,6 +261,120 @@ async fn activity_center_keeps_repository_analysis_running_when_failures_are_not
     assert_eq!(item.severity, "warning");
     assert_eq!(payload.summary.active_count, 1);
     assert_eq!(payload.summary.failed_count, 0);
+}
+
+#[tokio::test]
+async fn activity_center_hides_idle_repository_failures_from_toolbar_summary() {
+    let controller_db = Db::controller_in_memory().await.unwrap();
+    let account_db = Db::in_memory().await.unwrap();
+    let account_id = account_db.upsert_account("octo", "token").await.unwrap();
+    let repository_id = account_db
+        .upsert_repository(test_repository_input(account_id, 901))
+        .await
+        .unwrap();
+    let failed_task_id = account_db
+        .enqueue_task(NewTask {
+            kind: TaskKind::AnalyzeRepo,
+            payload: json!({ "repository_id": repository_id }),
+        })
+        .await
+        .unwrap();
+    account_db.claim_task(failed_task_id).await.unwrap();
+    account_db
+        .mark_task_failed(failed_task_id, "analysis failed")
+        .await
+        .unwrap();
+
+    let state = state_with_account(controller_db, account_db);
+    let payload = load_activity_center_payload_for_state(&state)
+        .await
+        .unwrap();
+
+    assert_eq!(payload.summary.active_count, 0);
+    assert_eq!(payload.summary.failed_count, 0);
+    assert!(payload
+        .items
+        .iter()
+        .all(|item| item.id != "repository-analysis"));
+}
+
+#[tokio::test]
+async fn activity_embedding_summary_does_not_report_uninstalled_active_model_as_searchable() {
+    let root = unique_temp_path("uninstalled-active-model");
+    let local_embedding_data_dir = root.join("startools-data");
+    write_runtime_catalog(
+        &local_embedding_data_dir,
+        r#"{"models":[{"id":"intfloat/multilingual-e5-small","label":"Small","recommended":true},{"id":"intfloat/multilingual-e5-base","label":"Base","recommended":false}]}"#,
+    );
+
+    let controller_db = Db::controller_in_memory().await.unwrap();
+    controller_db
+        .upsert_settings(SettingsInput {
+            github_client_id: None,
+            github_client_secret: None,
+            github_token: None,
+            active_account_id: None,
+            chat_provider: None,
+            chat_base_url: None,
+            chat_api_key: None,
+            chat_model: None,
+            embedding_provider: Some("local-fastembed".to_string()),
+            embedding_base_url: None,
+            embedding_api_key: None,
+            embedding_model: Some("intfloat/multilingual-e5-base".to_string()),
+            active_embedding_provider: Some("local-fastembed".to_string()),
+            active_embedding_model: Some("intfloat/multilingual-e5-small".to_string()),
+            input_price_per_million: None,
+            output_price_per_million: None,
+        })
+        .await
+        .unwrap();
+
+    let account_db = Db::in_memory().await.unwrap();
+    account_db
+        .upsert_embedding_index_job(EmbeddingIndexJobInput {
+            id: "embedding-index-local-fastembed-intfloat-multilingual-e5-base".to_string(),
+            embedding_provider: "local-fastembed".to_string(),
+            embedding_model: "intfloat/multilingual-e5-base".to_string(),
+            embedding_dim: Some(768),
+            status: EmbeddingIndexJobStatus::Running,
+            total_count: 1,
+            completed_count: 0,
+            failed_count: 0,
+            error_message: None,
+        })
+        .await
+        .unwrap();
+    account_db
+        .upsert_embedding_index_job(EmbeddingIndexJobInput {
+            id: "embedding-index-local-fastembed-intfloat-multilingual-e5-small".to_string(),
+            embedding_provider: "local-fastembed".to_string(),
+            embedding_model: "intfloat/multilingual-e5-small".to_string(),
+            embedding_dim: Some(384),
+            status: EmbeddingIndexJobStatus::Completed,
+            total_count: 0,
+            completed_count: 0,
+            failed_count: 0,
+            error_message: None,
+        })
+        .await
+        .unwrap();
+
+    let state = state_with_account(controller_db, account_db)
+        .with_local_embedding_data_dir(&local_embedding_data_dir);
+    let payload = load_activity_center_payload_for_state(&state)
+        .await
+        .unwrap();
+
+    let embedding = payload.embedding.unwrap();
+    assert_eq!(embedding.active_search_available, false);
+    assert_eq!(embedding.search_model, None);
+    assert_eq!(
+        embedding.search_unavailable_reason.as_deref(),
+        Some("active_model_not_installed")
+    );
+
+    let _ = fs::remove_dir_all(root);
 }
 
 #[tokio::test]

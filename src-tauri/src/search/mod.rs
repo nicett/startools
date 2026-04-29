@@ -1,5 +1,6 @@
 pub mod ai_finder;
 pub mod embedding_index_job;
+pub mod embedding_index_readiness;
 pub mod fastembed_store;
 pub mod lancedb_store;
 pub mod local_embedding_runtime;

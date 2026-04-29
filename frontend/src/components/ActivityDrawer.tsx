@@ -39,6 +39,26 @@ export function ActivityDrawer({ open, payload, onClose, onNavigate }: ActivityD
       </header>
 
       <div className="overflow-y-auto p-4">
+        {payload?.embedding ? (
+          <section className="mb-3 rounded-md border bg-muted/30 p-3 text-sm">
+            <h3 className="font-semibold">{t("activity.embedding.title")}</h3>
+            <p className="mt-1 text-muted-foreground">
+              {t("activity.embedding.current", {
+                model: payload.embedding.search_model ?? t("settings.notConfigured"),
+              })}
+            </p>
+            {payload.embedding.pending_promotion ? (
+              <p className="mt-1 text-muted-foreground">
+                {t("activity.embedding.switching", {
+                  model: payload.embedding.desired_model ?? t("settings.notConfigured"),
+                })}
+              </p>
+            ) : null}
+            {payload.embedding.progress ? (
+              <p className="mt-1 text-muted-foreground">{payload.embedding.progress.label}</p>
+            ) : null}
+          </section>
+        ) : null}
         {payload && payload.items.length > 0 ? (
           <div className="grid gap-3">
             {payload.items.map((item) => (

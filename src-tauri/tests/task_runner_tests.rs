@@ -751,6 +751,84 @@ async fn embedding_job_completion_promotes_desired_model_to_active() {
 }
 
 #[tokio::test]
+async fn embedding_job_completion_does_not_promote_when_desired_model_changed_before_completion() {
+    let db = Db::in_memory().await.unwrap();
+    db.upsert_settings(SettingsInput {
+        github_client_id: None,
+        github_client_secret: None,
+        github_token: None,
+        active_account_id: None,
+        chat_provider: None,
+        chat_base_url: None,
+        chat_api_key: None,
+        chat_model: None,
+        embedding_provider: Some("local-fastembed".to_string()),
+        embedding_base_url: None,
+        embedding_api_key: None,
+        embedding_model: Some("BAAI/bge-m3".to_string()),
+        active_embedding_provider: Some("local-fastembed".to_string()),
+        active_embedding_model: Some("intfloat/multilingual-e5-small".to_string()),
+        input_price_per_million: None,
+        output_price_per_million: None,
+    })
+    .await
+    .unwrap();
+    let repository_id = seed_repo_with_analysis(&db, 286).await;
+    db.upsert_vector_index_state(VectorIndexStateInput {
+        embedding_provider: "local-fastembed".to_string(),
+        embedding_model: "intfloat/multilingual-e5-base".to_string(),
+        status: VectorIndexStatus::Rebuilding,
+        total_repositories: 1,
+        indexed_repositories: 0,
+        last_error: None,
+    })
+    .await
+    .unwrap();
+    db.upsert_embedding_index_job(EmbeddingIndexJobInput {
+        id: "embedding-index-local-fastembed-intfloat-multilingual-e5-base".to_string(),
+        embedding_provider: "local-fastembed".to_string(),
+        embedding_model: "intfloat/multilingual-e5-base".to_string(),
+        embedding_dim: Some(768),
+        status: EmbeddingIndexJobStatus::Running,
+        total_count: 1,
+        completed_count: 0,
+        failed_count: 0,
+        error_message: None,
+    })
+    .await
+    .unwrap();
+    db.enqueue_task(NewTask {
+        kind: TaskKind::BuildRepoVectorIndex,
+        payload: json!({
+            "repository_id": repository_id,
+            "embedding_provider": "local-fastembed",
+            "embedding_model": "intfloat/multilingual-e5-base"
+        }),
+    })
+    .await
+    .unwrap();
+    let vector_store = FakeVectorStore::default();
+
+    let outcome = run_next_repository_task(&db, None, Some(&vector_store))
+        .await
+        .unwrap()
+        .unwrap();
+
+    assert_eq!(outcome.status, TaskStatus::Succeeded);
+    let settings = db.get_settings().await.unwrap().unwrap();
+    assert_eq!(
+        settings.active_embedding_model.as_deref(),
+        Some("intfloat/multilingual-e5-small")
+    );
+    let job = db
+        .embedding_index_job_for_model("local-fastembed", "intfloat/multilingual-e5-base")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(job.status, EmbeddingIndexJobStatus::Completed);
+}
+
+#[tokio::test]
 async fn embedding_job_does_not_promote_when_another_repo_status_failed() {
     let db = Db::in_memory().await.unwrap();
     db.upsert_settings(SettingsInput {

@@ -43,6 +43,9 @@ use crate::search::{
     },
     build_vector_store_from_embedding_model_with_local_embedding_data_dir,
     embedding_index_job::start_or_resume_embedding_index_job,
+    embedding_index_readiness::{
+        embedding_index_readiness, promote_active_embedding_model_if_strictly_ready,
+    },
     VectorStore,
 };
 use crate::storage::repositories::AccountRow;
@@ -99,6 +102,7 @@ pub struct SettingsPayload {
     pub local_credentials_notice: String,
     pub storage_usage: StorageUsagePayload,
     pub vector_index: VectorIndexPayload,
+    pub embedding_search: EmbeddingSearchPayload,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -109,6 +113,21 @@ pub struct VectorIndexPayload {
     pub indexed_repositories: i64,
     pub total_repositories: i64,
     pub last_error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct EmbeddingSearchPayload {
+    pub desired_provider: Option<String>,
+    pub desired_model: Option<String>,
+    pub active_provider: Option<String>,
+    pub active_model: Option<String>,
+    pub desired_index: VectorIndexPayload,
+    pub active_index: VectorIndexPayload,
+    pub active_search_available: bool,
+    pub search_provider: Option<String>,
+    pub search_model: Option<String>,
+    pub search_unavailable_reason: Option<String>,
+    pub pending_promotion: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -324,6 +343,7 @@ impl SettingsPayload {
             local_credentials_notice: "Credentials are stored locally on this machine and are not uploaded to an application backend.".to_string(),
             storage_usage: StorageUsagePayload::empty(),
             vector_index: VectorIndexPayload::missing(None, None),
+            embedding_search: EmbeddingSearchPayload::empty(),
         }
     }
 }
@@ -337,6 +357,24 @@ impl VectorIndexPayload {
             indexed_repositories: 0,
             total_repositories: 0,
             last_error: None,
+        }
+    }
+}
+
+impl EmbeddingSearchPayload {
+    fn empty() -> Self {
+        Self {
+            desired_provider: None,
+            desired_model: None,
+            active_provider: None,
+            active_model: None,
+            desired_index: VectorIndexPayload::missing(None, None),
+            active_index: VectorIndexPayload::missing(None, None),
+            active_search_available: false,
+            search_provider: None,
+            search_model: None,
+            search_unavailable_reason: Some("no_active_embedding_model".to_string()),
+            pending_promotion: false,
         }
     }
 }
@@ -524,7 +562,10 @@ async fn build_settings_payload(
                 Some("local-fastembed") | Some("local_fastembed") => {
                     embedding_model.is_some_and(is_supported_fastembed_model)
                 }
-                Some(_) => embedding_model.is_some() && embedding_api_key.is_some(),
+                Some("openai" | "openai-compatible" | "openai_compatible") => {
+                    embedding_model.is_some() && embedding_api_key.is_some()
+                }
+                Some(_) => false,
                 None => false,
             };
             let local_embedding_ready = local_embedding_ready_for_catalog_model(
@@ -533,9 +574,13 @@ async fn build_settings_payload(
                 local_embedding_data_dir_override,
             )
             .await;
-            let vector_index =
-                vector_index_payload_for_settings(account_db, embedding_provider, embedding_model)
-                    .await?;
+            let embedding_search = embedding_search_payload_for_settings(
+                account_db,
+                &settings,
+                local_embedding_data_dir_override,
+            )
+            .await?;
+            let vector_index = embedding_search.desired_index.clone();
             SettingsPayload {
                 github_configured,
                 chat_provider: settings.chat_provider,
@@ -555,6 +600,7 @@ async fn build_settings_payload(
                 local_credentials_notice: SettingsPayload::empty().local_credentials_notice,
                 storage_usage,
                 vector_index,
+                embedding_search,
             }
         }
         None => SettingsPayload {
@@ -590,6 +636,140 @@ async fn vector_index_payload_for_settings(
             last_error: job.error_message,
         }),
         None => Ok(VectorIndexPayload::missing(provider, model)),
+    }
+}
+
+async fn embedding_search_payload_for_settings(
+    account_db: Option<&Db>,
+    settings: &AppSettings,
+    local_embedding_data_dir_override: Option<&std::path::Path>,
+) -> AppResult<EmbeddingSearchPayload> {
+    let desired = embedding_key_from_settings(Some(settings));
+    let active = active_embedding_key_from_settings(Some(settings));
+
+    let desired_index = match desired.as_ref() {
+        Some((provider, model)) => {
+            vector_index_payload_for_settings(account_db, Some(provider), Some(model)).await?
+        }
+        None => VectorIndexPayload::missing(None, None),
+    };
+    let active_index = match active.as_ref() {
+        Some((provider, model)) => {
+            vector_index_payload_for_settings(account_db, Some(provider), Some(model)).await?
+        }
+        None => VectorIndexPayload::missing(None, None),
+    };
+
+    let active_model_installed = match active.as_ref() {
+        Some((provider, model)) => {
+            local_embedding_ready_for_catalog_model(
+                Some(provider),
+                Some(model),
+                local_embedding_data_dir_override,
+            )
+            .await
+        }
+        None => false,
+    };
+    let active_is_local = active.as_ref().is_some_and(|(provider, _)| {
+        matches!(provider.as_str(), "local-fastembed" | "local_fastembed")
+    });
+    let active_is_openai_compatible = active.as_ref().is_some_and(|(provider, _)| {
+        matches!(
+            provider.as_str(),
+            "openai" | "openai-compatible" | "openai_compatible"
+        )
+    });
+    let active_provider_supported = active_is_local || active_is_openai_compatible;
+    let active_remote_missing_credentials =
+        active_is_openai_compatible && non_empty(settings.embedding_api_key.as_deref()).is_none();
+    let active_index_readiness = match (account_db, active.as_ref()) {
+        (Some(db), Some((provider, model))) => {
+            Some(embedding_index_readiness(db, provider, model).await?)
+        }
+        _ => None,
+    };
+    let active_index_ready = active_index_readiness.is_some_and(|state| state.is_strictly_ready());
+
+    let search_unavailable_reason = if active.is_none() {
+        Some("no_active_embedding_model".to_string())
+    } else if !active_provider_supported {
+        Some("active_index_unavailable".to_string())
+    } else if active_is_local && !active_model_installed {
+        Some("active_model_not_installed".to_string())
+    } else if active_remote_missing_credentials {
+        Some("active_index_unavailable".to_string())
+    } else if !active_index_ready {
+        Some(
+            active_index_unavailable_reason(active_index_readiness, active_index.status.as_str())
+                .to_string(),
+        )
+    } else {
+        None
+    };
+
+    let active_search_available = search_unavailable_reason.is_none();
+    let (search_provider, search_model) = if active_search_available {
+        active.clone().map_or((None, None), |(provider, model)| {
+            (Some(provider), Some(model))
+        })
+    } else {
+        (None, None)
+    };
+    let pending_promotion = desired.is_some() && active.is_some() && desired != active;
+
+    Ok(EmbeddingSearchPayload {
+        desired_provider: desired.as_ref().map(|(provider, _)| provider.clone()),
+        desired_model: desired.as_ref().map(|(_, model)| model.clone()),
+        active_provider: active.as_ref().map(|(provider, _)| provider.clone()),
+        active_model: active.as_ref().map(|(_, model)| model.clone()),
+        desired_index,
+        active_index,
+        active_search_available,
+        search_provider,
+        search_model,
+        search_unavailable_reason,
+        pending_promotion,
+    })
+}
+
+fn active_index_unavailable_reason(
+    readiness: Option<crate::search::embedding_index_readiness::EmbeddingIndexReadiness>,
+    fallback_status: &str,
+) -> &'static str {
+    if let Some(readiness) = readiness {
+        if !readiness.job_completed {
+            return match fallback_status {
+                "pending" | "running" | "rebuilding" => "active_index_building",
+                "failed" => "active_index_failed",
+                "missing" => "active_index_missing",
+                _ => "active_index_unavailable",
+            };
+        }
+        return match readiness.vector_index_status {
+            Some(VectorIndexStatus::Ready)
+                if readiness.has_pending_or_running_tasks || readiness.ready_to_index_count > 0 =>
+            {
+                "active_index_building"
+            }
+            Some(VectorIndexStatus::Ready) => "active_index_unavailable",
+            Some(VectorIndexStatus::Rebuilding) => "active_index_building",
+            Some(VectorIndexStatus::Failed) => "active_index_failed",
+            Some(VectorIndexStatus::Missing) | None => {
+                if readiness.has_pending_or_running_tasks || readiness.ready_to_index_count > 0 {
+                    "active_index_building"
+                } else {
+                    "active_index_missing"
+                }
+            }
+        };
+    }
+
+    match fallback_status {
+        "missing" => "active_index_missing",
+        "failed" => "active_index_failed",
+        "pending" | "running" | "rebuilding" => "active_index_building",
+        _ => "active_index_unavailable",
     }
 }
 
@@ -1090,10 +1270,13 @@ pub async fn start_embedding_index_build_payload(state: &AppState) -> AppResult<
     )
     .await?;
     if completed {
-        state
-            .controller_db
-            .set_active_embedding_model(&provider, &model)
-            .await?;
+        promote_active_embedding_model_if_strictly_ready(
+            &state.controller_db,
+            &account_db,
+            &provider,
+            &model,
+        )
+        .await?;
     }
     load_settings_payload_for_state(state).await
 }
@@ -1170,10 +1353,13 @@ async fn start_or_promote_embedding_index_job(
     )
     .await?;
     if completed {
-        state
-            .controller_db
-            .set_active_embedding_model(embedding_provider, embedding_model)
-            .await?;
+        promote_active_embedding_model_if_strictly_ready(
+            &state.controller_db,
+            db,
+            embedding_provider,
+            embedding_model,
+        )
+        .await?;
     }
 
     Ok(())
@@ -1428,6 +1614,25 @@ pub async fn run_ai_finder_command_payload_for_state(
     let account = mounted_account(state)
         .ok_or_else(|| AppError::Config("GitHub account is not configured".to_string()))?;
     let settings = state.controller_db.get_settings().await?;
+    let Some(settings_ref) = settings.as_ref() else {
+        return Err(AppError::Config(
+            "AI search is unavailable: no_active_embedding_model".to_string(),
+        ));
+    };
+    let readiness = embedding_search_payload_for_settings(
+        Some(&account.db),
+        settings_ref,
+        Some(&state.local_embedding_data_dir()),
+    )
+    .await?;
+    if !readiness.active_search_available {
+        let reason = readiness
+            .search_unavailable_reason
+            .unwrap_or_else(|| "active_index_unavailable".to_string());
+        return Err(AppError::Config(format!(
+            "AI search is unavailable: {reason}"
+        )));
+    }
     run_ai_finder_command_payload(
         &account.db,
         &account.vector_db_path,

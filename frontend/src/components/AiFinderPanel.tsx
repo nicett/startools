@@ -8,6 +8,7 @@ import type {
   AiFinderInput,
   AiFinderPayload,
   AiFinderReasonGroup,
+  EmbeddingSearchPayload,
   VectorIndexStatus,
 } from "../types";
 
@@ -16,6 +17,7 @@ interface AiFinderPanelProps {
   localEmbeddingReady?: boolean;
   localEmbeddingSelected?: boolean;
   activeEmbeddingModel?: string | null;
+  embeddingSearch: EmbeddingSearchPayload;
   vectorIndexStatus?: VectorIndexStatus;
   vectorIndexLabel?: string;
   isRuntimeAvailable: boolean;
@@ -25,12 +27,8 @@ interface AiFinderPanelProps {
 }
 
 export function AiFinderPanel({
-  embeddingConfigured,
-  localEmbeddingReady = false,
-  localEmbeddingSelected = false,
   activeEmbeddingModel = null,
-  vectorIndexStatus = "ready",
-  vectorIndexLabel,
+  embeddingSearch,
   isRuntimeAvailable,
   repositoryCount,
   onRunFinder,
@@ -64,21 +62,18 @@ export function AiFinderPanel({
     [candidates, selectedCandidateId],
   );
 
-  const embeddingReady = embeddingConfigured && (!localEmbeddingSelected || localEmbeddingReady);
-  const vectorIndexStatusReady = vectorIndexStatus === "ready" || vectorIndexStatus === "completed";
-  const hasSearchableVectorIndex = Boolean(activeEmbeddingModel) || vectorIndexStatusReady;
-  const semanticReady = embeddingReady && hasSearchableVectorIndex;
-  const shouldShowVectorIndexNotice = embeddingReady && !hasSearchableVectorIndex;
-  const effectiveSearchMode = searchMode ?? (semanticReady ? "semantic" : "basic");
+  const semanticReady = embeddingSearch.active_search_available;
+  const unavailableReason = embeddingSearch.search_unavailable_reason;
+  const unavailableReasonKey = unavailableReason ?? "active_index_unavailable";
+  const unavailableReasonText = t(`finder.embeddingUnavailableReason.${unavailableReasonKey}`, {
+    defaultValue: t("finder.embeddingUnavailableReason.active_index_unavailable"),
+  });
+  const activeModelLabel = embeddingSearch.search_model ?? activeEmbeddingModel;
+  const shouldShowVectorIndexNotice = isRuntimeAvailable && !semanticReady;
+  const searchDisabled = isLoading || !isRuntimeAvailable || !semanticReady;
+  const effectiveSearchMode = searchMode ?? "semantic";
   const shouldShowNoStars =
     isRuntimeAvailable && repositoryCount === 0 && !isLoading && errorMessage === null;
-  const shouldShowLocalModelInstallGuidance =
-    isRuntimeAvailable &&
-    repositoryCount > 0 &&
-    localEmbeddingSelected &&
-    !localEmbeddingReady &&
-    !isLoading &&
-    errorMessage === null;
 
   async function handleQuerySubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -91,6 +86,11 @@ export function AiFinderPanel({
 
     if (!isRuntimeAvailable) {
       setErrorMessage(t("finder.runtimeUnavailable"));
+      return;
+    }
+
+    if (!semanticReady) {
+      setErrorMessage(unavailableReasonText);
       return;
     }
 
@@ -136,7 +136,7 @@ export function AiFinderPanel({
           <div className="flex flex-wrap items-center gap-3">
             <button
               className="inline-flex min-h-10 items-center gap-2 rounded-md bg-primary px-4 text-sm font-medium text-primary-foreground disabled:cursor-not-allowed disabled:opacity-60"
-              disabled={isLoading || !isRuntimeAvailable}
+              disabled={searchDisabled}
               type="submit"
             >
               <Search className="h-4 w-4" />
@@ -147,21 +147,18 @@ export function AiFinderPanel({
             ) : null}
             {shouldShowVectorIndexNotice ? (
               <span className="text-sm text-muted-foreground">
-                {t("finder.vectorIndexBlocked", {
-                  status: t(`finder.vectorIndexStatus.${vectorIndexStatus}`, {
-                    defaultValue: vectorIndexStatus,
-                  }),
-                  progress: vectorIndexLabel ?? "",
+                {t("finder.aiSearchUnavailable", {
+                  reason: unavailableReasonText,
                 })}
               </span>
             ) : null}
           </div>
         </form>
 
-        {isRuntimeAvailable && repositoryCount > 0 ? (
+        {isRuntimeAvailable && repositoryCount > 0 && semanticReady ? (
           <SearchModeBanner
             mode={effectiveSearchMode}
-            showLocalModelInstallGuidance={shouldShowLocalModelInstallGuidance}
+            activeModelLabel={activeModelLabel}
           />
         ) : null}
       </div>
@@ -282,10 +279,10 @@ export function AiFinderPanel({
 
 function SearchModeBanner({
   mode,
-  showLocalModelInstallGuidance = false,
+  activeModelLabel = null,
 }: {
   mode: string;
-  showLocalModelInstallGuidance?: boolean;
+  activeModelLabel?: string | null;
 }) {
   const { t } = useTranslation();
 
@@ -297,11 +294,9 @@ function SearchModeBanner({
       <p className="mt-1 text-sm text-muted-foreground">
         {t(`finder.searchMode.${mode}Description`, {
           defaultValue: t("finder.searchMode.basicDescription"),
+          model: activeModelLabel ?? "",
         })}
       </p>
-      {showLocalModelInstallGuidance ? (
-        <p className="mt-1 text-sm text-muted-foreground">{t("finder.localModelRequired")}</p>
-      ) : null}
     </div>
   );
 }

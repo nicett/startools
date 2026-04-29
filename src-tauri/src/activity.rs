@@ -3,6 +3,12 @@ use serde::{Deserialize, Serialize};
 use crate::{
     app_state::AppState,
     error::AppResult,
+    search::{
+        embedding_index_readiness::{embedding_index_readiness, EmbeddingIndexReadiness},
+        fastembed_store::recognize_local_embedding_provider,
+        local_embedding_runtime::local_embedding_cache_dir_from_data_dir,
+        local_model_manager::local_model_statuses_for_app_data_dir,
+    },
     storage::{
         tasks::{TaskCenterFilter, TaskCenterOverviewCounts},
         Db,
@@ -12,6 +18,7 @@ use crate::{
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ActivityCenterPayload {
     pub summary: ActivitySummaryPayload,
+    pub embedding: Option<ActivityEmbeddingSummaryPayload>,
     pub items: Vec<ActivityItemPayload>,
     pub updated_at_ts: i64,
 }
@@ -45,6 +52,17 @@ pub struct ActivityProgressPayload {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ActivityEmbeddingSummaryPayload {
+    pub desired_model: Option<String>,
+    pub active_model: Option<String>,
+    pub search_model: Option<String>,
+    pub active_search_available: bool,
+    pub search_unavailable_reason: Option<String>,
+    pub pending_promotion: bool,
+    pub progress: Option<ActivityProgressPayload>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ActivityActionPayload {
     pub label: String,
     pub target: String,
@@ -63,6 +81,7 @@ pub async fn load_activity_center_payload_for_state(
     append_task_item(&account.db, account.account_id, &mut items).await?;
     append_embedding_index_item(state, &account.db, &mut items).await?;
 
+    let embedding = embedding_summary_for_state(state, &account.db, &items).await?;
     items.sort_by_key(activity_sort_key);
 
     let active_count = items
@@ -79,6 +98,7 @@ pub async fn load_activity_center_payload_for_state(
             primary_label: primary.map(|item| item.title.clone()),
             primary_progress: primary.and_then(|item| item.progress.clone()),
         },
+        embedding,
         items,
         updated_at_ts: chrono::Utc::now().timestamp(),
     })
@@ -92,6 +112,7 @@ fn empty_activity_center() -> ActivityCenterPayload {
             primary_label: None,
             primary_progress: None,
         },
+        embedding: None,
         items: Vec::new(),
         updated_at_ts: chrono::Utc::now().timestamp(),
     }
@@ -156,7 +177,7 @@ async fn append_task_item(
     items: &mut Vec<ActivityItemPayload>,
 ) -> AppResult<()> {
     let overview = db.task_center_overview_counts(Some(account_id)).await?;
-    if overview.running_count == 0 && overview.pending_count == 0 && overview.failed_count == 0 {
+    if overview.running_count == 0 && overview.pending_count == 0 {
         return Ok(());
     }
 
@@ -319,6 +340,151 @@ async fn append_embedding_index_item(
     });
 
     Ok(())
+}
+
+async fn embedding_summary_for_state(
+    state: &AppState,
+    db: &Db,
+    items: &[ActivityItemPayload],
+) -> AppResult<Option<ActivityEmbeddingSummaryPayload>> {
+    let Some(settings) = state.controller_db.get_settings().await? else {
+        return Ok(None);
+    };
+    let desired_provider = settings
+        .embedding_provider
+        .as_deref()
+        .filter(|value| !value.trim().is_empty());
+    let desired_model = settings
+        .embedding_model
+        .as_deref()
+        .filter(|value| !value.trim().is_empty());
+    let active_provider = settings
+        .active_embedding_provider
+        .as_deref()
+        .filter(|value| !value.trim().is_empty());
+    let active_model = settings
+        .active_embedding_model
+        .as_deref()
+        .filter(|value| !value.trim().is_empty());
+
+    let pending_promotion = desired_provider.is_some()
+        && desired_model.is_some()
+        && active_provider.is_some()
+        && active_model.is_some()
+        && (desired_provider != active_provider || desired_model != active_model);
+    let embedding_item = items.iter().find(|item| item.kind == "embedding_index");
+    if !pending_promotion && embedding_item.is_none() {
+        return Ok(None);
+    }
+
+    let active_readiness = match (active_provider, active_model) {
+        (Some(provider), Some(model)) => {
+            Some(embedding_index_readiness(db, provider, model).await?)
+        }
+        _ => None,
+    };
+    let local_embedding_data_dir = state.local_embedding_data_dir();
+    let active_configuration_reason = active_embedding_configuration_unavailable_reason(
+        &settings,
+        local_embedding_data_dir.as_path(),
+        active_provider,
+        active_model,
+    )
+    .await?;
+    let active_index_ready = active_readiness
+        .as_ref()
+        .is_some_and(|readiness| readiness.is_strictly_ready());
+    let active_search_available = active_configuration_reason.is_none() && active_index_ready;
+    let search_unavailable_reason = if active_provider.is_none() || active_model.is_none() {
+        Some("no_active_embedding_model".to_string())
+    } else if active_search_available {
+        None
+    } else if let Some(reason) = active_configuration_reason {
+        Some(reason.to_string())
+    } else {
+        Some(active_index_unavailable_reason(active_readiness).to_string())
+    };
+    let search_model = if active_search_available {
+        active_model.map(str::to_string)
+    } else {
+        None
+    };
+    Ok(Some(ActivityEmbeddingSummaryPayload {
+        desired_model: desired_model.map(str::to_string),
+        active_model: active_model.map(str::to_string),
+        search_model,
+        active_search_available,
+        search_unavailable_reason,
+        pending_promotion,
+        progress: embedding_item.and_then(|item| item.progress.clone()),
+    }))
+}
+
+async fn active_embedding_configuration_unavailable_reason(
+    settings: &crate::storage::AppSettings,
+    local_embedding_data_dir: &std::path::Path,
+    active_provider: Option<&str>,
+    active_model: Option<&str>,
+) -> AppResult<Option<&'static str>> {
+    let (Some(provider), Some(model)) = (active_provider, active_model) else {
+        return Ok(Some("no_active_embedding_model"));
+    };
+
+    if recognize_local_embedding_provider(provider).is_some() {
+        let cache_dir = local_embedding_cache_dir_from_data_dir(local_embedding_data_dir);
+        let installed = local_model_statuses_for_app_data_dir(local_embedding_data_dir, &cache_dir)
+            .await?
+            .into_iter()
+            .any(|status| status.id == model && status.installed);
+        return Ok(if installed {
+            None
+        } else {
+            Some("active_model_not_installed")
+        });
+    }
+
+    if matches!(
+        provider.trim(),
+        "openai" | "openai-compatible" | "openai_compatible"
+    ) {
+        let has_api_key = settings
+            .embedding_api_key
+            .as_deref()
+            .map(str::trim)
+            .is_some_and(|value| !value.is_empty());
+        return Ok(if has_api_key {
+            None
+        } else {
+            Some("active_index_unavailable")
+        });
+    }
+
+    Ok(Some("active_index_unavailable"))
+}
+
+fn active_index_unavailable_reason(readiness: Option<EmbeddingIndexReadiness>) -> &'static str {
+    let Some(readiness) = readiness else {
+        return "active_index_missing";
+    };
+    if !readiness.job_completed {
+        return if readiness.has_pending_or_running_tasks || readiness.ready_to_index_count > 0 {
+            "active_index_building"
+        } else {
+            "active_index_missing"
+        };
+    }
+    match readiness.vector_index_status {
+        Some(crate::storage::search::VectorIndexStatus::Ready) => "active_index_unavailable",
+        Some(crate::storage::search::VectorIndexStatus::Rebuilding) => "active_index_building",
+        Some(crate::storage::search::VectorIndexStatus::Failed) => "active_index_failed",
+        Some(crate::storage::search::VectorIndexStatus::Missing) | None => {
+            if readiness.has_pending_or_running_tasks || readiness.ready_to_index_count > 0 {
+                "active_index_building"
+            } else {
+                "active_index_missing"
+            }
+        }
+    }
 }
 
 fn activity_status_from_sync_status(status: &str) -> &str {

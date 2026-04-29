@@ -4,7 +4,7 @@ import { afterEach, beforeEach, expect, test, vi } from "vitest";
 
 import { AiFinderPanel } from "../components/AiFinderPanel";
 import i18n from "../i18n";
-import type { AiFinderInput, AiFinderPayload } from "../types";
+import type { AiFinderInput, AiFinderPayload, EmbeddingSearchPayload } from "../types";
 
 const semanticCandidatesPayload: AiFinderPayload = {
   search_mode: "semantic",
@@ -38,6 +38,58 @@ const semanticCandidatesPayload: AiFinderPayload = {
   ],
 };
 
+const activeSearchReady: EmbeddingSearchPayload = {
+  desired_provider: "local-fastembed",
+  desired_model: "intfloat/multilingual-e5-small",
+  active_provider: "local-fastembed",
+  active_model: "intfloat/multilingual-e5-small",
+  desired_index: {
+    status: "completed",
+    embedding_provider: "local-fastembed",
+    embedding_model: "intfloat/multilingual-e5-small",
+    indexed_repositories: 12,
+    total_repositories: 12,
+    last_error: null,
+  },
+  active_index: {
+    status: "completed",
+    embedding_provider: "local-fastembed",
+    embedding_model: "intfloat/multilingual-e5-small",
+    indexed_repositories: 12,
+    total_repositories: 12,
+    last_error: null,
+  },
+  active_search_available: true,
+  search_provider: "local-fastembed",
+  search_model: "intfloat/multilingual-e5-small",
+  search_unavailable_reason: null,
+  pending_promotion: false,
+};
+
+const activeIndexBuilding: EmbeddingSearchPayload = {
+  ...activeSearchReady,
+  active_index: {
+    status: "running",
+    embedding_provider: "local-fastembed",
+    embedding_model: "intfloat/multilingual-e5-small",
+    indexed_repositories: 4,
+    total_repositories: 10,
+    last_error: null,
+  },
+  active_search_available: false,
+  search_provider: null,
+  search_model: null,
+  search_unavailable_reason: "active_index_building",
+};
+
+const activeModelNotInstalled: EmbeddingSearchPayload = {
+  ...activeSearchReady,
+  active_search_available: false,
+  search_provider: null,
+  search_model: null,
+  search_unavailable_reason: "active_model_not_installed",
+};
+
 beforeEach(async () => {
   await i18n.changeLanguage("en");
 });
@@ -57,6 +109,7 @@ test("renders compact reasons and a selected candidate evidence panel", async ()
       embeddingConfigured
       localEmbeddingReady
       localEmbeddingSelected={false}
+      embeddingSearch={activeSearchReady}
       isRuntimeAvailable
       onRunFinder={runFinder}
       onSelectCandidate={vi.fn()}
@@ -82,7 +135,7 @@ test("renders compact reasons and a selected candidate evidence panel", async ()
   expect(screen.getByText("Score 92%")).toBeInTheDocument();
 });
 
-test("keeps AI Finder available in basic mode while vector index is rebuilding", () => {
+test("disables AI Finder when active search index is building", () => {
   const runFinder = vi.fn<(input: AiFinderInput) => Promise<AiFinderPayload>>();
 
   render(
@@ -92,6 +145,7 @@ test("keeps AI Finder available in basic mode while vector index is rebuilding",
       localEmbeddingSelected={false}
       vectorIndexStatus="rebuilding"
       vectorIndexLabel="4 / 10"
+      embeddingSearch={activeIndexBuilding}
       isRuntimeAvailable
       onRunFinder={runFinder}
       onSelectCandidate={vi.fn()}
@@ -99,9 +153,11 @@ test("keeps AI Finder available in basic mode while vector index is rebuilding",
     />,
   );
 
-  expect(screen.getByRole("button", { name: "Find project" })).toBeEnabled();
-  expect(screen.getByText(/Basic retrieval mode/i)).toBeInTheDocument();
-  expect(screen.getByText(/Basic retrieval is still available/i)).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Find project" })).toBeDisabled();
+  expect(screen.queryByText(/Basic retrieval mode/i)).not.toBeInTheDocument();
+  expect(
+    screen.getByText(/AI search is unavailable: the active vector index is still building/i),
+  ).toBeInTheDocument();
 });
 
 test("normalizes the submitted locale to the supported app locale boundary", async () => {
@@ -123,6 +179,7 @@ test("normalizes the submitted locale to the supported app locale boundary", asy
         embeddingConfigured
         localEmbeddingReady
         localEmbeddingSelected={false}
+        embeddingSearch={activeSearchReady}
         isRuntimeAvailable
         onRunFinder={runFinder}
         onSelectCandidate={vi.fn()}
@@ -157,6 +214,7 @@ test("opening repository details from the evidence panel passes its repository i
       embeddingConfigured
       localEmbeddingReady
       localEmbeddingSelected={false}
+      embeddingSearch={activeSearchReady}
       isRuntimeAvailable
       onRunFinder={runFinder}
       onSelectCandidate={selectCandidate}
@@ -180,6 +238,7 @@ test("shows the no-stars empty state without treating it as a failed search", as
       embeddingConfigured={false}
       localEmbeddingReady={false}
       localEmbeddingSelected={false}
+      embeddingSearch={activeSearchReady}
       isRuntimeAvailable
       onRunFinder={vi.fn()}
       onSelectCandidate={vi.fn()}
@@ -212,6 +271,7 @@ test("shows the minimal fallback note only when query expansion was used", async
       embeddingConfigured
       localEmbeddingReady
       localEmbeddingSelected={false}
+      embeddingSearch={activeSearchReady}
       isRuntimeAvailable
       onRunFinder={runFinder}
       onSelectCandidate={vi.fn()}
@@ -250,6 +310,7 @@ test("hides the fallback note when semantic search returns direct matches", asyn
       embeddingConfigured
       localEmbeddingReady
       localEmbeddingSelected={false}
+      embeddingSearch={activeSearchReady}
       isRuntimeAvailable
       onRunFinder={runFinder}
       onSelectCandidate={vi.fn()}
@@ -281,6 +342,7 @@ test("hides the fallback note when fallback ran on a non-Chinese primary path", 
       embeddingConfigured
       localEmbeddingReady
       localEmbeddingSelected={false}
+      embeddingSearch={activeSearchReady}
       isRuntimeAvailable
       onRunFinder={runFinder}
       onSelectCandidate={vi.fn()}
@@ -303,6 +365,7 @@ test("renders zh-CN finder copy for desktop-only preview", async () => {
       embeddingConfigured={false}
       localEmbeddingReady={false}
       localEmbeddingSelected={false}
+      embeddingSearch={activeSearchReady}
       isRuntimeAvailable={false}
       onRunFinder={vi.fn()}
       onSelectCandidate={vi.fn()}
@@ -329,6 +392,7 @@ test("shows local model install guidance when local semantic search is selected 
       embeddingConfigured
       localEmbeddingReady={false}
       localEmbeddingSelected
+      embeddingSearch={activeModelNotInstalled}
       isRuntimeAvailable
       onRunFinder={vi.fn()}
       onSelectCandidate={vi.fn()}
@@ -336,8 +400,8 @@ test("shows local model install guidance when local semantic search is selected 
     />,
   );
 
-  expect(screen.getByText("Basic retrieval mode")).toBeInTheDocument();
   expect(
-    screen.getByText(/install a local embedding model in settings to enable semantic retrieval/i),
+    screen.getByText(/AI search is unavailable: the active local embedding model is not installed/i),
   ).toBeInTheDocument();
+  expect(screen.queryByText("Basic retrieval mode")).not.toBeInTheDocument();
 });

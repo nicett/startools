@@ -16,6 +16,7 @@ use crate::{
     github::{GitHubClient, GitHubRepository},
     search::{
         build_vector_store_from_settings,
+        embedding_index_readiness::promote_active_embedding_model_if_strictly_ready,
         repository_indexer::build_repository_vector_index_for_model, VectorStore,
     },
     storage::{
@@ -314,8 +315,9 @@ async fn run_claimed_repository_task_with_settings_db(
                         .await?;
                     db.mark_embedding_index_job_completed(embedding_provider, embedding_model)
                         .await?;
-                    promote_active_embedding_model_if_desired(
+                    promote_active_embedding_model_if_strictly_ready(
                         settings_db,
+                        db,
                         embedding_provider,
                         embedding_model,
                     )
@@ -508,26 +510,6 @@ fn emit_repository_task_event(
         error: error.map(str::to_string),
         updated_at_ts: now_ts(),
     });
-}
-
-async fn promote_active_embedding_model_if_desired(
-    settings_db: &Db,
-    embedding_provider: &str,
-    embedding_model: &str,
-) -> AppResult<()> {
-    let settings = settings_db.get_settings().await?;
-    let desired_matches = settings.as_ref().is_some_and(|settings| {
-        settings.embedding_provider.as_deref() == Some(embedding_provider)
-            && settings.embedding_model.as_deref() == Some(embedding_model)
-    });
-
-    if desired_matches {
-        settings_db
-            .set_active_embedding_model(embedding_provider, embedding_model)
-            .await?;
-    }
-
-    Ok(())
 }
 
 async fn refresh_repository_metadata_for_analysis(

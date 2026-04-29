@@ -129,11 +129,83 @@ const disconnectedSettings: SettingsPayload = {
     total_repositories: 0,
     last_error: null,
   },
+  embedding_search: {
+    desired_provider: null,
+    desired_model: null,
+    active_provider: null,
+    active_model: null,
+    desired_index: {
+      status: "missing",
+      embedding_provider: null,
+      embedding_model: null,
+      indexed_repositories: 0,
+      total_repositories: 0,
+      last_error: null,
+    },
+    active_index: {
+      status: "missing",
+      embedding_provider: null,
+      embedding_model: null,
+      indexed_repositories: 0,
+      total_repositories: 0,
+      last_error: null,
+    },
+    active_search_available: false,
+    search_provider: null,
+    search_model: null,
+    search_unavailable_reason: "no_active_embedding_model",
+    pending_promotion: false,
+  },
 };
 
 const connectedSettings: SettingsPayload = {
   ...disconnectedSettings,
   github_configured: true,
+};
+
+const searchableSettings: SettingsPayload = {
+  ...connectedSettings,
+  embedding_provider: "local-fastembed",
+  embedding_model: "intfloat/multilingual-e5-small",
+  embedding_configured: true,
+  local_embedding_ready: true,
+  active_embedding_provider: "local-fastembed",
+  active_embedding_model: "intfloat/multilingual-e5-small",
+  vector_index: {
+    status: "completed",
+    embedding_provider: "local-fastembed",
+    embedding_model: "intfloat/multilingual-e5-small",
+    indexed_repositories: 12,
+    total_repositories: 12,
+    last_error: null,
+  },
+  embedding_search: {
+    desired_provider: "local-fastembed",
+    desired_model: "intfloat/multilingual-e5-small",
+    active_provider: "local-fastembed",
+    active_model: "intfloat/multilingual-e5-small",
+    desired_index: {
+      status: "completed",
+      embedding_provider: "local-fastembed",
+      embedding_model: "intfloat/multilingual-e5-small",
+      indexed_repositories: 12,
+      total_repositories: 12,
+      last_error: null,
+    },
+    active_index: {
+      status: "completed",
+      embedding_provider: "local-fastembed",
+      embedding_model: "intfloat/multilingual-e5-small",
+      indexed_repositories: 12,
+      total_repositories: 12,
+      last_error: null,
+    },
+    active_search_available: true,
+    search_provider: "local-fastembed",
+    search_model: "intfloat/multilingual-e5-small",
+    search_unavailable_reason: null,
+    pending_promotion: false,
+  },
 };
 
 const localEmbeddingModelsPayload: LocalEmbeddingModelsPayload = {
@@ -598,6 +670,7 @@ describe("App home shell", () => {
   it("opens repository detail from AI finder candidates", async () => {
     const user = userEvent.setup();
     apiMocks.hasTauriRuntime.mockReturnValue(true);
+    apiMocks.getSettings.mockResolvedValue(searchableSettings);
     apiMocks.runAiFinder.mockResolvedValue({
       search_mode: "semantic",
       candidates: [aiCandidate],
@@ -619,6 +692,37 @@ describe("App home shell", () => {
       "aria-pressed",
       "true",
     );
+  });
+
+  it("disables AI finder when active embedding index is unavailable", async () => {
+    apiMocks.hasTauriRuntime.mockReturnValue(true);
+    apiMocks.getSettings.mockResolvedValue({
+      ...searchableSettings,
+      embedding_search: {
+        ...searchableSettings.embedding_search,
+        active_search_available: false,
+        search_provider: null,
+        search_model: null,
+        search_unavailable_reason: "active_index_missing",
+        active_index: {
+          status: "missing",
+          embedding_provider: "local-fastembed",
+          embedding_model: "intfloat/multilingual-e5-small",
+          indexed_repositories: 0,
+          total_repositories: 0,
+          last_error: null,
+        },
+      },
+    });
+    apiMocks.getDashboard.mockResolvedValue({
+      ...connectedDashboard,
+      repositories_count: 24,
+    });
+
+    render(<App />);
+
+    expect(await screen.findByText(/AI search is unavailable/i)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Find project" })).toBeDisabled();
   });
 
   it("renders runtime-provided local embedding model labels from the backend payload", async () => {
@@ -657,7 +761,7 @@ describe("App home shell", () => {
     expect(screen.getByText(/C:\/cache\/runtime-fastembed-cache/i)).toBeInTheDocument();
   });
 
-  it("shows AI Finder basic retrieval messaging when embeddings are not configured", async () => {
+  it("shows AI Finder unavailable messaging when embeddings are not configured", async () => {
     apiMocks.hasTauriRuntime.mockReturnValue(true);
     apiMocks.getSettings.mockResolvedValue({
       ...connectedSettings,
@@ -670,7 +774,9 @@ describe("App home shell", () => {
 
     render(<App />);
 
-    expect(await screen.findByText("Basic retrieval mode")).toBeInTheDocument();
+    expect(await screen.findByText(/AI search is unavailable/i)).toBeInTheDocument();
+    expect(screen.queryByText("Basic retrieval mode")).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Find project" })).toBeDisabled();
   });
 
   it("analyzes a repository from detail and refreshes browse results while browse is active", async () => {

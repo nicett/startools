@@ -1011,6 +1011,15 @@ enFinderHints["vectorIndexStatus"] = {
   completed: "ready",
   failed: "failed",
 };
+enFinderHints["aiSearchUnavailable"] = "AI search is unavailable: {{reason}}";
+enFinderHints["embeddingUnavailableReason"] = {
+  no_active_embedding_model: "no active embedding index is ready",
+  active_model_not_installed: "the active local embedding model is not installed",
+  active_index_missing: "the active vector index is missing",
+  active_index_building: "the active vector index is still building",
+  active_index_failed: "the active vector index failed to build",
+  active_index_unavailable: "the active vector index is unavailable",
+};
 
 const zhFinderHints = (resources["zh-CN"].translation as Record<string, unknown>)["finder"] as Record<string, unknown>;
 zhFinderHints["fallbackExpansionUsed"] = "英文查询扩展提升了这次中文搜索的召回效果。";
@@ -1026,6 +1035,15 @@ zhFinderHints["vectorIndexStatus"] = {
   running: "\u6784\u5efa\u4e2d",
   completed: "\u53ef\u7528",
   failed: "\u5931\u8d25",
+};
+zhFinderHints["aiSearchUnavailable"] = "AI \u641c\u7d22\u6682\u4e0d\u53ef\u7528\uff1a{{reason}}";
+zhFinderHints["embeddingUnavailableReason"] = {
+  no_active_embedding_model: "\u6ca1\u6709\u5df2\u5c31\u7eea\u7684\u5f53\u524d\u5411\u91cf\u7d22\u5f15",
+  active_model_not_installed: "\u5f53\u524d\u672c\u5730\u5411\u91cf\u6a21\u578b\u5c1a\u672a\u5b89\u88c5",
+  active_index_missing: "\u5f53\u524d\u5411\u91cf\u7d22\u5f15\u7f3a\u5931",
+  active_index_building: "\u5f53\u524d\u5411\u91cf\u7d22\u5f15\u6b63\u5728\u6784\u5efa",
+  active_index_failed: "\u5f53\u524d\u5411\u91cf\u7d22\u5f15\u6784\u5efa\u5931\u8d25",
+  active_index_unavailable: "\u5f53\u524d\u5411\u91cf\u7d22\u5f15\u4e0d\u53ef\u7528",
 };
 const enTaskOverrides = (resources.en.translation as Record<string, unknown>)["tasks"] as Record<
   string,
@@ -1084,6 +1102,10 @@ enSettings["vectorIndexBuilding"] = "Building vector index: {{indexed}} / {{tota
 enSettings["vectorIndexReady"] = "Vector index ready: {{indexed}} / {{total}}";
 enSettings["vectorIndexMissing"] = "Vector index has not been built for the selected model.";
 enSettings["vectorIndexFailed"] = "Vector index build failed. {{error}}";
+enSettings["currentSearchIndex"] = "Current search index: {{model}}";
+enSettings["selectedIndexBuilding"] = "Building selected index: {{indexed}} / {{total}}";
+enSettings["selectedIndexReady"] = "Selected index ready: {{indexed}} / {{total}}";
+enSettings["selectedIndexMissing"] = "Selected model index has not been built.";
 enSettings["openActivityCenter"] = "Open activity center";
 
 const zhSettings = resources["zh-CN"].translation.settings as Record<string, unknown>;
@@ -1134,6 +1156,13 @@ zhSettings["vectorIndexMissing"] =
   "\u5f53\u524d\u9009\u62e9\u7684\u6a21\u578b\u5c1a\u672a\u6784\u5efa\u5411\u91cf\u7d22\u5f15\u3002";
 zhSettings["vectorIndexFailed"] =
   "\u5411\u91cf\u7d22\u5f15\u6784\u5efa\u5931\u8d25\u3002{{error}}";
+zhSettings["currentSearchIndex"] = "\u5f53\u524d\u641c\u7d22\u7d22\u5f15\uff1a{{model}}";
+zhSettings["selectedIndexBuilding"] =
+  "\u6b63\u5728\u6784\u5efa\u5df2\u9009\u6a21\u578b\u7d22\u5f15\uff1a{{indexed}} / {{total}}";
+zhSettings["selectedIndexReady"] =
+  "\u5df2\u9009\u6a21\u578b\u7d22\u5f15\u5df2\u5c31\u7eea\uff1a{{indexed}} / {{total}}";
+zhSettings["selectedIndexMissing"] =
+  "\u5df2\u9009\u6a21\u578b\u5c1a\u672a\u6784\u5efa\u7d22\u5f15\u3002";
 zhSettings["openActivityCenter"] = "\u6253\u5f00\u6d3b\u52a8\u4e2d\u5fc3";
 
 const enBrowseFilterOverrides = (
@@ -1207,6 +1236,11 @@ enActivity["kind"] = {
   embedding_index: "Vector index",
   model_download: "Model download",
 };
+enActivity["embedding"] = {
+  title: "Embedding search",
+  current: "Current search index: {{model}}",
+  switching: "Building selected index: {{model}}",
+};
 
 const zhActivity = ((resources["zh-CN"].translation as Record<string, unknown>)["activity"] =
   {}) as Record<string, unknown>;
@@ -1234,4 +1268,9 @@ zhActivity["kind"] = {
   analysis: "\u5206\u6790",
   embedding_index: "\u5411\u91cf\u7d22\u5f15",
   model_download: "\u6a21\u578b\u4e0b\u8f7d",
+};
+zhActivity["embedding"] = {
+  title: "\u5411\u91cf\u641c\u7d22",
+  current: "\u5f53\u524d\u641c\u7d22\u7d22\u5f15\uff1a{{model}}",
+  switching: "\u6b63\u5728\u6784\u5efa\u5df2\u9009\u7d22\u5f15\uff1a{{model}}",
 };

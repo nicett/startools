@@ -101,8 +101,19 @@ export interface ActivitySummary {
   primary_progress: ActivityProgress | null;
 }
 
+export interface ActivityEmbeddingSummary {
+  desired_model: string | null;
+  active_model: string | null;
+  search_model: string | null;
+  active_search_available: boolean;
+  search_unavailable_reason: EmbeddingSearchUnavailableReason | null;
+  pending_promotion: boolean;
+  progress: ActivityProgress | null;
+}
+
 export interface ActivityCenterPayload {
   summary: ActivitySummary;
+  embedding?: ActivityEmbeddingSummary | null;
   items: ActivityItem[];
   updated_at_ts: number;
 }
@@ -171,6 +182,7 @@ export interface SettingsPayload {
   local_credentials_notice: string;
   storage_usage: StorageUsagePayload;
   vector_index: VectorIndexPayload;
+  embedding_search: EmbeddingSearchPayload;
 }
 
 export type VectorIndexStatus =
@@ -189,6 +201,28 @@ export interface VectorIndexPayload {
   indexed_repositories: number;
   total_repositories: number;
   last_error: string | null;
+}
+
+export type EmbeddingSearchUnavailableReason =
+  | "no_active_embedding_model"
+  | "active_model_not_installed"
+  | "active_index_missing"
+  | "active_index_building"
+  | "active_index_failed"
+  | "active_index_unavailable";
+
+export interface EmbeddingSearchPayload {
+  desired_provider: string | null;
+  desired_model: string | null;
+  active_provider: string | null;
+  active_model: string | null;
+  desired_index: VectorIndexPayload;
+  active_index: VectorIndexPayload;
+  active_search_available: boolean;
+  search_provider: string | null;
+  search_model: string | null;
+  search_unavailable_reason: EmbeddingSearchUnavailableReason | null;
+  pending_promotion: boolean;
 }
 
 export interface LocalEmbeddingModel {
