@@ -36,6 +36,7 @@ import {
   deleteLocalEmbeddingModel,
   installLocalEmbeddingModel,
 } from "./lib/api";
+import { listenToActivityEvents } from "./lib/activityEvents";
 import type {
   ActivityActionTarget,
   ActivityCenterPayload,
@@ -494,6 +495,49 @@ export function App() {
     setActivityPayload(payload);
     return payload;
   }, [tauriRuntime]);
+
+  useEffect(() => {
+    if (!tauriRuntime) {
+      return;
+    }
+
+    let cancelled = false;
+    let unlisten: (() => void) | null = null;
+    let refreshTimer: number | null = null;
+
+    function scheduleRefresh() {
+      if (refreshTimer !== null) {
+        window.clearTimeout(refreshTimer);
+      }
+
+      refreshTimer = window.setTimeout(() => {
+        refreshTimer = null;
+        void refreshActivityCenter();
+      }, 150);
+    }
+
+    void listenToActivityEvents(() => {
+      if (!cancelled) {
+        scheduleRefresh();
+      }
+    })
+      .then((cleanup) => {
+        if (cancelled) {
+          cleanup();
+        } else {
+          unlisten = cleanup;
+        }
+      })
+      .catch(() => {});
+
+    return () => {
+      cancelled = true;
+      if (refreshTimer !== null) {
+        window.clearTimeout(refreshTimer);
+      }
+      unlisten?.();
+    };
+  }, [refreshActivityCenter, tauriRuntime]);
 
   const refreshTaskCenter = useCallback(async () => {
     if (!tauriRuntime) {

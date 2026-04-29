@@ -107,6 +107,51 @@ export interface ActivityCenterPayload {
   updated_at_ts: number;
 }
 
+export type ActivityEventKind =
+  | "sync_stars"
+  | "repository_analysis"
+  | "embedding_index"
+  | "model_download";
+
+export type ActivityEventStatus =
+  | "pending"
+  | "running"
+  | "waiting"
+  | "completed"
+  | "failed"
+  | "retrying";
+
+export type ActivityEventStage =
+  | "sync_discovering"
+  | "sync_fetching_metadata"
+  | "sync_enqueueing_analysis"
+  | "analysis_fetching_readme"
+  | "analysis_running_llm"
+  | "analysis_saving_result"
+  | "embedding_generating"
+  | "embedding_writing_lancedb"
+  | "embedding_index_ready"
+  | "model_download_starting"
+  | "model_download_downloading"
+  | "model_download_finished";
+
+export interface ActivityEventPayload {
+  job_id: string;
+  kind: ActivityEventKind;
+  status: ActivityEventStatus;
+  stage: ActivityEventStage;
+  title: string;
+  message: string;
+  current: number | null;
+  total: number | null;
+  repository_id: number | null;
+  repository_full_name: string | null;
+  embedding_provider: string | null;
+  embedding_model: string | null;
+  error: string | null;
+  updated_at_ts: number;
+}
+
 export interface SettingsPayload {
   github_configured: boolean;
   chat_provider: string | null;

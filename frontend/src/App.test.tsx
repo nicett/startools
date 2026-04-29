@@ -6,6 +6,7 @@ import App from "./App";
 import i18n from "./i18n";
 import type {
   ActivityCenterPayload,
+  ActivityEventPayload,
   AiFinderCandidate,
   DashboardPayload,
   LocalEmbeddingModelsPayload,
@@ -41,6 +42,12 @@ const apiMocks = vi.hoisted(() => ({
 }));
 
 vi.mock("./lib/api", () => apiMocks);
+
+const eventMocks = vi.hoisted(() => ({
+  listenToActivityEvents: vi.fn(),
+}));
+
+vi.mock("./lib/activityEvents", () => eventMocks);
 
 vi.mock("./components/SettingsPage", async () => {
   const React = await import("react");
@@ -304,6 +311,7 @@ describe("App home shell", () => {
     apiMocks.getLocalEmbeddingModels.mockResolvedValue(localEmbeddingModelsPayload);
     apiMocks.getDashboard.mockResolvedValue(emptyDashboard);
     apiMocks.getActivityCenter.mockResolvedValue(emptyActivityCenterPayload);
+    eventMocks.listenToActivityEvents.mockResolvedValue(vi.fn());
     apiMocks.getSyncCenter.mockResolvedValue(syncCenterPayload);
     apiMocks.getTaskCenter.mockResolvedValue(taskCenterPayload);
     apiMocks.listRepositories.mockResolvedValue({ total: 0, repositories: [] });
@@ -1054,6 +1062,44 @@ describe("App home shell", () => {
 
     expect(screen.getByRole("dialog", { name: /background activity/i })).toBeInTheDocument();
     expect(screen.getByText(/Waiting for repository analysis/i)).toBeInTheDocument();
+  });
+
+  it("refreshes activity center when an activity event arrives", async () => {
+    const activityListener: {
+      handler: ((payload: ActivityEventPayload) => void) | null;
+    } = { handler: null };
+    apiMocks.hasTauriRuntime.mockReturnValue(true);
+    apiMocks.getSettings.mockResolvedValue(connectedSettings);
+    apiMocks.getDashboard.mockResolvedValue(connectedDashboard);
+    eventMocks.listenToActivityEvents.mockImplementation((handler) => {
+      activityListener.handler = handler;
+      return Promise.resolve(vi.fn());
+    });
+
+    render(<App />);
+
+    await waitFor(() => expect(eventMocks.listenToActivityEvents).toHaveBeenCalledTimes(1));
+    if (!activityListener.handler) {
+      throw new Error("Activity event listener was not registered.");
+    }
+    activityListener.handler({
+      job_id: "embedding-index",
+      kind: "embedding_index",
+      status: "running",
+      stage: "embedding_generating",
+      title: "Vector index",
+      message: "Generating embeddings",
+      current: 1,
+      total: 10,
+      repository_id: null,
+      repository_full_name: null,
+      embedding_provider: "local-fastembed",
+      embedding_model: "intfloat/multilingual-e5-small",
+      error: null,
+      updated_at_ts: 1_776_852_000,
+    });
+
+    await waitFor(() => expect(apiMocks.getActivityCenter).toHaveBeenCalledTimes(2));
   });
 
   it("still allows locale switching while settings is a standalone view", async () => {
