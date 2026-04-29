@@ -761,7 +761,7 @@ describe("App home shell", () => {
     expect(screen.getByText(/C:\/cache\/runtime-fastembed-cache/i)).toBeInTheDocument();
   });
 
-  it("shows AI Finder basic retrieval messaging when embeddings are not configured", async () => {
+  it("shows AI Finder unavailable messaging when embeddings are not configured", async () => {
     apiMocks.hasTauriRuntime.mockReturnValue(true);
     apiMocks.getSettings.mockResolvedValue({
       ...connectedSettings,
@@ -774,7 +774,9 @@ describe("App home shell", () => {
 
     render(<App />);
 
-    expect(await screen.findByText("Basic retrieval mode")).toBeInTheDocument();
+    expect(await screen.findByText(/AI search is unavailable/i)).toBeInTheDocument();
+    expect(screen.queryByText("Basic retrieval mode")).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Find project" })).toBeDisabled();
   });
 
   it("analyzes a repository from detail and refreshes browse results while browse is active", async () => {
