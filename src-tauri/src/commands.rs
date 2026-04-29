@@ -1,5 +1,9 @@
 use serde::{Deserialize, Serialize};
-use std::{path::Path, sync::Arc};
+use std::{
+    future::Future,
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 use tauri::{AppHandle, Manager, State};
 use tauri_plugin_opener::OpenerExt;
 use tokio::{
@@ -10,6 +14,10 @@ use tokio::{
 use url::Url;
 
 use crate::activity::{load_activity_center_payload_for_state, ActivityCenterPayload};
+use crate::activity_events::{
+    model_download_job_id, now_ts, ActivityEventKind, ActivityEventPayload, ActivityEventStage,
+    ActivityEventStatus,
+};
 use crate::ai::{rig_chat_config_from_settings, RigChatConfig, RigRepoAnalyzer};
 use crate::app_state::{AppState, MountedAccountState};
 use crate::domain::TaskKind;
@@ -870,9 +878,94 @@ pub async fn install_local_embedding_model_payload_for_state(
     state: &AppState,
     model_id: &str,
 ) -> AppResult<LocalEmbeddingModelsPayload> {
+    install_local_embedding_model_payload_with_installer(
+        state,
+        model_id,
+        |model_id, local_embedding_data_dir, cache_dir| async move {
+            install_local_model(&model_id, &local_embedding_data_dir, &cache_dir).await
+        },
+    )
+    .await
+}
+
+async fn install_local_embedding_model_payload_with_installer<F, Fut>(
+    state: &AppState,
+    model_id: &str,
+    installer: F,
+) -> AppResult<LocalEmbeddingModelsPayload>
+where
+    F: FnOnce(String, PathBuf, PathBuf) -> Fut,
+    Fut: Future<Output = AppResult<()>>,
+{
     let local_embedding_data_dir = state.local_embedding_data_dir();
     let cache_dir = local_embedding_cache_dir_for_state(state);
-    install_local_model(model_id, &local_embedding_data_dir, &cache_dir).await?;
+    let model_id = model_id.trim().to_string();
+    let job_id = model_download_job_id(&model_id);
+    let embedding_provider = Some("local-fastembed".to_string());
+    let embedding_model = Some(model_id.clone());
+
+    state.emit_activity_event(ActivityEventPayload {
+        job_id: job_id.clone(),
+        kind: ActivityEventKind::ModelDownload,
+        status: ActivityEventStatus::Running,
+        stage: ActivityEventStage::ModelDownloadStarting,
+        title: "Model download".to_string(),
+        message: format!("Installing local embedding model {model_id}"),
+        current: None,
+        total: None,
+        repository_id: None,
+        repository_full_name: None,
+        embedding_provider: embedding_provider.clone(),
+        embedding_model: embedding_model.clone(),
+        error: None,
+        updated_at_ts: now_ts(),
+    });
+
+    let result = installer(
+        model_id.clone(),
+        local_embedding_data_dir.clone(),
+        cache_dir.clone(),
+    )
+    .await;
+
+    if let Err(error) = result {
+        let error_message = error.to_string();
+        state.emit_activity_event(ActivityEventPayload {
+            job_id: job_id.clone(),
+            kind: ActivityEventKind::ModelDownload,
+            status: ActivityEventStatus::Failed,
+            stage: ActivityEventStage::ModelDownloadDownloading,
+            title: "Model download".to_string(),
+            message: format!("Failed to install local embedding model {model_id}"),
+            current: None,
+            total: None,
+            repository_id: None,
+            repository_full_name: None,
+            embedding_provider: embedding_provider.clone(),
+            embedding_model: embedding_model.clone(),
+            error: Some(error_message),
+            updated_at_ts: now_ts(),
+        });
+        return Err(error);
+    }
+
+    state.emit_activity_event(ActivityEventPayload {
+        job_id,
+        kind: ActivityEventKind::ModelDownload,
+        status: ActivityEventStatus::Completed,
+        stage: ActivityEventStage::ModelDownloadFinished,
+        title: "Model download".to_string(),
+        message: format!("Installed local embedding model {model_id}"),
+        current: None,
+        total: None,
+        repository_id: None,
+        repository_full_name: None,
+        embedding_provider,
+        embedding_model,
+        error: None,
+        updated_at_ts: now_ts(),
+    });
+
     let settings = state.controller_db.get_settings().await?;
     local_embedding_models_payload_from_settings(
         settings.as_ref(),
@@ -880,6 +973,19 @@ pub async fn install_local_embedding_model_payload_for_state(
         &cache_dir,
     )
     .await
+}
+
+#[doc(hidden)]
+pub async fn install_local_embedding_model_payload_with_installer_for_test<F, Fut>(
+    state: &AppState,
+    model_id: &str,
+    installer: F,
+) -> AppResult<LocalEmbeddingModelsPayload>
+where
+    F: FnOnce(String, PathBuf, PathBuf) -> Fut,
+    Fut: Future<Output = AppResult<()>>,
+{
+    install_local_embedding_model_payload_with_installer(state, model_id, installer).await
 }
 
 pub async fn delete_local_embedding_model_payload_for_state(

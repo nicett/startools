@@ -1,13 +1,20 @@
+use startools_lib::activity_events::{
+    ActivityEventKind, ActivityEventPayload, ActivityEventSink, ActivityEventStage,
+    ActivityEventStatus,
+};
 use startools_lib::app_state::{AppState, MountedAccountState};
 use startools_lib::commands::{
     delete_local_embedding_model_payload_for_state,
     get_local_embedding_model_install_progress_payload_for_state,
     get_local_embedding_models_payload_for_state, install_local_embedding_model_payload_for_state,
+    install_local_embedding_model_payload_with_installer_for_test,
 };
+use startools_lib::error::AppResult;
 use startools_lib::storage::repositories::ensure_account_storage_initialized;
 use startools_lib::storage::{Db, SettingsInput};
 use std::fs;
 use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
 use uuid::Uuid;
 
 fn unique_temp_path(label: &str) -> PathBuf {
@@ -79,6 +86,41 @@ async fn seeded_state_with_runtime_catalog(
     (state, app_data_dir)
 }
 
+#[derive(Default)]
+struct RecordingSink {
+    payloads: Mutex<Vec<ActivityEventPayload>>,
+}
+
+impl RecordingSink {
+    fn payloads(&self) -> Vec<ActivityEventPayload> {
+        self.payloads
+            .lock()
+            .expect("activity event payload lock poisoned")
+            .clone()
+    }
+}
+
+impl ActivityEventSink for RecordingSink {
+    fn emit_activity_event(&self, payload: ActivityEventPayload) {
+        self.payloads
+            .lock()
+            .expect("activity event payload lock poisoned")
+            .push(payload);
+    }
+}
+
+async fn fake_successful_install(
+    model_id: String,
+    _local_embedding_data_dir: PathBuf,
+    cache_dir: PathBuf,
+) -> AppResult<()> {
+    let model_dir = cache_dir.join("models--intfloat--multilingual-e5-small");
+    fs::create_dir_all(model_dir.join("snapshots/test")).unwrap();
+    fs::write(model_dir.join("snapshots/test/model.safetensors"), b"model").unwrap();
+    assert_eq!(model_id, "intfloat/multilingual-e5-small");
+    Ok(())
+}
+
 #[tokio::test]
 async fn local_embedding_models_command_returns_supported_models() {
     let controller_db = Db::controller_in_memory().await.unwrap();
@@ -143,6 +185,60 @@ async fn local_embedding_models_command_returns_supported_models() {
         .iter()
         .any(|model| model.id == "intfloat/multilingual-e5-small" && model.selected));
     assert!(payload.models.iter().any(|model| model.id == "BAAI/bge-m3"));
+
+    let _ = fs::remove_dir_all(&app_data_dir);
+}
+
+#[tokio::test]
+async fn model_install_emits_activity_events() {
+    let fixture = r#"{"models":[{"id":"intfloat/multilingual-e5-small","label":"Multilingual E5 Small","recommended":true}]}"#;
+    let (state, app_data_dir) = seeded_state_with_runtime_catalog(
+        "runtime-install-events",
+        fixture,
+        Some("intfloat/multilingual-e5-small"),
+    )
+    .await;
+    let sink = Arc::new(RecordingSink::default());
+    state.set_activity_event_sink(sink.clone());
+
+    install_local_embedding_model_payload_with_installer_for_test(
+        &state,
+        "intfloat/multilingual-e5-small",
+        fake_successful_install,
+    )
+    .await
+    .unwrap();
+
+    let payloads = sink.payloads();
+    let starting = payloads
+        .iter()
+        .find(|payload| payload.stage == ActivityEventStage::ModelDownloadStarting)
+        .expect("model download starting event");
+    let finished = payloads
+        .iter()
+        .find(|payload| payload.stage == ActivityEventStage::ModelDownloadFinished)
+        .expect("model download finished event");
+
+    assert_eq!(starting.kind, ActivityEventKind::ModelDownload);
+    assert_eq!(starting.status, ActivityEventStatus::Running);
+    assert_eq!(
+        starting.job_id,
+        "model-download:intfloat/multilingual-e5-small"
+    );
+    assert_eq!(
+        starting.embedding_model.as_deref(),
+        Some("intfloat/multilingual-e5-small")
+    );
+    assert_eq!(finished.kind, ActivityEventKind::ModelDownload);
+    assert_eq!(finished.status, ActivityEventStatus::Completed);
+    assert_eq!(
+        finished.job_id,
+        "model-download:intfloat/multilingual-e5-small"
+    );
+    assert_eq!(
+        finished.embedding_model.as_deref(),
+        Some("intfloat/multilingual-e5-small")
+    );
 
     let _ = fs::remove_dir_all(&app_data_dir);
 }
