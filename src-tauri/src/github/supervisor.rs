@@ -3,6 +3,10 @@ use std::sync::Arc;
 use tokio::sync::Mutex;
 
 use crate::{
+    activity_events::{
+        now_ts, sync_job_id, ActivityEventKind, ActivityEventPayload, ActivityEventSink,
+        ActivityEventStage, ActivityEventStatus, NoopActivityEventSink,
+    },
     error::{AppError, AppResult},
     github::GitHubClient,
     storage::{Db, NewSyncRun, SyncTriggerSource},
@@ -13,6 +17,7 @@ pub struct SyncSupervisor {
     controller_db: Db,
     account_db: Db,
     state: Arc<Mutex<SyncSupervisorState>>,
+    event_sink: Arc<dyn ActivityEventSink>,
 }
 
 #[derive(Debug, Default)]
@@ -35,10 +40,28 @@ impl SyncSupervisor {
     }
 
     pub fn with_controller(controller_db: Db, account_db: Db) -> Self {
+        Self::with_controller_and_events(controller_db, account_db, Arc::new(NoopActivityEventSink))
+    }
+
+    pub fn with_controller_and_events(
+        controller_db: Db,
+        account_db: Db,
+        event_sink: Arc<dyn ActivityEventSink>,
+    ) -> Self {
         Self {
             controller_db,
             account_db,
             state: Arc::new(Mutex::new(SyncSupervisorState::default())),
+            event_sink,
+        }
+    }
+
+    pub fn with_event_sink(&self, event_sink: Arc<dyn ActivityEventSink>) -> Self {
+        Self {
+            controller_db: self.controller_db.clone(),
+            account_db: self.account_db.clone(),
+            state: self.state.clone(),
+            event_sink,
         }
     }
 
@@ -110,8 +133,26 @@ impl SyncSupervisor {
         state.current_run_id = Some(run_id);
         drop(state);
 
+        self.event_sink.emit_activity_event(ActivityEventPayload {
+            job_id: sync_job_id(run_id),
+            kind: ActivityEventKind::SyncStars,
+            status: ActivityEventStatus::Running,
+            stage: ActivityEventStage::SyncDiscovering,
+            title: "Star sync".to_string(),
+            message: "Syncing starred repositories".to_string(),
+            current: None,
+            total: None,
+            repository_id: None,
+            repository_full_name: None,
+            embedding_provider: None,
+            embedding_model: None,
+            error: None,
+            updated_at_ts: now_ts(),
+        });
+
         let controller_db = self.controller_db.clone();
         let account_db = self.account_db.clone();
+        let event_sink = self.event_sink.clone();
         let supervisor = self.clone();
         tauri::async_runtime::spawn(async move {
             let client = Self::github_client(
@@ -139,11 +180,47 @@ impl SyncSupervisor {
                         )
                         .await;
                     let _ = account_db.prune_sync_runs(100).await;
+                    event_sink.emit_activity_event(ActivityEventPayload {
+                        job_id: sync_job_id(run_id),
+                        kind: ActivityEventKind::SyncStars,
+                        status: ActivityEventStatus::Completed,
+                        stage: ActivityEventStage::SyncEnqueueingAnalysis,
+                        title: "Star sync".to_string(),
+                        message: "GitHub star sync completed".to_string(),
+                        current: Some(
+                            result.repositories_upserted as i64
+                                + result.repositories_metadata_updated as i64,
+                        ),
+                        total: Some(result.starred_seen as i64),
+                        repository_id: None,
+                        repository_full_name: None,
+                        embedding_provider: None,
+                        embedding_model: None,
+                        error: None,
+                        updated_at_ts: now_ts(),
+                    });
                 }
                 Err(error) => {
+                    let error_message = error.to_string();
                     let _ = account_db
-                        .finish_sync_run_failed(run_id, &error.to_string())
+                        .finish_sync_run_failed(run_id, &error_message)
                         .await;
+                    event_sink.emit_activity_event(ActivityEventPayload {
+                        job_id: sync_job_id(run_id),
+                        kind: ActivityEventKind::SyncStars,
+                        status: ActivityEventStatus::Failed,
+                        stage: ActivityEventStage::SyncDiscovering,
+                        title: "Star sync".to_string(),
+                        message: "GitHub star sync failed".to_string(),
+                        current: None,
+                        total: None,
+                        repository_id: None,
+                        repository_full_name: None,
+                        embedding_provider: None,
+                        embedding_model: None,
+                        error: Some(error_message),
+                        updated_at_ts: now_ts(),
+                    });
                 }
             }
             supervisor.clear_current_run(run_id).await;
@@ -192,15 +269,37 @@ impl SyncSupervisor {
 mod tests {
     use super::SyncSupervisor;
     use crate::{
+        activity_events::{
+            ActivityEventKind, ActivityEventPayload, ActivityEventSink, ActivityEventStage,
+            ActivityEventStatus,
+        },
         error::AppError,
         storage::{Db, SettingsInput, SyncTriggerSource},
     };
     use std::{
         io::{Read, Write},
         net::TcpListener,
+        sync::{Arc, Mutex},
         thread,
     };
     use url::Url;
+
+    #[derive(Default)]
+    struct RecordingSink {
+        events: Mutex<Vec<ActivityEventPayload>>,
+    }
+
+    impl RecordingSink {
+        fn events(&self) -> Vec<ActivityEventPayload> {
+            self.events.lock().unwrap().clone()
+        }
+    }
+
+    impl ActivityEventSink for RecordingSink {
+        fn emit_activity_event(&self, payload: ActivityEventPayload) {
+            self.events.lock().unwrap().push(payload);
+        }
+    }
 
     struct TestServer {
         base_url: Url,
@@ -358,5 +457,55 @@ mod tests {
         let account = db.current_account().await.unwrap().unwrap();
         assert_eq!(account.github_user_id, 99);
         assert_eq!(account.github_login, "renamed-user");
+    }
+
+    #[tokio::test]
+    async fn request_sync_emits_activity_event_when_run_is_accepted() {
+        let db = Db::in_memory().await.unwrap();
+        let account_id = db
+            .upsert_account_identity(99, "octo", "stored-token")
+            .await
+            .unwrap();
+        db.upsert_settings(SettingsInput {
+            github_client_id: None,
+            github_client_secret: None,
+            github_token: Some("persisted-token".to_string()),
+            active_account_id: Some(account_id),
+            chat_provider: None,
+            chat_base_url: None,
+            chat_api_key: None,
+            chat_model: None,
+            embedding_provider: None,
+            embedding_base_url: None,
+            embedding_api_key: None,
+            embedding_model: None,
+            active_embedding_provider: None,
+            active_embedding_model: None,
+            input_price_per_million: None,
+            output_price_per_million: None,
+        })
+        .await
+        .unwrap();
+
+        let server = TestServer::spawn(vec![r#"{"id":99,"login":"octo"}"#.to_string()]);
+        let sink = Arc::new(RecordingSink::default());
+        let supervisor = SyncSupervisor::new(db.clone())
+            .with_event_sink(sink.clone() as Arc<dyn ActivityEventSink>);
+        supervisor
+            .set_user_api_base_override_for_test(Some(server.url()))
+            .await;
+
+        let result = supervisor
+            .request_sync(SyncTriggerSource::Manual)
+            .await
+            .unwrap();
+
+        assert!(result.accepted);
+        let events = sink.events();
+        assert!(events.iter().any(|event| {
+            event.kind == ActivityEventKind::SyncStars
+                && event.status == ActivityEventStatus::Running
+                && event.stage == ActivityEventStage::SyncDiscovering
+        }));
     }
 }

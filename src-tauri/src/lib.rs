@@ -159,6 +159,7 @@ async fn recover_embedding_index_jobs(state: &AppState) -> AppResult<()> {
             &job.embedding_provider,
             &job.embedding_model,
             job.embedding_dim,
+            Some(state.activity_event_sink()),
         )
         .await?;
         if completed {

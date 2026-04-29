@@ -1,6 +1,10 @@
 use serde_json::json;
+use startools_lib::activity_events::{
+    ActivityEventKind, ActivityEventPayload, ActivityEventSink, ActivityEventStage,
+};
 use startools_lib::ai::RepoAnalysisOutput;
 use startools_lib::domain::TaskKind;
+use startools_lib::search::embedding_index_job::start_or_resume_embedding_index_job;
 use startools_lib::search::{VectorDocumentInput, VectorDocumentKind, VectorDocumentRow};
 use startools_lib::storage::search::{
     EmbeddingIndexJobInput, EmbeddingIndexJobRow, EmbeddingIndexJobStatus,
@@ -8,6 +12,24 @@ use startools_lib::storage::search::{
     VectorIndexStatusRow,
 };
 use startools_lib::storage::{Db, NewTask, RepositoryInput};
+use std::sync::{Arc, Mutex};
+
+#[derive(Default)]
+struct RecordingSink {
+    events: Mutex<Vec<ActivityEventPayload>>,
+}
+
+impl RecordingSink {
+    fn events(&self) -> Vec<ActivityEventPayload> {
+        self.events.lock().unwrap().clone()
+    }
+}
+
+impl ActivityEventSink for RecordingSink {
+    fn emit_activity_event(&self, payload: ActivityEventPayload) {
+        self.events.lock().unwrap().push(payload);
+    }
+}
 
 fn doc(
     entity_type: &str,
@@ -467,6 +489,30 @@ async fn embedding_index_job_round_trips_progress() {
             error_message: None,
         }
     );
+}
+
+#[tokio::test]
+async fn start_or_resume_embedding_index_job_emits_activity_event() {
+    let db = Db::in_memory().await.unwrap();
+    seed_analyzed_repository(&db, 991, true).await;
+    let sink = Arc::new(RecordingSink::default());
+
+    start_or_resume_embedding_index_job(
+        &db,
+        "local-fastembed",
+        "intfloat/multilingual-e5-base",
+        Some(768),
+        Some(sink.clone() as Arc<dyn ActivityEventSink>),
+    )
+    .await
+    .unwrap();
+
+    let events = sink.events();
+    assert!(events.iter().any(|event| {
+        event.kind == ActivityEventKind::EmbeddingIndex
+            && event.stage == ActivityEventStage::EmbeddingGenerating
+            && event.total == Some(1)
+    }));
 }
 
 #[tokio::test]

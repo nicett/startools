@@ -1,4 +1,11 @@
+use std::sync::Arc;
+
 use crate::{
+    activity_events::{
+        embedding_index_job_id as activity_embedding_index_job_id, now_ts, ActivityEventKind,
+        ActivityEventPayload, ActivityEventSink, ActivityEventStage, ActivityEventStatus,
+        NoopActivityEventSink,
+    },
     error::AppResult,
     search::repository_indexer::enqueue_repository_vector_index_for_model,
     storage::{
@@ -20,7 +27,10 @@ pub async fn start_or_resume_embedding_index_job(
     provider: &str,
     model: &str,
     embedding_dim: Option<i64>,
+    event_sink: Option<Arc<dyn ActivityEventSink>>,
 ) -> AppResult<bool> {
+    let event_sink: Arc<dyn ActivityEventSink> =
+        event_sink.unwrap_or_else(|| Arc::new(NoopActivityEventSink));
     let repo_ids = db.repo_ids_requiring_embedding(provider, model).await?;
     let existing = db.embedding_index_job_for_model(provider, model).await?;
     let completed_count = existing
@@ -53,6 +63,27 @@ pub async fn start_or_resume_embedding_index_job(
         error_message: None,
     })
     .await?;
+
+    event_sink.emit_activity_event(ActivityEventPayload {
+        job_id: activity_embedding_index_job_id(provider, model),
+        kind: ActivityEventKind::EmbeddingIndex,
+        status: if status == EmbeddingIndexJobStatus::Completed {
+            ActivityEventStatus::Completed
+        } else {
+            ActivityEventStatus::Running
+        },
+        stage: ActivityEventStage::EmbeddingGenerating,
+        title: "Vector index".to_string(),
+        message: format!("Preparing vector index for {model}"),
+        current: Some(completed_count),
+        total: Some(total_count),
+        repository_id: None,
+        repository_full_name: None,
+        embedding_provider: Some(provider.to_string()),
+        embedding_model: Some(model.to_string()),
+        error: None,
+        updated_at_ts: now_ts(),
+    });
 
     for repo_id in repo_ids {
         if db

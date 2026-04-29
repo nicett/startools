@@ -975,8 +975,14 @@ pub async fn start_embedding_index_build_payload(state: &AppState) -> AppResult<
         ));
     };
 
-    let completed =
-        start_or_resume_embedding_index_job(&account_db, &provider, &model, None).await?;
+    let completed = start_or_resume_embedding_index_job(
+        &account_db,
+        &provider,
+        &model,
+        None,
+        Some(state.activity_event_sink()),
+    )
+    .await?;
     if completed {
         state
             .controller_db
@@ -1049,8 +1055,14 @@ async fn start_or_promote_embedding_index_job(
     embedding_provider: &str,
     embedding_model: &str,
 ) -> AppResult<()> {
-    let completed =
-        start_or_resume_embedding_index_job(db, embedding_provider, embedding_model, None).await?;
+    let completed = start_or_resume_embedding_index_job(
+        db,
+        embedding_provider,
+        embedding_model,
+        None,
+        Some(state.activity_event_sink()),
+    )
+    .await?;
     if completed {
         state
             .controller_db
