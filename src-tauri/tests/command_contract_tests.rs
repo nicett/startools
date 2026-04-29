@@ -2380,6 +2380,67 @@ async fn settings_payload_reports_active_search_ready_while_desired_index_builds
 }
 
 #[tokio::test]
+async fn settings_payload_requires_remote_embedding_key_for_active_search() {
+    let root = unique_temp_path("settings-remote-active-missing-key");
+    let db = Db::in_memory().await.unwrap();
+    db.upsert_settings(SettingsInput {
+        github_client_id: None,
+        github_client_secret: None,
+        github_token: None,
+        active_account_id: None,
+        chat_provider: None,
+        chat_base_url: None,
+        chat_api_key: None,
+        chat_model: None,
+        embedding_provider: Some("openai-compatible".to_string()),
+        embedding_base_url: Some("https://api.example.test/v1".to_string()),
+        embedding_api_key: None,
+        embedding_model: Some("text-embedding-3-small".to_string()),
+        active_embedding_provider: Some("openai-compatible".to_string()),
+        active_embedding_model: Some("text-embedding-3-small".to_string()),
+        input_price_per_million: None,
+        output_price_per_million: None,
+    })
+    .await
+    .unwrap();
+    db.upsert_embedding_index_job(EmbeddingIndexJobInput {
+        id: "embedding-index-openai-compatible-text-embedding-3-small".to_string(),
+        embedding_provider: "openai-compatible".to_string(),
+        embedding_model: "text-embedding-3-small".to_string(),
+        embedding_dim: Some(1536),
+        status: EmbeddingIndexJobStatus::Completed,
+        total_count: 10,
+        completed_count: 10,
+        failed_count: 0,
+        error_message: None,
+    })
+    .await
+    .unwrap();
+
+    let payload = load_settings_payload_with_storage_paths(
+        &db,
+        root.join("app.sqlite").to_string_lossy().as_ref(),
+        root.join("vectors").to_string_lossy().as_ref(),
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(payload.embedding_search.active_index.status, "completed");
+    assert_eq!(payload.embedding_search.active_search_available, false);
+    assert_eq!(payload.embedding_search.search_provider, None);
+    assert_eq!(payload.embedding_search.search_model, None);
+    assert_eq!(
+        payload
+            .embedding_search
+            .search_unavailable_reason
+            .as_deref(),
+        Some("active_index_unavailable")
+    );
+
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[tokio::test]
 async fn save_settings_rejects_uninstalled_local_embedding_model() {
     let root = unique_temp_path("save-local-uninstalled");
     let local_embedding_data_dir = root.join("startools-data");

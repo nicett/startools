@@ -668,12 +668,21 @@ async fn embedding_search_payload_for_settings(
     let active_is_local = active.as_ref().is_some_and(|(provider, _)| {
         matches!(provider.as_str(), "local-fastembed" | "local_fastembed")
     });
+    let active_remote_missing_credentials = active.as_ref().is_some_and(|(provider, _)| {
+        matches!(
+            provider.as_str(),
+            "openai" | "openai-compatible" | "openai_compatible"
+        )
+    }) && non_empty(settings.embedding_api_key.as_deref())
+        .is_none();
     let active_index_ready = matches!(active_index.status.as_str(), "ready" | "completed");
 
     let search_unavailable_reason = if active.is_none() {
         Some("no_active_embedding_model".to_string())
     } else if active_is_local && !active_model_installed {
         Some("active_model_not_installed".to_string())
+    } else if active_remote_missing_credentials {
+        Some("active_index_unavailable".to_string())
     } else if !active_index_ready {
         Some(
             match active_index.status.as_str() {
