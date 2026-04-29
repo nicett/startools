@@ -42,6 +42,33 @@ const configuredSettings: SettingsPayload = {
     total_repositories: 12,
     last_error: null,
   },
+  embedding_search: {
+    desired_provider: "openai-compatible",
+    desired_model: "text-embedding-3-small",
+    active_provider: "openai-compatible",
+    active_model: "text-embedding-3-small",
+    desired_index: {
+      status: "ready",
+      embedding_provider: "openai-compatible",
+      embedding_model: "text-embedding-3-small",
+      indexed_repositories: 12,
+      total_repositories: 12,
+      last_error: null,
+    },
+    active_index: {
+      status: "ready",
+      embedding_provider: "openai-compatible",
+      embedding_model: "text-embedding-3-small",
+      indexed_repositories: 12,
+      total_repositories: 12,
+      last_error: null,
+    },
+    active_search_available: true,
+    search_provider: "openai-compatible",
+    search_model: "text-embedding-3-small",
+    search_unavailable_reason: null,
+    pending_promotion: false,
+  },
 };
 
 const localEmbeddingModels: LocalEmbeddingModelsPayload = {
@@ -274,7 +301,7 @@ test("shows the local semantic search notice and hides remote embedding credenti
   expect(screen.queryByLabelText(/Embedding API key/i)).not.toBeInTheDocument();
 });
 
-test("locks vector model controls while vector index is rebuilding", async () => {
+test("allows choosing another desired model while target index is building", async () => {
   await i18n.changeLanguage("en");
 
   renderSettings(
@@ -292,13 +319,42 @@ test("locks vector model controls while vector index is rebuilding", async () =>
         total_repositories: 12,
         last_error: null,
       },
+      embedding_search: {
+        ...configuredSettings.embedding_search,
+        desired_provider: "local-fastembed",
+        desired_model: "intfloat/multilingual-e5-base",
+        active_provider: "local-fastembed",
+        active_model: "intfloat/multilingual-e5-small",
+        active_search_available: true,
+        search_provider: "local-fastembed",
+        search_model: "intfloat/multilingual-e5-small",
+        search_unavailable_reason: null,
+        pending_promotion: true,
+        desired_index: {
+          status: "running",
+          embedding_provider: "local-fastembed",
+          embedding_model: "intfloat/multilingual-e5-base",
+          indexed_repositories: 3,
+          total_repositories: 12,
+          last_error: null,
+        },
+        active_index: {
+          status: "completed",
+          embedding_provider: "local-fastembed",
+          embedding_model: "intfloat/multilingual-e5-small",
+          indexed_repositories: 12,
+          total_repositories: 12,
+          last_error: null,
+        },
+      },
     },
     "en",
   );
 
-  expect(screen.getByRole("combobox", { name: /Embedding provider/i })).toBeDisabled();
-  expect(screen.getByRole("combobox", { name: /Local embedding model/i })).toBeDisabled();
-  expect(screen.getByText(/Building vector index: 3 \/ 12/i)).toBeInTheDocument();
+  expect(screen.getByRole("combobox", { name: /Embedding provider/i })).toBeEnabled();
+  expect(screen.getByRole("combobox", { name: /Local embedding model/i })).toBeEnabled();
+  expect(screen.getByText(/Building selected index: 3 \/ 12/i)).toBeInTheDocument();
+  expect(screen.getByText(/Current search index: intfloat\/multilingual-e5-small/i)).toBeInTheDocument();
 });
 
 test("opens activity center from vector index status", async () => {
@@ -322,6 +378,19 @@ test("opens activity center from vector index status", async () => {
           indexed_repositories: 3,
           total_repositories: 12,
           last_error: null,
+        },
+        embedding_search: {
+          ...configuredSettings.embedding_search,
+          desired_provider: "local-fastembed",
+          desired_model: "intfloat/multilingual-e5-base",
+          desired_index: {
+            status: "running",
+            embedding_provider: "local-fastembed",
+            embedding_model: "intfloat/multilingual-e5-base",
+            indexed_repositories: 3,
+            total_repositories: 12,
+            last_error: null,
+          },
         },
       }}
       localEmbeddingModels={localEmbeddingModels}

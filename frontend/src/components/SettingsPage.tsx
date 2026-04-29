@@ -214,17 +214,16 @@ export function SettingsPage({
       : null;
   const localEmbeddingSelectionRequiresInstall =
     embeddingIsLocal && Boolean(selectedLocalEmbeddingModel) && !selectedLocalEmbeddingModel?.installed;
-  const vectorIndexBuilding =
-    settings.vector_index.status === "pending" ||
-    settings.vector_index.status === "running" ||
-    settings.vector_index.status === "rebuilding";
-  const vectorIndexReady =
-    settings.vector_index.status === "completed" || settings.vector_index.status === "ready";
-  const vectorIndexFailed = settings.vector_index.status === "failed";
-  const vectorIndexMissing = settings.vector_index.status === "missing";
+  const desiredIndex = settings.embedding_search.desired_index;
+  const selectedIndexBuilding =
+    desiredIndex.status === "pending" ||
+    desiredIndex.status === "running" ||
+    desiredIndex.status === "rebuilding";
+  const selectedIndexReady = desiredIndex.status === "completed" || desiredIndex.status === "ready";
+  const selectedIndexFailed = desiredIndex.status === "failed";
+  const selectedIndexMissing = desiredIndex.status === "missing";
   const canSaveAiSettings =
     !isSavingAiSettings &&
-    !vectorIndexBuilding &&
     (!embeddingIsLocal || !localEmbeddingSelectionRequiresInstall);
   const persistedChatApiKey = settings.chat_api_key ?? "";
   const chatApiKeyDisplayValue = isChatApiKeyDirty
@@ -464,7 +463,6 @@ export function SettingsPage({
               <span className="text-muted-foreground">{t("settings.embeddingProvider")}</span>
               <select
                 className={fieldClassName}
-                disabled={vectorIndexBuilding}
                 onChange={(event) => handleEmbeddingProviderChange(event.target.value)}
                 value={embeddingProvider}
               >
@@ -490,7 +488,6 @@ export function SettingsPage({
                       </span>
                       <select
                         className={fieldClassName}
-                        disabled={vectorIndexBuilding}
                         onChange={(event) => handleSelectLocalEmbeddingModel(event.target.value)}
                         value={resolvedLocalEmbeddingModel}
                       >
@@ -567,7 +564,6 @@ export function SettingsPage({
                         className={buttonClassName}
                         disabled={
                           isInstallingLocalEmbeddingModel ||
-                          vectorIndexBuilding ||
                           !selectedLocalEmbeddingModel ||
                           selectedLocalEmbeddingModel.installed
                         }
@@ -588,7 +584,6 @@ export function SettingsPage({
                         className={buttonClassName}
                         disabled={
                           isInstallingLocalEmbeddingModel ||
-                          vectorIndexBuilding ||
                           !selectedLocalEmbeddingModel ||
                           !selectedLocalEmbeddingModel.installed
                         }
@@ -612,7 +607,6 @@ export function SettingsPage({
                 <span className="text-muted-foreground">{t("settings.embeddingBaseUrl")}</span>
                 <input
                   className={fieldClassName}
-                  disabled={vectorIndexBuilding}
                   onChange={(event) => setEmbeddingRemoteBaseUrl(event.target.value)}
                   type="url"
                   value={embeddingRemoteBaseUrl}
@@ -625,7 +619,6 @@ export function SettingsPage({
                 <span className="text-muted-foreground">{t("settings.embeddingApiKey")}</span>
                 <input
                   className={fieldClassName}
-                  disabled={vectorIndexBuilding}
                   onChange={(event) => setEmbeddingRemoteApiKey(event.target.value)}
                   type="password"
                   value={embeddingRemoteApiKey}
@@ -643,7 +636,6 @@ export function SettingsPage({
                 <span className="text-muted-foreground">{t("settings.embeddingModelName")}</span>
                 <input
                   className={fieldClassName}
-                  disabled={vectorIndexBuilding}
                   onChange={(event) => setEmbeddingRemoteModel(event.target.value)}
                   type="text"
                   value={embeddingRemoteModel}
@@ -653,36 +645,41 @@ export function SettingsPage({
           </div>
 
           <div className="grid gap-2">
-            {vectorIndexBuilding ? (
+            <p className="rounded-md border bg-muted/30 px-3 py-2 text-sm text-muted-foreground">
+              {t("settings.currentSearchIndex", {
+                model: settings.embedding_search.search_model ?? t("settings.notConfigured"),
+              })}
+            </p>
+            {selectedIndexBuilding ? (
               <p className="rounded-md border bg-muted/30 px-3 py-2 text-sm text-muted-foreground">
-                {t("settings.vectorIndexBuilding", {
-                  indexed: settings.vector_index.indexed_repositories,
-                  total: settings.vector_index.total_repositories,
+                {t("settings.selectedIndexBuilding", {
+                  indexed: desiredIndex.indexed_repositories,
+                  total: desiredIndex.total_repositories,
                 })}
               </p>
             ) : null}
-            {vectorIndexReady ? (
+            {selectedIndexReady ? (
               <p className="rounded-md border bg-muted/30 px-3 py-2 text-sm text-muted-foreground">
-                {t("settings.vectorIndexReady", {
-                  indexed: settings.vector_index.indexed_repositories,
-                  total: settings.vector_index.total_repositories,
+                {t("settings.selectedIndexReady", {
+                  indexed: desiredIndex.indexed_repositories,
+                  total: desiredIndex.total_repositories,
                 })}
               </p>
             ) : null}
-            {vectorIndexFailed ? (
+            {selectedIndexFailed ? (
               <p className="rounded-md border border-red-300 px-3 py-2 text-sm text-red-600">
                 {t("settings.vectorIndexFailed", {
-                  error: settings.vector_index.last_error ?? "",
+                  error: desiredIndex.last_error ?? "",
                 })}
               </p>
             ) : null}
-            {vectorIndexMissing ? (
+            {selectedIndexMissing ? (
               <p className="rounded-md border bg-muted/30 px-3 py-2 text-sm text-muted-foreground">
-                {t("settings.vectorIndexMissing")}
+                {t("settings.selectedIndexMissing")}
               </p>
             ) : null}
             {onOpenActivityCenter &&
-            (vectorIndexBuilding || vectorIndexMissing || vectorIndexFailed) ? (
+            (selectedIndexBuilding || selectedIndexMissing || selectedIndexFailed) ? (
               <button className={buttonClassName} onClick={onOpenActivityCenter} type="button">
                 {t("settings.openActivityCenter")}
               </button>

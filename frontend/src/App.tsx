@@ -116,6 +116,33 @@ const demoSettings: SettingsPayload = {
     total_repositories: 0,
     last_error: null,
   },
+  embedding_search: {
+    desired_provider: null,
+    desired_model: null,
+    active_provider: null,
+    active_model: null,
+    desired_index: {
+      status: "missing",
+      embedding_provider: null,
+      embedding_model: null,
+      indexed_repositories: 0,
+      total_repositories: 0,
+      last_error: null,
+    },
+    active_index: {
+      status: "missing",
+      embedding_provider: null,
+      embedding_model: null,
+      indexed_repositories: 0,
+      total_repositories: 0,
+      last_error: null,
+    },
+    active_search_available: false,
+    search_provider: null,
+    search_model: null,
+    search_unavailable_reason: "no_active_embedding_model",
+    pending_promotion: false,
+  },
 };
 
 type SettingsPageAccountActionProps = ComponentProps<typeof SettingsPage> & {
@@ -1149,6 +1176,7 @@ export function App() {
                         settings.embedding_provider === "local_fastembed"
                       }
                       activeEmbeddingModel={settings.active_embedding_model}
+                      embeddingSearch={settings.embedding_search}
                       vectorIndexStatus={settings.vector_index.status}
                       vectorIndexLabel={`${settings.vector_index.indexed_repositories} / ${settings.vector_index.total_repositories}`}
                       isRuntimeAvailable={tauriRuntime}
