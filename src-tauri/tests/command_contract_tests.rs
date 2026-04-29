@@ -3235,6 +3235,80 @@ async fn ai_finder_uses_active_ready_index_while_desired_index_is_rebuilding() {
 }
 
 #[tokio::test]
+async fn ai_finder_rejects_completed_active_job_when_vector_index_is_not_ready() {
+    let root = unique_temp_path("ai-finder-completed-active-job-missing-index");
+
+    let controller_db = Db::controller_in_memory().await.unwrap();
+    controller_db
+        .upsert_settings(SettingsInput {
+            github_client_id: None,
+            github_client_secret: None,
+            github_token: None,
+            active_account_id: None,
+            chat_provider: None,
+            chat_base_url: None,
+            chat_api_key: None,
+            chat_model: None,
+            embedding_provider: Some("openai-compatible".to_string()),
+            embedding_base_url: None,
+            embedding_api_key: Some("embedding-key".to_string()),
+            embedding_model: Some("text-embedding-3-small".to_string()),
+            active_embedding_provider: Some("openai-compatible".to_string()),
+            active_embedding_model: Some("text-embedding-3-small".to_string()),
+            input_price_per_million: None,
+            output_price_per_million: None,
+        })
+        .await
+        .unwrap();
+    let account_db = Db::in_memory().await.unwrap();
+    let account_id = account_db.upsert_account("octo", "token").await.unwrap();
+    account_db
+        .upsert_repository(sample_repository_input(account_id, 401, "octo", "repo"))
+        .await
+        .unwrap();
+    account_db
+        .upsert_embedding_index_job(EmbeddingIndexJobInput {
+            id: "embedding-index-openai-compatible-text-embedding-3-small".to_string(),
+            embedding_provider: "openai-compatible".to_string(),
+            embedding_model: "text-embedding-3-small".to_string(),
+            embedding_dim: Some(1536),
+            status: EmbeddingIndexJobStatus::Completed,
+            total_count: 1,
+            completed_count: 1,
+            failed_count: 0,
+            error_message: None,
+        })
+        .await
+        .unwrap();
+    let state = AppState::with_mounted_account(
+        controller_db.clone(),
+        root.join("controller.sqlite").to_string_lossy(),
+        MountedAccountState::new(
+            controller_db,
+            1,
+            account_db,
+            root.join("accounts/1000001/app.sqlite").to_string_lossy(),
+            root.join("accounts/1000001/vectors").to_string_lossy(),
+        ),
+    );
+
+    let error = run_ai_finder_command_payload_for_state(
+        &state,
+        AiFinderInput {
+            query: "react dashboard".to_string(),
+            clarification_answer: None,
+            locale: Some("en".to_string()),
+        },
+    )
+    .await
+    .unwrap_err();
+
+    assert!(error.to_string().contains("active_index_missing"));
+
+    let _ = fs::remove_dir_all(root);
+}
+
+#[tokio::test]
 async fn settings_helper_preserves_sqlite_storage_usage_when_vector_usage_fails() {
     let sqlite_path = unique_temp_path("sqlite");
     let db = Db::in_memory().await.unwrap();

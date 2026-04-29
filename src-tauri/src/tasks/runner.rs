@@ -16,6 +16,7 @@ use crate::{
     github::{GitHubClient, GitHubRepository},
     search::{
         build_vector_store_from_settings,
+        embedding_index_readiness::promote_active_embedding_model_if_strictly_ready,
         repository_indexer::build_repository_vector_index_for_model, VectorStore,
     },
     storage::{
@@ -314,7 +315,7 @@ async fn run_claimed_repository_task_with_settings_db(
                         .await?;
                     db.mark_embedding_index_job_completed(embedding_provider, embedding_model)
                         .await?;
-                    crate::commands::promote_active_embedding_model_if_strictly_ready(
+                    promote_active_embedding_model_if_strictly_ready(
                         settings_db,
                         db,
                         embedding_provider,

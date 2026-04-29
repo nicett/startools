@@ -43,12 +43,15 @@ use crate::search::{
     },
     build_vector_store_from_embedding_model_with_local_embedding_data_dir,
     embedding_index_job::start_or_resume_embedding_index_job,
+    embedding_index_readiness::{
+        embedding_index_readiness, promote_active_embedding_model_if_strictly_ready,
+    },
     VectorStore,
 };
 use crate::storage::repositories::AccountRow;
 pub use crate::storage::repositories::RepositoryListInput;
 use crate::storage::repositories::{ensure_account_storage_initialized, RepositoryBrowseRow};
-use crate::storage::search::{EmbeddingIndexJobStatus, VectorIndexStatus, VectorIndexStatusRow};
+use crate::storage::search::{VectorIndexStatus, VectorIndexStatusRow};
 use crate::storage::tasks::{TaskCenterFilter, TaskCenterOverviewCounts, TaskCenterRow};
 use crate::storage::{AppSettings, Db, NewTask, SettingsInput};
 use crate::system::storage_usage::{calculate_storage_usage, StorageUsageSnapshot};
@@ -680,7 +683,13 @@ async fn embedding_search_payload_for_settings(
     let active_provider_supported = active_is_local || active_is_openai_compatible;
     let active_remote_missing_credentials =
         active_is_openai_compatible && non_empty(settings.embedding_api_key.as_deref()).is_none();
-    let active_index_ready = matches!(active_index.status.as_str(), "ready" | "completed");
+    let active_index_readiness = match (account_db, active.as_ref()) {
+        (Some(db), Some((provider, model))) => {
+            Some(embedding_index_readiness(db, provider, model).await?)
+        }
+        _ => None,
+    };
+    let active_index_ready = active_index_readiness.is_some_and(|state| state.is_strictly_ready());
 
     let search_unavailable_reason = if active.is_none() {
         Some("no_active_embedding_model".to_string())
@@ -692,13 +701,8 @@ async fn embedding_search_payload_for_settings(
         Some("active_index_unavailable".to_string())
     } else if !active_index_ready {
         Some(
-            match active_index.status.as_str() {
-                "missing" => "active_index_missing",
-                "failed" => "active_index_failed",
-                "pending" | "running" | "rebuilding" => "active_index_building",
-                _ => "active_index_unavailable",
-            }
-            .to_string(),
+            active_index_unavailable_reason(active_index_readiness, active_index.status.as_str())
+                .to_string(),
         )
     } else {
         None
@@ -727,6 +731,46 @@ async fn embedding_search_payload_for_settings(
         search_unavailable_reason,
         pending_promotion,
     })
+}
+
+fn active_index_unavailable_reason(
+    readiness: Option<crate::search::embedding_index_readiness::EmbeddingIndexReadiness>,
+    fallback_status: &str,
+) -> &'static str {
+    if let Some(readiness) = readiness {
+        if !readiness.job_completed {
+            return match fallback_status {
+                "pending" | "running" | "rebuilding" => "active_index_building",
+                "failed" => "active_index_failed",
+                "missing" => "active_index_missing",
+                _ => "active_index_unavailable",
+            };
+        }
+        return match readiness.vector_index_status {
+            Some(VectorIndexStatus::Ready)
+                if readiness.has_pending_or_running_tasks || readiness.ready_to_index_count > 0 =>
+            {
+                "active_index_building"
+            }
+            Some(VectorIndexStatus::Ready) => "active_index_unavailable",
+            Some(VectorIndexStatus::Rebuilding) => "active_index_building",
+            Some(VectorIndexStatus::Failed) => "active_index_failed",
+            Some(VectorIndexStatus::Missing) | None => {
+                if readiness.has_pending_or_running_tasks || readiness.ready_to_index_count > 0 {
+                    "active_index_building"
+                } else {
+                    "active_index_missing"
+                }
+            }
+        };
+    }
+
+    match fallback_status {
+        "missing" => "active_index_missing",
+        "failed" => "active_index_failed",
+        "pending" | "running" | "rebuilding" => "active_index_building",
+        _ => "active_index_unavailable",
+    }
 }
 
 async fn local_embedding_ready_for_catalog_model(
@@ -1317,61 +1361,6 @@ async fn start_or_promote_embedding_index_job(
         )
         .await?;
     }
-
-    Ok(())
-}
-
-pub(crate) async fn promote_active_embedding_model_if_strictly_ready(
-    settings_db: &Db,
-    account_db: &Db,
-    embedding_provider: &str,
-    embedding_model: &str,
-) -> AppResult<()> {
-    let settings = settings_db.get_settings().await?;
-    let desired_matches = settings.as_ref().is_some_and(|settings| {
-        settings.embedding_provider.as_deref() == Some(embedding_provider)
-            && settings.embedding_model.as_deref() == Some(embedding_model)
-    });
-    if !desired_matches {
-        return Ok(());
-    }
-
-    let job_completed = account_db
-        .embedding_index_job_for_model(embedding_provider, embedding_model)
-        .await?
-        .is_some_and(|job| job.status == EmbeddingIndexJobStatus::Completed);
-    if !job_completed {
-        return Ok(());
-    }
-
-    if account_db
-        .has_pending_or_running_vector_index_tasks(embedding_provider, embedding_model)
-        .await?
-    {
-        return Ok(());
-    }
-
-    let counts = account_db
-        .embedding_dependency_counts(embedding_provider, embedding_model)
-        .await?;
-    if counts.ready_to_index_count > 0 {
-        return Ok(());
-    }
-
-    let vector_index_ready = match account_db
-        .vector_index_state(embedding_provider, embedding_model)
-        .await?
-    {
-        Some(state) => state.status == VectorIndexStatus::Ready,
-        None => counts.starred_total == 0,
-    };
-    if !vector_index_ready {
-        return Ok(());
-    }
-
-    settings_db
-        .set_active_embedding_model(embedding_provider, embedding_model)
-        .await?;
 
     Ok(())
 }

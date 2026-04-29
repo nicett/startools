@@ -18,6 +18,7 @@ use activity_events::TauriActivityEventSink;
 use app_state::{AppState, MountedAccountState};
 use error::AppResult;
 use search::embedding_index_job::start_or_resume_embedding_index_job;
+use search::embedding_index_readiness::promote_active_embedding_model_if_strictly_ready;
 use tasks::runner::spawn_repository_task_worker;
 use tauri::Manager;
 
@@ -163,7 +164,7 @@ async fn recover_embedding_index_jobs(state: &AppState) -> AppResult<()> {
         )
         .await?;
         if completed {
-            commands::promote_active_embedding_model_if_strictly_ready(
+            promote_active_embedding_model_if_strictly_ready(
                 &state.controller_db,
                 &account.db,
                 &job.embedding_provider,
