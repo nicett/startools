@@ -512,7 +512,9 @@ export function App() {
 
       refreshTimer = window.setTimeout(() => {
         refreshTimer = null;
-        void refreshActivityCenter();
+        void refreshActivityCenter().catch(() => {
+          // Polling remains the fallback when an event-triggered refresh fails.
+        });
       }, 150);
     }
 
