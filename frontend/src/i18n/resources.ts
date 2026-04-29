@@ -1236,6 +1236,11 @@ enActivity["kind"] = {
   embedding_index: "Vector index",
   model_download: "Model download",
 };
+enActivity["embedding"] = {
+  title: "Embedding search",
+  current: "Current search index: {{model}}",
+  switching: "Building selected index: {{model}}",
+};
 
 const zhActivity = ((resources["zh-CN"].translation as Record<string, unknown>)["activity"] =
   {}) as Record<string, unknown>;
@@ -1263,4 +1268,9 @@ zhActivity["kind"] = {
   analysis: "\u5206\u6790",
   embedding_index: "\u5411\u91cf\u7d22\u5f15",
   model_download: "\u6a21\u578b\u4e0b\u8f7d",
+};
+zhActivity["embedding"] = {
+  title: "\u5411\u91cf\u641c\u7d22",
+  current: "\u5f53\u524d\u641c\u7d22\u7d22\u5f15\uff1a{{model}}",
+  switching: "\u6b63\u5728\u6784\u5efa\u5df2\u9009\u7d22\u5f15\uff1a{{model}}",
 };

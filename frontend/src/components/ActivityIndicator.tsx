@@ -12,6 +12,10 @@ export function ActivityIndicator({ payload, onOpenActivityCenter }: ActivityInd
   const { t } = useTranslation();
   const activeCount = payload?.summary.active_count ?? 0;
   const failedCount = payload?.summary.failed_count ?? 0;
+  if (!payload || (activeCount === 0 && failedCount === 0)) {
+    return null;
+  }
+
   const primaryLabel = payload?.summary.primary_label ?? t("activity.idle");
   const primaryProgress = activeCount > 0 ? payload?.summary.primary_progress : null;
   const hasAttention = activeCount > 0 || failedCount > 0;

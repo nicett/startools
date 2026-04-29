@@ -3,6 +3,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     app_state::AppState,
     error::AppResult,
+    search::embedding_index_readiness::{embedding_index_readiness, EmbeddingIndexReadiness},
     storage::{
         tasks::{TaskCenterFilter, TaskCenterOverviewCounts},
         Db,
@@ -12,6 +13,7 @@ use crate::{
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ActivityCenterPayload {
     pub summary: ActivitySummaryPayload,
+    pub embedding: Option<ActivityEmbeddingSummaryPayload>,
     pub items: Vec<ActivityItemPayload>,
     pub updated_at_ts: i64,
 }
@@ -45,6 +47,17 @@ pub struct ActivityProgressPayload {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ActivityEmbeddingSummaryPayload {
+    pub desired_model: Option<String>,
+    pub active_model: Option<String>,
+    pub search_model: Option<String>,
+    pub active_search_available: bool,
+    pub search_unavailable_reason: Option<String>,
+    pub pending_promotion: bool,
+    pub progress: Option<ActivityProgressPayload>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ActivityActionPayload {
     pub label: String,
     pub target: String,
@@ -63,6 +76,7 @@ pub async fn load_activity_center_payload_for_state(
     append_task_item(&account.db, account.account_id, &mut items).await?;
     append_embedding_index_item(state, &account.db, &mut items).await?;
 
+    let embedding = embedding_summary_for_state(state, &account.db, &items).await?;
     items.sort_by_key(activity_sort_key);
 
     let active_count = items
@@ -79,6 +93,7 @@ pub async fn load_activity_center_payload_for_state(
             primary_label: primary.map(|item| item.title.clone()),
             primary_progress: primary.and_then(|item| item.progress.clone()),
         },
+        embedding,
         items,
         updated_at_ts: chrono::Utc::now().timestamp(),
     })
@@ -92,6 +107,7 @@ fn empty_activity_center() -> ActivityCenterPayload {
             primary_label: None,
             primary_progress: None,
         },
+        embedding: None,
         items: Vec::new(),
         updated_at_ts: chrono::Utc::now().timestamp(),
     }
@@ -156,7 +172,7 @@ async fn append_task_item(
     items: &mut Vec<ActivityItemPayload>,
 ) -> AppResult<()> {
     let overview = db.task_center_overview_counts(Some(account_id)).await?;
-    if overview.running_count == 0 && overview.pending_count == 0 && overview.failed_count == 0 {
+    if overview.running_count == 0 && overview.pending_count == 0 {
         return Ok(());
     }
 
@@ -319,6 +335,92 @@ async fn append_embedding_index_item(
     });
 
     Ok(())
+}
+
+async fn embedding_summary_for_state(
+    state: &AppState,
+    db: &Db,
+    items: &[ActivityItemPayload],
+) -> AppResult<Option<ActivityEmbeddingSummaryPayload>> {
+    let Some(settings) = state.controller_db.get_settings().await? else {
+        return Ok(None);
+    };
+    let desired_provider = settings
+        .embedding_provider
+        .as_deref()
+        .filter(|value| !value.trim().is_empty());
+    let desired_model = settings
+        .embedding_model
+        .as_deref()
+        .filter(|value| !value.trim().is_empty());
+    let active_provider = settings
+        .active_embedding_provider
+        .as_deref()
+        .filter(|value| !value.trim().is_empty());
+    let active_model = settings
+        .active_embedding_model
+        .as_deref()
+        .filter(|value| !value.trim().is_empty());
+
+    let pending_promotion = desired_provider.is_some()
+        && desired_model.is_some()
+        && active_provider.is_some()
+        && active_model.is_some()
+        && (desired_provider != active_provider || desired_model != active_model);
+    let embedding_item = items.iter().find(|item| item.kind == "embedding_index");
+    if !pending_promotion && embedding_item.is_none() {
+        return Ok(None);
+    }
+
+    let active_readiness = match (active_provider, active_model) {
+        (Some(provider), Some(model)) => {
+            Some(embedding_index_readiness(db, provider, model).await?)
+        }
+        _ => None,
+    };
+    let active_search_available =
+        active_readiness.is_some_and(EmbeddingIndexReadiness::is_strictly_ready);
+    let search_unavailable_reason = if active_provider.is_none() || active_model.is_none() {
+        Some("no_active_embedding_model".to_string())
+    } else if active_search_available {
+        None
+    } else {
+        Some(active_index_unavailable_reason(active_readiness).to_string())
+    };
+    Ok(Some(ActivityEmbeddingSummaryPayload {
+        desired_model: desired_model.map(str::to_string),
+        active_model: active_model.map(str::to_string),
+        search_model: active_model.map(str::to_string),
+        active_search_available,
+        search_unavailable_reason,
+        pending_promotion,
+        progress: embedding_item.and_then(|item| item.progress.clone()),
+    }))
+}
+
+fn active_index_unavailable_reason(readiness: Option<EmbeddingIndexReadiness>) -> &'static str {
+    let Some(readiness) = readiness else {
+        return "active_index_missing";
+    };
+    if !readiness.job_completed {
+        return if readiness.has_pending_or_running_tasks || readiness.ready_to_index_count > 0 {
+            "active_index_building"
+        } else {
+            "active_index_missing"
+        };
+    }
+    match readiness.vector_index_status {
+        Some(crate::storage::search::VectorIndexStatus::Ready) => "active_index_unavailable",
+        Some(crate::storage::search::VectorIndexStatus::Rebuilding) => "active_index_building",
+        Some(crate::storage::search::VectorIndexStatus::Failed) => "active_index_failed",
+        Some(crate::storage::search::VectorIndexStatus::Missing) | None => {
+            if readiness.has_pending_or_running_tasks || readiness.ready_to_index_count > 0 {
+                "active_index_building"
+            } else {
+                "active_index_missing"
+            }
+        }
+    }
 }
 
 fn activity_status_from_sync_status(status: &str) -> &str {

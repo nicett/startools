@@ -139,6 +139,17 @@ async fn activity_center_reports_embedding_waiting_for_analysis() {
     assert!(item.detail.contains("Waiting for repository analysis"));
     assert_eq!(item.progress.as_ref().unwrap().completed, 0);
     assert_eq!(item.progress.as_ref().unwrap().total, 2);
+    let embedding = payload.embedding.unwrap();
+    assert_eq!(
+        embedding.desired_model.as_deref(),
+        Some("intfloat/multilingual-e5-base")
+    );
+    assert_eq!(
+        embedding.search_model.as_deref(),
+        Some("intfloat/multilingual-e5-small")
+    );
+    assert_eq!(embedding.progress.as_ref().unwrap().label, "0 / 2");
+    assert!(embedding.pending_promotion);
 }
 
 #[tokio::test]
@@ -187,6 +198,41 @@ async fn activity_center_keeps_repository_analysis_running_when_failures_are_not
     assert_eq!(item.severity, "warning");
     assert_eq!(payload.summary.active_count, 1);
     assert_eq!(payload.summary.failed_count, 0);
+}
+
+#[tokio::test]
+async fn activity_center_hides_idle_repository_failures_from_toolbar_summary() {
+    let controller_db = Db::controller_in_memory().await.unwrap();
+    let account_db = Db::in_memory().await.unwrap();
+    let account_id = account_db.upsert_account("octo", "token").await.unwrap();
+    let repository_id = account_db
+        .upsert_repository(test_repository_input(account_id, 901))
+        .await
+        .unwrap();
+    let failed_task_id = account_db
+        .enqueue_task(NewTask {
+            kind: TaskKind::AnalyzeRepo,
+            payload: json!({ "repository_id": repository_id }),
+        })
+        .await
+        .unwrap();
+    account_db.claim_task(failed_task_id).await.unwrap();
+    account_db
+        .mark_task_failed(failed_task_id, "analysis failed")
+        .await
+        .unwrap();
+
+    let state = state_with_account(controller_db, account_db);
+    let payload = load_activity_center_payload_for_state(&state)
+        .await
+        .unwrap();
+
+    assert_eq!(payload.summary.active_count, 0);
+    assert_eq!(payload.summary.failed_count, 0);
+    assert!(payload
+        .items
+        .iter()
+        .all(|item| item.id != "repository-analysis"));
 }
 
 #[tokio::test]

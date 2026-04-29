@@ -13,6 +13,7 @@ const payload: ActivityCenterPayload = {
     primary_label: "Vector index",
     primary_progress: { completed: 0, total: 706, label: "0 / 706" },
   },
+  embedding: null,
   items: [
     {
       id: "embedding-index",
@@ -117,4 +118,25 @@ test("hides primary progress when there are only failed records and no active wo
 
   expect(screen.getByText("1 failed")).toBeInTheDocument();
   expect(screen.queryByText("1415 recent completed, 0 active")).not.toBeInTheDocument();
+});
+
+test("does not render when there is no active or failed activity", () => {
+  render(
+    <ActivityIndicator
+      payload={{
+        summary: {
+          active_count: 0,
+          failed_count: 0,
+          primary_label: null,
+          primary_progress: null,
+        },
+        embedding: null,
+        items: [],
+        updated_at_ts: 1_745_411_700,
+      }}
+      onOpenActivityCenter={vi.fn()}
+    />,
+  );
+
+  expect(screen.queryByRole("button", { name: /background activity/i })).not.toBeInTheDocument();
 });

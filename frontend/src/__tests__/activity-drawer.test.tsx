@@ -13,6 +13,15 @@ const payload: ActivityCenterPayload = {
     primary_label: "Vector index",
     primary_progress: null,
   },
+  embedding: {
+    desired_model: "intfloat/multilingual-e5-base",
+    active_model: "intfloat/multilingual-e5-small",
+    search_model: "intfloat/multilingual-e5-small",
+    active_search_available: true,
+    search_unavailable_reason: null,
+    pending_promotion: true,
+    progress: { completed: 0, total: 706, label: "0 / 706" },
+  },
   items: [
     {
       id: "embedding-index",
@@ -63,8 +72,10 @@ test("renders waiting explanation and action buttons", async () => {
 
   expect(screen.getByRole("dialog", { name: /background activity/i })).toBeInTheDocument();
   expect(screen.getAllByText("Vector index").length).toBeGreaterThan(0);
+  expect(screen.getByText(/Current search index/i)).toBeInTheDocument();
+  expect(screen.getByText(/intfloat\/multilingual-e5-small/i)).toBeInTheDocument();
   expect(screen.getByText(/Waiting for repository analysis/i)).toBeInTheDocument();
-  expect(screen.getByText("0 / 706")).toBeInTheDocument();
+  expect(screen.getAllByText("0 / 706").length).toBeGreaterThan(0);
 
   await user.click(screen.getByRole("button", { name: "Open task center" }));
   expect(onNavigate).toHaveBeenCalledWith("task_center", "running");

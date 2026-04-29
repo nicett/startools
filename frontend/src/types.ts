@@ -101,8 +101,19 @@ export interface ActivitySummary {
   primary_progress: ActivityProgress | null;
 }
 
+export interface ActivityEmbeddingSummary {
+  desired_model: string | null;
+  active_model: string | null;
+  search_model: string | null;
+  active_search_available: boolean;
+  search_unavailable_reason: EmbeddingSearchUnavailableReason | null;
+  pending_promotion: boolean;
+  progress: ActivityProgress | null;
+}
+
 export interface ActivityCenterPayload {
   summary: ActivitySummary;
+  embedding?: ActivityEmbeddingSummary | null;
   items: ActivityItem[];
   updated_at_ts: number;
 }
