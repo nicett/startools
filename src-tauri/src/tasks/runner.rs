@@ -283,83 +283,16 @@ async fn run_claimed_repository_task_with_settings_db(
         TaskKind::BuildRepoVectorIndex => vector_index_key_from_task(&task),
         _ => None,
     };
-    let result = match task.kind {
-        TaskKind::AnalyzeRepo => {
-            let analyzer = analyzer.ok_or_else(|| {
-                AppError::Config(
-                    "repository analyzer is unavailable for AnalyzeRepo tasks".to_string(),
-                )
-            })?;
-            emit_repository_task_event(
-                event_sink.as_ref(),
-                &task,
-                ActivityEventStatus::Running,
-                ActivityEventStage::AnalysisFetchingReadme,
-                "Preparing repository context",
-                None,
-            );
-            let repository_id = repository_id_from_task(&task)?;
-            if bool_from_task(&task, "refresh_repository_metadata") {
-                refresh_repository_metadata_for_analysis(db, settings_db, repository_id, refresher)
-                    .await?;
-            }
-            let desired_embedding_key = desired_embedding_key_from_settings_db(settings_db).await?;
-            emit_repository_task_event(
-                event_sink.as_ref(),
-                &task,
-                ActivityEventStatus::Running,
-                ActivityEventStage::AnalysisRunningLlm,
-                "Running repository analysis",
-                None,
-            );
-            analyze_repository_with_embedding_index_options(
-                db,
-                analyzer,
-                repository_id,
-                bool_from_task(&task, "force_vector_reindex"),
-                desired_embedding_key
-                    .as_ref()
-                    .map(|(provider, _)| provider.as_str()),
-                desired_embedding_key
-                    .as_ref()
-                    .map(|(_, model)| model.as_str()),
-            )
-            .await
-        }
-        TaskKind::BuildRepoVectorIndex => {
-            let vector_store = vector_store.ok_or_else(|| {
-                AppError::Config(
-                    "vector store is unavailable for BuildRepoVectorIndex tasks".to_string(),
-                )
-            })?;
-            let repository_id = repository_id_from_task(&task)?;
-            let embedding_provider = optional_string_from_task(&task, "embedding_provider")
-                .unwrap_or_else(|| "legacy".to_string());
-            let embedding_model = optional_string_from_task(&task, "embedding_model")
-                .unwrap_or_else(|| "legacy".to_string());
-            emit_repository_task_event(
-                event_sink.as_ref(),
-                &task,
-                ActivityEventStatus::Running,
-                ActivityEventStage::EmbeddingGenerating,
-                "Generating repository embedding",
-                None,
-            );
-            build_repository_vector_index_for_model(
-                db,
-                vector_store,
-                repository_id,
-                &embedding_provider,
-                &embedding_model,
-                bool_from_task(&task, "force"),
-            )
-            .await
-        }
-        other => Err(AppError::Storage(format!(
-            "run_claimed_repository_task does not support task kind {:?}",
-            other
-        ))),
-    };
+    let result = execute_repository_task(
+        db,
+        settings_db,
+        analyzer,
+        vector_store,
+        refresher,
+        &task,
+        event_sink.as_ref(),
+    )
+    .await;
 
     match result {
         Ok(()) => {
@@ -422,16 +355,18 @@ async fn run_claimed_repository_task_with_settings_db(
                     .await?;
                 db.mark_embedding_index_job_failed(embedding_provider, embedding_model, &message)
                     .await?;
-                db.upsert_repo_embedding_status(RepoEmbeddingStatusInput {
-                    repo_id: repository_id_from_task(&task)?,
-                    embedding_provider: embedding_provider.to_string(),
-                    embedding_model: embedding_model.to_string(),
-                    embedding_dim: None,
-                    embedding_text_hash: String::new(),
-                    status: RepoEmbeddingStatusKind::Failed,
-                    error_message: Some(message.clone()),
-                })
-                .await?;
+                if let Ok(repo_id) = repository_id_from_task(&task) {
+                    db.upsert_repo_embedding_status(RepoEmbeddingStatusInput {
+                        repo_id,
+                        embedding_provider: embedding_provider.to_string(),
+                        embedding_model: embedding_model.to_string(),
+                        embedding_dim: None,
+                        embedding_text_hash: String::new(),
+                        status: RepoEmbeddingStatusKind::Failed,
+                        error_message: Some(message.clone()),
+                    })
+                    .await?;
+                }
             }
             let stage = match task.kind {
                 TaskKind::BuildRepoVectorIndex => ActivityEventStage::EmbeddingWritingLancedb,
@@ -452,6 +387,94 @@ async fn run_claimed_repository_task_with_settings_db(
                 error: Some(message),
             })
         }
+    }
+}
+
+async fn execute_repository_task(
+    db: &Db,
+    settings_db: &Db,
+    analyzer: Option<&dyn RepoAnalyzer>,
+    vector_store: Option<&dyn VectorStore>,
+    refresher: Option<&dyn RepositoryMetadataRefresher>,
+    task: &StoredTask,
+    event_sink: &dyn ActivityEventSink,
+) -> AppResult<()> {
+    match task.kind {
+        TaskKind::AnalyzeRepo => {
+            let analyzer = analyzer.ok_or_else(|| {
+                AppError::Config(
+                    "repository analyzer is unavailable for AnalyzeRepo tasks".to_string(),
+                )
+            })?;
+            emit_repository_task_event(
+                event_sink,
+                task,
+                ActivityEventStatus::Running,
+                ActivityEventStage::AnalysisFetchingReadme,
+                "Preparing repository context",
+                None,
+            );
+            let repository_id = repository_id_from_task(task)?;
+            if bool_from_task(task, "refresh_repository_metadata") {
+                refresh_repository_metadata_for_analysis(db, settings_db, repository_id, refresher)
+                    .await?;
+            }
+            let desired_embedding_key = desired_embedding_key_from_settings_db(settings_db).await?;
+            emit_repository_task_event(
+                event_sink,
+                task,
+                ActivityEventStatus::Running,
+                ActivityEventStage::AnalysisRunningLlm,
+                "Running repository analysis",
+                None,
+            );
+            analyze_repository_with_embedding_index_options(
+                db,
+                analyzer,
+                repository_id,
+                bool_from_task(task, "force_vector_reindex"),
+                desired_embedding_key
+                    .as_ref()
+                    .map(|(provider, _)| provider.as_str()),
+                desired_embedding_key
+                    .as_ref()
+                    .map(|(_, model)| model.as_str()),
+            )
+            .await
+        }
+        TaskKind::BuildRepoVectorIndex => {
+            let vector_store = vector_store.ok_or_else(|| {
+                AppError::Config(
+                    "vector store is unavailable for BuildRepoVectorIndex tasks".to_string(),
+                )
+            })?;
+            let repository_id = repository_id_from_task(task)?;
+            let embedding_provider = optional_string_from_task(task, "embedding_provider")
+                .unwrap_or_else(|| "legacy".to_string());
+            let embedding_model = optional_string_from_task(task, "embedding_model")
+                .unwrap_or_else(|| "legacy".to_string());
+            emit_repository_task_event(
+                event_sink,
+                task,
+                ActivityEventStatus::Running,
+                ActivityEventStage::EmbeddingGenerating,
+                "Generating repository embedding",
+                None,
+            );
+            build_repository_vector_index_for_model(
+                db,
+                vector_store,
+                repository_id,
+                &embedding_provider,
+                &embedding_model,
+                bool_from_task(task, "force"),
+            )
+            .await
+        }
+        other => Err(AppError::Storage(format!(
+            "run_claimed_repository_task does not support task kind {:?}",
+            other
+        ))),
     }
 }
 

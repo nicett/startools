@@ -1,7 +1,8 @@
 use async_trait::async_trait;
 use serde_json::json;
 use startools_lib::activity_events::{
-    ActivityEventPayload, ActivityEventSink, ActivityEventStage, ActivityEventStatus,
+    ActivityEventKind, ActivityEventPayload, ActivityEventSink, ActivityEventStage,
+    ActivityEventStatus,
 };
 use startools_lib::ai::{AiResponse, RepoAnalysisInput, RepoAnalysisOutput, RepoAnalyzer};
 use startools_lib::app_state::AppState;
@@ -176,6 +177,15 @@ impl RepositoryMetadataRefresher for FakeRepositoryRefresher {
     }
 }
 
+struct FailingRepositoryRefresher;
+
+#[async_trait]
+impl RepositoryMetadataRefresher for FailingRepositoryRefresher {
+    async fn refresh_repository(&self, _full_name: &str) -> AppResult<GitHubRepository> {
+        Err(AppError::GitHub("forced refresh failure".to_string()))
+    }
+}
+
 #[derive(Clone, Default)]
 struct FakeVectorStore {
     upserts: Arc<Mutex<Vec<VectorUpsert>>>,
@@ -284,14 +294,64 @@ async fn analysis_task_emits_activity_stage_events() {
 
     assert_eq!(outcome.status, TaskStatus::Succeeded);
     let events = sink.events();
-    assert!(events.iter().any(|event| {
-        event.status == ActivityEventStatus::Running
-            && event.stage == ActivityEventStage::AnalysisRunningLlm
-    }));
-    assert!(events.iter().any(|event| {
-        event.status == ActivityEventStatus::Completed
-            && event.message.contains("Repository analysis completed")
-    }));
+    assert_eq!(events.len(), 3);
+    assert_eq!(events[0].job_id, format!("repo-task:{}", outcome.task_id));
+    assert_eq!(events[0].kind, ActivityEventKind::RepositoryAnalysis);
+    assert_eq!(events[0].repository_id, Some(repository_id));
+    assert_eq!(
+        events[0].repository_full_name.as_deref(),
+        Some("tauri-apps/tauri")
+    );
+    assert_eq!(events[0].status, ActivityEventStatus::Running);
+    assert_eq!(events[0].stage, ActivityEventStage::AnalysisFetchingReadme);
+    assert_eq!(events[1].status, ActivityEventStatus::Running);
+    assert_eq!(events[1].stage, ActivityEventStage::AnalysisRunningLlm);
+    assert_eq!(events[2].status, ActivityEventStatus::Completed);
+    assert_eq!(events[2].stage, ActivityEventStage::AnalysisSavingResult);
+    assert!(events[2].message.contains("Repository analysis completed"));
+}
+
+#[tokio::test]
+async fn analysis_task_emits_failed_event_when_refresh_fails() {
+    let db = Db::in_memory().await.unwrap();
+    let repository_id = seed_repo(&db, 778).await;
+    db.enqueue_task(NewTask {
+        kind: TaskKind::AnalyzeRepo,
+        payload: json!({
+            "repository_id": repository_id,
+            "repository_full_name": "tauri-apps/tauri",
+            "refresh_repository_metadata": true
+        }),
+    })
+    .await
+    .unwrap();
+    let sink = Arc::new(RecordingActivitySink::default());
+
+    let outcome = run_next_repository_task_with_events(
+        &db,
+        Some(&MockAnalyzer),
+        None,
+        Some(&FailingRepositoryRefresher),
+        sink.clone(),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+
+    assert_eq!(outcome.status, TaskStatus::Failed);
+    assert!(outcome
+        .error
+        .as_deref()
+        .is_some_and(|error| error.contains("forced refresh failure")));
+    let events = sink.events();
+    let failed = events.last().expect("failed event should be emitted");
+    assert_eq!(failed.status, ActivityEventStatus::Failed);
+    assert_eq!(failed.stage, ActivityEventStage::AnalysisRunningLlm);
+    assert_eq!(failed.message, "Repository task failed");
+    assert!(failed
+        .error
+        .as_deref()
+        .is_some_and(|error| error.contains("forced refresh failure")));
 }
 
 #[tokio::test]
