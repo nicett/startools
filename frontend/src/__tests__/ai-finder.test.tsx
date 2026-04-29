@@ -4,7 +4,7 @@ import { afterEach, beforeEach, expect, test, vi } from "vitest";
 
 import { AiFinderPanel } from "../components/AiFinderPanel";
 import i18n from "../i18n";
-import type { AiFinderInput, AiFinderPayload } from "../types";
+import type { AiFinderInput, AiFinderPayload, EmbeddingSearchPayload } from "../types";
 
 const semanticCandidatesPayload: AiFinderPayload = {
   search_mode: "semantic",
@@ -38,6 +38,50 @@ const semanticCandidatesPayload: AiFinderPayload = {
   ],
 };
 
+const activeSearchReady: EmbeddingSearchPayload = {
+  desired_provider: "local-fastembed",
+  desired_model: "intfloat/multilingual-e5-small",
+  active_provider: "local-fastembed",
+  active_model: "intfloat/multilingual-e5-small",
+  desired_index: {
+    status: "completed",
+    embedding_provider: "local-fastembed",
+    embedding_model: "intfloat/multilingual-e5-small",
+    indexed_repositories: 12,
+    total_repositories: 12,
+    last_error: null,
+  },
+  active_index: {
+    status: "completed",
+    embedding_provider: "local-fastembed",
+    embedding_model: "intfloat/multilingual-e5-small",
+    indexed_repositories: 12,
+    total_repositories: 12,
+    last_error: null,
+  },
+  active_search_available: true,
+  search_provider: "local-fastembed",
+  search_model: "intfloat/multilingual-e5-small",
+  search_unavailable_reason: null,
+  pending_promotion: false,
+};
+
+const activeIndexBuilding: EmbeddingSearchPayload = {
+  ...activeSearchReady,
+  active_index: {
+    status: "running",
+    embedding_provider: "local-fastembed",
+    embedding_model: "intfloat/multilingual-e5-small",
+    indexed_repositories: 4,
+    total_repositories: 10,
+    last_error: null,
+  },
+  active_search_available: false,
+  search_provider: null,
+  search_model: null,
+  search_unavailable_reason: "active_index_building",
+};
+
 beforeEach(async () => {
   await i18n.changeLanguage("en");
 });
@@ -57,6 +101,7 @@ test("renders compact reasons and a selected candidate evidence panel", async ()
       embeddingConfigured
       localEmbeddingReady
       localEmbeddingSelected={false}
+      embeddingSearch={activeSearchReady}
       isRuntimeAvailable
       onRunFinder={runFinder}
       onSelectCandidate={vi.fn()}
@@ -82,7 +127,7 @@ test("renders compact reasons and a selected candidate evidence panel", async ()
   expect(screen.getByText("Score 92%")).toBeInTheDocument();
 });
 
-test("keeps AI Finder available in basic mode while vector index is rebuilding", () => {
+test("disables AI Finder when active search index is building", () => {
   const runFinder = vi.fn<(input: AiFinderInput) => Promise<AiFinderPayload>>();
 
   render(
@@ -92,6 +137,7 @@ test("keeps AI Finder available in basic mode while vector index is rebuilding",
       localEmbeddingSelected={false}
       vectorIndexStatus="rebuilding"
       vectorIndexLabel="4 / 10"
+      embeddingSearch={activeIndexBuilding}
       isRuntimeAvailable
       onRunFinder={runFinder}
       onSelectCandidate={vi.fn()}
@@ -99,9 +145,11 @@ test("keeps AI Finder available in basic mode while vector index is rebuilding",
     />,
   );
 
-  expect(screen.getByRole("button", { name: "Find project" })).toBeEnabled();
+  expect(screen.getByRole("button", { name: "Find project" })).toBeDisabled();
   expect(screen.getByText(/Basic retrieval mode/i)).toBeInTheDocument();
-  expect(screen.getByText(/Basic retrieval is still available/i)).toBeInTheDocument();
+  expect(
+    screen.getByText(/AI search is unavailable: the active vector index is still building/i),
+  ).toBeInTheDocument();
 });
 
 test("normalizes the submitted locale to the supported app locale boundary", async () => {
