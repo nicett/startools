@@ -1,5 +1,6 @@
 pub mod account_bootstrap;
 pub mod controller_migrations;
+pub mod jobs;
 pub mod migrations;
 pub mod repositories;
 pub mod search;
@@ -17,6 +18,7 @@ use sqlx::{
 
 use crate::error::{AppError, AppResult};
 
+pub use jobs::{JobCenterFilter, JobInput, JobKind, JobRow, JobStage, JobStatus, JobUpdateInput};
 pub use repositories::RepositoryInput;
 pub use settings::{AppSettings, SettingsInput};
 pub use sync_runs::{

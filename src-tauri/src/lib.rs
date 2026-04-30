@@ -7,6 +7,7 @@ pub mod commands;
 pub mod domain;
 pub mod error;
 pub mod github;
+pub mod job_events;
 pub mod search;
 pub mod storage;
 pub mod system;
@@ -95,6 +96,9 @@ pub fn run() {
             state.set_activity_event_sink(Arc::new(TauriActivityEventSink::new(
                 app.handle().clone(),
             )));
+            state.set_job_event_sink(Arc::new(job_events::TauriJobEventSink::new(
+                app.handle().clone(),
+            )));
             let startup_state = state.clone();
             tauri::async_runtime::spawn(async move {
                 if let Some(account) = startup_state.mounted_account() {
@@ -120,6 +124,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             commands::get_dashboard,
             commands::get_task_center,
+            commands::get_job_center,
             commands::clear_failed_repository_tasks,
             commands::retry_failed_repository_tasks,
             commands::get_sync_center,

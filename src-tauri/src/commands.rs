@@ -13,7 +13,9 @@ use tokio::{
 };
 use url::Url;
 
-use crate::activity::{load_activity_center_payload_for_state, ActivityCenterPayload};
+use crate::activity::{
+    load_activity_center_payload_for_state, ActivityCenterPayload, ActivityProgressPayload,
+};
 use crate::activity_events::{
     model_download_job_id, now_ts, ActivityEventKind, ActivityEventPayload, ActivityEventStage,
     ActivityEventStatus,
@@ -53,7 +55,7 @@ pub use crate::storage::repositories::RepositoryListInput;
 use crate::storage::repositories::{ensure_account_storage_initialized, RepositoryBrowseRow};
 use crate::storage::search::{VectorIndexStatus, VectorIndexStatusRow};
 use crate::storage::tasks::{TaskCenterFilter, TaskCenterOverviewCounts, TaskCenterRow};
-use crate::storage::{AppSettings, Db, NewTask, SettingsInput};
+use crate::storage::{AppSettings, Db, JobCenterFilter, JobStatus, NewTask, SettingsInput};
 use crate::system::storage_usage::{calculate_storage_usage, StorageUsageSnapshot};
 
 const GITHUB_CALLBACK_ADDR: &str = "127.0.0.1:38081";
@@ -203,6 +205,38 @@ pub struct AnalyzeRepositoryPayload {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TaskCenterInput {
     pub filter: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct JobCenterInput {
+    pub filter: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct JobCenterPayload {
+    pub overview: JobCenterOverviewPayload,
+    pub items: Vec<JobCenterItemPayload>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct JobCenterOverviewPayload {
+    pub running_count: i64,
+    pub failed_count: i64,
+    pub completed_recent_count: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct JobCenterItemPayload {
+    pub job_id: String,
+    pub kind: String,
+    pub status: String,
+    pub stage: String,
+    pub title: String,
+    pub message: Option<String>,
+    pub progress: Option<ActivityProgressPayload>,
+    pub failed_count: i64,
+    pub error: Option<String>,
+    pub updated_at_ts: i64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1555,6 +1589,62 @@ async fn get_task_center_payload_for_state(
     })
 }
 
+pub async fn get_job_center_payload_for_state(
+    state: &AppState,
+    input: JobCenterInput,
+) -> AppResult<JobCenterPayload> {
+    let filter = match input.filter.as_deref() {
+        Some("running") => JobCenterFilter::Running,
+        Some("failed") => JobCenterFilter::Failed,
+        _ => JobCenterFilter::All,
+    };
+    let rows = state.controller_db.job_center_rows(filter).await?;
+    let running_count = rows
+        .iter()
+        .filter(|row| {
+            matches!(
+                row.status,
+                JobStatus::Pending | JobStatus::Running | JobStatus::Waiting
+            )
+        })
+        .count() as i64;
+    let failed_count = rows
+        .iter()
+        .filter(|row| row.status == JobStatus::Failed)
+        .count() as i64;
+    let completed_recent_count = rows
+        .iter()
+        .filter(|row| row.status == JobStatus::Succeeded)
+        .count() as i64;
+
+    Ok(JobCenterPayload {
+        overview: JobCenterOverviewPayload {
+            running_count,
+            failed_count,
+            completed_recent_count,
+        },
+        items: rows
+            .into_iter()
+            .map(|row| JobCenterItemPayload {
+                job_id: row.id,
+                kind: row.kind.as_str().to_string(),
+                status: row.status.as_str().to_string(),
+                stage: row.stage,
+                title: row.title,
+                message: row.message,
+                progress: Some(ActivityProgressPayload {
+                    completed: row.current_count,
+                    total: row.total_count,
+                    label: format!("{} / {}", row.current_count, row.total_count),
+                }),
+                failed_count: row.failed_count,
+                error: row.error_message,
+                updated_at_ts: row.updated_at_ts,
+            })
+            .collect(),
+    })
+}
+
 async fn clear_failed_repository_tasks_payload_for_state(
     state: &AppState,
 ) -> AppResult<TaskMaintenancePayload> {
@@ -2411,6 +2501,16 @@ pub async fn get_task_center(
     get_task_center_payload_for_state(&state, input)
         .await
         .map_err(|error| sanitize_command_error(error, "Failed to load task center"))
+}
+
+#[tauri::command]
+pub async fn get_job_center(
+    state: State<'_, AppState>,
+    input: JobCenterInput,
+) -> Result<JobCenterPayload, CommandError> {
+    get_job_center_payload_for_state(&state, input)
+        .await
+        .map_err(|error| sanitize_command_error(error, "Failed to load job center"))
 }
 
 #[tauri::command]

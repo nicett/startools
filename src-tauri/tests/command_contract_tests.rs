@@ -1,13 +1,13 @@
 use startools_lib::app_state::{resolve_account_storage_paths, AppState, MountedAccountState};
 use startools_lib::commands::{
-    analyze_repository_payload, get_repository_detail_payload, get_task_center_payload,
-    list_repositories_payload, load_dashboard_payload, load_settings_payload,
-    load_settings_payload_with_storage_paths,
+    analyze_repository_payload, get_job_center_payload_for_state, get_repository_detail_payload,
+    get_task_center_payload, list_repositories_payload, load_dashboard_payload,
+    load_settings_payload, load_settings_payload_with_storage_paths,
     load_settings_payload_with_storage_paths_and_local_embedding_data_dir,
     run_ai_finder_command_payload_for_state, save_settings_payload_for_state,
     save_settings_payload_with_storage_paths_and_local_embedding_data_dir,
     AiFinderCandidatePayload, AiFinderInput, AiFinderPayload, AiFinderReasonGroupPayload,
-    AnalyzeRepositoryPayload, ChatTestPayload, DashboardPayload,
+    AnalyzeRepositoryPayload, ChatTestPayload, DashboardPayload, JobCenterInput,
     LocalEmbeddingModelInstallProgressPayload, LocalEmbeddingModelPayload,
     LocalEmbeddingModelsPayload, RepositoryDetailPayload, RepositoryListInput,
     RepositoryListItemPayload, RepositoryListPayload, SettingsPayload, SyncCenterPayload,
@@ -24,7 +24,8 @@ use startools_lib::storage::search::{
 };
 use startools_lib::storage::{
     sync_runs::{NewSyncRun, SyncRunChangePayload, SyncRunPayload, SyncTriggerSource},
-    Db, NewTask, RepositoryInput, SettingsInput, UsageInput,
+    Db, JobInput, JobKind, JobStage, JobStatus, NewTask, RepositoryInput, SettingsInput,
+    UsageInput,
 };
 use std::{fs, path::PathBuf};
 use uuid::Uuid;
@@ -247,6 +248,44 @@ fn task_center_payload_serializes_expected_keys() {
     assert_eq!(json["overview"]["active_stage_label"], "Running");
     assert_eq!(json["items"][0]["task_label"], "Analyze Repository");
     assert_eq!(json["items"][0]["updated_at_ts"], 1_776_679_200);
+}
+
+#[tokio::test]
+async fn job_center_payload_serializes_expected_keys() {
+    let db = Db::in_memory().await.unwrap();
+    db.upsert_job(JobInput {
+        id: "model-download:intfloat__multilingual-e5-small".to_string(),
+        account_id: None,
+        kind: JobKind::ModelDownload,
+        status: JobStatus::Running,
+        stage: JobStage::ModelDownloadDownloading.as_str().to_string(),
+        title: "Model download".to_string(),
+        message: Some("Downloading model".to_string()),
+        current_count: 50,
+        total_count: 100,
+        failed_count: 0,
+        payload_json: serde_json::json!({"model_id":"intfloat/multilingual-e5-small"}),
+        result_json: None,
+        error_message: None,
+    })
+    .await
+    .unwrap();
+    let state = AppState::controller_only(db, "controller.sqlite".to_string());
+
+    let payload = get_job_center_payload_for_state(&state, JobCenterInput { filter: None })
+        .await
+        .unwrap();
+    let json = serde_json::to_value(payload).unwrap();
+
+    assert_eq!(json["overview"]["running_count"], 1);
+    assert_eq!(
+        json["items"][0]["job_id"],
+        "model-download:intfloat__multilingual-e5-small"
+    );
+    assert_eq!(json["items"][0]["kind"], "model_download");
+    assert_eq!(json["items"][0]["status"], "running");
+    assert_eq!(json["items"][0]["progress"]["completed"], 50);
+    assert_eq!(json["items"][0]["progress"]["total"], 100);
 }
 
 #[tokio::test]

@@ -6,6 +6,7 @@ use std::{
 use crate::{
     activity_events::{ActivityEventPayload, ActivityEventSink, NoopActivityEventSink},
     github::SyncSupervisor,
+    job_events::{JobEventPayload, JobEventSink, NoopJobEventSink},
     search::local_embedding_runtime::local_embedding_data_dir,
     storage::Db,
 };
@@ -67,6 +68,7 @@ pub struct AppState {
     local_embedding_data_dir: Arc<PathBuf>,
     mounted_account: Arc<RwLock<Option<MountedAccountState>>>,
     activity_event_sink: Arc<RwLock<Arc<dyn ActivityEventSink>>>,
+    job_event_sink: Arc<RwLock<Arc<dyn JobEventSink>>>,
 }
 
 impl AppState {
@@ -77,6 +79,7 @@ impl AppState {
             local_embedding_data_dir: Arc::new(default_local_embedding_data_dir()),
             mounted_account: Arc::new(RwLock::new(None)),
             activity_event_sink: Arc::new(RwLock::new(Arc::new(NoopActivityEventSink))),
+            job_event_sink: Arc::new(RwLock::new(Arc::new(NoopJobEventSink))),
         }
     }
 
@@ -91,6 +94,7 @@ impl AppState {
             local_embedding_data_dir: Arc::new(default_local_embedding_data_dir()),
             mounted_account: Arc::new(RwLock::new(Some(mounted_account))),
             activity_event_sink: Arc::new(RwLock::new(Arc::new(NoopActivityEventSink))),
+            job_event_sink: Arc::new(RwLock::new(Arc::new(NoopJobEventSink))),
         }
     }
 
@@ -143,6 +147,24 @@ impl AppState {
 
     pub fn emit_activity_event(&self, payload: ActivityEventPayload) {
         self.activity_event_sink().emit_activity_event(payload);
+    }
+
+    pub fn set_job_event_sink(&self, sink: Arc<dyn JobEventSink>) {
+        *self
+            .job_event_sink
+            .write()
+            .expect("job event sink write lock poisoned") = sink;
+    }
+
+    pub fn job_event_sink(&self) -> Arc<dyn JobEventSink> {
+        self.job_event_sink
+            .read()
+            .expect("job event sink read lock poisoned")
+            .clone()
+    }
+
+    pub fn emit_job_event(&self, payload: JobEventPayload) {
+        self.job_event_sink().emit_job_event(payload);
     }
 }
 
