@@ -7,6 +7,8 @@ import type {
   ChatTestPayload,
   DashboardPayload,
   GitHubLoginPayload,
+  JobCenterPayload,
+  JobStartPayload,
   LocalEmbeddingModelInstallProgressPayload,
   LocalEmbeddingModelsPayload,
   RepositoryDetailPayload,
@@ -34,6 +36,14 @@ export function getTaskCenter(filter?: TaskCenterFilter): Promise<TaskCenterPayl
   return invoke<TaskCenterPayload>("get_task_center", {
     input: {
       filter: filter ?? "all",
+    },
+  });
+}
+
+export function getJobCenter(filter?: string): Promise<JobCenterPayload> {
+  return invoke<JobCenterPayload>("get_job_center", {
+    input: {
+      filter: filter ?? null,
     },
   });
 }
@@ -101,6 +111,10 @@ export function testChatModel(): Promise<ChatTestPayload> {
 
 export function installLocalEmbeddingModel(modelId: string): Promise<LocalEmbeddingModelsPayload> {
   return invoke<LocalEmbeddingModelsPayload>("install_local_embedding_model", { modelId });
+}
+
+export function startModelDownload(modelId: string): Promise<JobStartPayload> {
+  return invoke<JobStartPayload>("start_model_download", { modelId });
 }
 
 export function deleteLocalEmbeddingModel(modelId: string): Promise<LocalEmbeddingModelsPayload> {

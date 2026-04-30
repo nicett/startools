@@ -16,6 +16,7 @@ import {
   clearFailedRepositoryTasks,
   getActivityCenter,
   getDashboard,
+  getJobCenter,
   getLocalEmbeddingModelInstallProgress,
   getLocalEmbeddingModels,
   getRepositoryDetail,
@@ -31,16 +32,18 @@ import {
   runAiFinder,
   saveSettings,
   signOutCurrentAccount,
+  startModelDownload,
   startGitHubLogin,
   testChatModel,
   deleteLocalEmbeddingModel,
-  installLocalEmbeddingModel,
 } from "./lib/api";
 import { listenToActivityEvents } from "./lib/activityEvents";
+import { listenToJobEvents } from "./lib/jobEvents";
 import type {
   ActivityActionTarget,
   ActivityCenterPayload,
   DashboardPayload,
+  JobCenterPayload,
   LocalEmbeddingModelInstallProgressPayload,
   LocalEmbeddingModelsPayload,
   RepositoryDetailPayload,
@@ -162,6 +165,7 @@ export function App() {
   const [taskCenterFilter, setTaskCenterFilter] = useState<TaskCenterFilter>("all");
   const [taskCenterPayload, setTaskCenterPayload] = useState<TaskCenterPayload | null>(null);
   const [activityPayload, setActivityPayload] = useState<ActivityCenterPayload | null>(null);
+  const [, setJobCenterPayload] = useState<JobCenterPayload | null>(null);
   const [isActivityDrawerOpen, setIsActivityDrawerOpen] = useState(false);
   const [isTaskCenterLoading, setIsTaskCenterLoading] = useState(false);
   const [isTaskCenterActionPending, setIsTaskCenterActionPending] = useState(false);
@@ -300,6 +304,24 @@ export function App() {
               }
             : current,
         );
+
+        if (progress.installed) {
+          const modelsPayload = await getLocalEmbeddingModels();
+          await saveSettings({
+            embedding_provider: "local-fastembed",
+            embedding_model: progress.model_id,
+          });
+          const nextSettings = await getSettings();
+          if (cancelled) {
+            return;
+          }
+          setLocalEmbeddingModels(modelsPayload);
+          setSettings(nextSettings);
+          setIsInstallingLocalEmbeddingModel(false);
+          setInstallingLocalEmbeddingModelId(null);
+          setLocalEmbeddingInstallProgress(null);
+          setLocalEmbeddingInstallSpeedBytesPerSecond(null);
+        }
       } catch {
         if (!cancelled) {
           setLocalEmbeddingInstallSpeedBytesPerSecond(null);
@@ -523,6 +545,26 @@ export function App() {
     return payload;
   }, [tauriRuntime]);
 
+  const refreshJobCenter = useCallback(async () => {
+    if (!tauriRuntime) {
+      setJobCenterPayload(null);
+      return null;
+    }
+
+    const payload = await getJobCenter();
+    setJobCenterPayload(payload);
+    return payload;
+  }, [tauriRuntime]);
+
+  useEffect(() => {
+    if (!tauriRuntime) {
+      setJobCenterPayload(null);
+      return;
+    }
+
+    void refreshJobCenter().catch(() => {});
+  }, [refreshJobCenter, tauriRuntime]);
+
   useEffect(() => {
     if (!tauriRuntime) {
       return;
@@ -567,6 +609,51 @@ export function App() {
       unlisten?.();
     };
   }, [refreshActivityCenter, tauriRuntime]);
+
+  useEffect(() => {
+    if (!tauriRuntime) {
+      return;
+    }
+
+    let cancelled = false;
+    let unlisten: (() => void) | null = null;
+    let refreshTimer: number | null = null;
+
+    function scheduleRefresh() {
+      if (refreshTimer !== null) {
+        window.clearTimeout(refreshTimer);
+      }
+
+      refreshTimer = window.setTimeout(() => {
+        refreshTimer = null;
+        void Promise.all([refreshJobCenter(), refreshActivityCenter()]).catch(() => {
+          // Job Center is durable; the next event or poll can recover failed refreshes.
+        });
+      }, 150);
+    }
+
+    void listenToJobEvents(() => {
+      if (!cancelled) {
+        scheduleRefresh();
+      }
+    })
+      .then((cleanup) => {
+        if (cancelled) {
+          cleanup();
+        } else {
+          unlisten = cleanup;
+        }
+      })
+      .catch(() => {});
+
+    return () => {
+      cancelled = true;
+      if (refreshTimer !== null) {
+        window.clearTimeout(refreshTimer);
+      }
+      unlisten?.();
+    };
+  }, [refreshActivityCenter, refreshJobCenter, tauriRuntime]);
 
   const refreshTaskCenter = useCallback(async () => {
     if (!tauriRuntime) {
@@ -669,6 +756,7 @@ export function App() {
     setBrowseErrorMessage(null);
     setTaskCenterPayload(null);
     setTaskCenterErrorMessage(null);
+    setJobCenterPayload(null);
     setDetailRepository(null);
     setDetailErrorMessage(null);
     setIsDetailOpen(false);
@@ -898,18 +986,10 @@ export function App() {
     });
     setLocalEmbeddingInstallSpeedBytesPerSecond(null);
     try {
-      const modelsPayload = await installLocalEmbeddingModel(modelId);
-      await saveSettings({
-        embedding_provider: "local-fastembed",
-        embedding_model: modelId,
-      });
-      const nextSettings = await getSettings();
-      setLocalEmbeddingModels(modelsPayload);
-      setSettings(nextSettings);
-      void refreshActivityCenter();
+      await startModelDownload(modelId);
+      await Promise.all([refreshJobCenter(), refreshActivityCenter()]);
     } catch (error) {
       setStatusMessage(getErrorMessage(error));
-    } finally {
       setIsInstallingLocalEmbeddingModel(false);
       setInstallingLocalEmbeddingModelId(null);
       setLocalEmbeddingInstallProgress(null);

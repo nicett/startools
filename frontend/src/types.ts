@@ -118,6 +118,65 @@ export interface ActivityCenterPayload {
   updated_at_ts: number;
 }
 
+export type JobStatus = "pending" | "running" | "waiting" | "succeeded" | "failed" | "cancelled";
+export type JobKind =
+  | "sync_stars"
+  | "model_download"
+  | "repository_analysis"
+  | "embedding_index"
+  | "maintenance";
+
+export interface JobCenterOverview {
+  running_count: number;
+  failed_count: number;
+  completed_recent_count: number;
+}
+
+export interface JobCenterItem {
+  job_id: string;
+  kind: JobKind;
+  status: JobStatus;
+  stage: string;
+  title: string;
+  message: string | null;
+  progress: ActivityProgress | null;
+  failed_count: number;
+  error: string | null;
+  updated_at_ts: number;
+}
+
+export interface JobCenterPayload {
+  overview: JobCenterOverview;
+  items: JobCenterItem[];
+}
+
+export interface JobStartPayload {
+  job_id: string;
+  accepted: boolean;
+  status: JobStatus;
+  message: string;
+}
+
+export interface JobEventPayload {
+  job_id: string;
+  item_id: string | null;
+  kind: JobKind;
+  status: JobStatus;
+  stage: string;
+  title: string;
+  message: string;
+  current: number | null;
+  total: number | null;
+  failed: number | null;
+  target_type: string | null;
+  target_id: string | null;
+  target_label: string | null;
+  embedding_provider: string | null;
+  embedding_model: string | null;
+  error: string | null;
+  updated_at_ts: number;
+}
+
 export type ActivityEventKind =
   | "sync_stars"
   | "repository_analysis"

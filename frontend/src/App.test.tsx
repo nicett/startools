@@ -9,6 +9,8 @@ import type {
   ActivityEventPayload,
   AiFinderCandidate,
   DashboardPayload,
+  JobCenterPayload,
+  JobEventPayload,
   LocalEmbeddingModelsPayload,
   RepositoryDetailPayload,
   RepositoryListItem,
@@ -21,6 +23,7 @@ const apiMocks = vi.hoisted(() => ({
   analyzeRepository: vi.fn(),
   getActivityCenter: vi.fn(),
   getDashboard: vi.fn(),
+  getJobCenter: vi.fn(),
   getLocalEmbeddingModelInstallProgress: vi.fn(),
   getLocalEmbeddingModels: vi.fn(),
   getRepositoryDetail: vi.fn(),
@@ -35,6 +38,7 @@ const apiMocks = vi.hoisted(() => ({
   runAiFinder: vi.fn(),
   saveSettings: vi.fn(),
   signOutCurrentAccount: vi.fn(),
+  startModelDownload: vi.fn(),
   startGitHubLogin: vi.fn(),
   testChatModel: vi.fn(),
   deleteLocalEmbeddingModel: vi.fn(),
@@ -48,6 +52,12 @@ const eventMocks = vi.hoisted(() => ({
 }));
 
 vi.mock("./lib/activityEvents", () => eventMocks);
+
+const jobEventMocks = vi.hoisted(() => ({
+  listenToJobEvents: vi.fn(),
+}));
+
+vi.mock("./lib/jobEvents", () => jobEventMocks);
 
 vi.mock("./components/SettingsPage", async () => {
   const React = await import("react");
@@ -358,6 +368,15 @@ const emptyActivityCenterPayload: ActivityCenterPayload = {
   updated_at_ts: 1_745_366_400,
 };
 
+const emptyJobCenterPayload: JobCenterPayload = {
+  overview: {
+    running_count: 0,
+    failed_count: 0,
+    completed_recent_count: 0,
+  },
+  items: [],
+};
+
 const syncCenterPayload = {
   current: null,
   latest: null,
@@ -383,7 +402,9 @@ describe("App home shell", () => {
     apiMocks.getLocalEmbeddingModels.mockResolvedValue(localEmbeddingModelsPayload);
     apiMocks.getDashboard.mockResolvedValue(emptyDashboard);
     apiMocks.getActivityCenter.mockResolvedValue(emptyActivityCenterPayload);
+    apiMocks.getJobCenter.mockResolvedValue(emptyJobCenterPayload);
     eventMocks.listenToActivityEvents.mockResolvedValue(vi.fn());
+    jobEventMocks.listenToJobEvents.mockResolvedValue(vi.fn());
     apiMocks.getSyncCenter.mockResolvedValue(syncCenterPayload);
     apiMocks.getTaskCenter.mockResolvedValue(taskCenterPayload);
     apiMocks.listRepositories.mockResolvedValue({ total: 0, repositories: [] });
@@ -426,6 +447,12 @@ describe("App home shell", () => {
       message: "ok",
     });
     apiMocks.installLocalEmbeddingModel.mockResolvedValue(localEmbeddingModelsPayload);
+    apiMocks.startModelDownload.mockResolvedValue({
+      job_id: "model-download:BAAI__bge-m3",
+      accepted: true,
+      status: "running",
+      message: "Model download started.",
+    });
     apiMocks.deleteLocalEmbeddingModel.mockResolvedValue(localEmbeddingModelsPayload);
     window.localStorage.setItem("startools.locale", "en");
     await i18n.changeLanguage("en");
@@ -759,6 +786,43 @@ describe("App home shell", () => {
 
     expect(await screen.findByText("Runtime Catalog BGE M3")).toBeInTheDocument();
     expect(screen.getByText(/C:\/cache\/runtime-fastembed-cache/i)).toBeInTheDocument();
+  });
+
+  it("starts a model download job instead of blocking on install", async () => {
+    const user = userEvent.setup();
+    apiMocks.hasTauriRuntime.mockReturnValue(true);
+    apiMocks.getSettings.mockResolvedValue({
+      ...connectedSettings,
+      embedding_provider: "local-fastembed",
+      embedding_model: "BAAI/bge-m3",
+      embedding_configured: true,
+      local_embedding_ready: false,
+      embedding_base_url: null,
+    } satisfies SettingsPayload);
+    apiMocks.getLocalEmbeddingModels.mockResolvedValue({
+      provider: "local-fastembed",
+      selected_model: "BAAI/bge-m3",
+      cache_dir: "C:/cache/runtime-fastembed-cache",
+      models: [
+        {
+          id: "BAAI/bge-m3",
+          label: "Runtime Catalog BGE M3",
+          recommended: true,
+          installed: false,
+          downloaded_bytes: 0,
+          total_bytes: 487_352_505,
+          selected: true,
+        },
+      ],
+    } satisfies LocalEmbeddingModelsPayload);
+
+    render(<App />);
+
+    await user.click(screen.getByRole("button", { name: "Settings" }));
+    await user.click(await screen.findByRole("button", { name: "Install" }));
+
+    expect(apiMocks.startModelDownload).toHaveBeenCalledWith("BAAI/bge-m3");
+    expect(apiMocks.installLocalEmbeddingModel).not.toHaveBeenCalled();
   });
 
   it("shows AI Finder unavailable messaging when embeddings are not configured", async () => {
@@ -1206,6 +1270,48 @@ describe("App home shell", () => {
     });
 
     await waitFor(() => expect(apiMocks.getActivityCenter).toHaveBeenCalledTimes(2));
+  });
+
+  it("refreshes job center when a job event arrives", async () => {
+    const jobListener: {
+      handler: ((payload: JobEventPayload) => void) | null;
+    } = { handler: null };
+    apiMocks.hasTauriRuntime.mockReturnValue(true);
+    apiMocks.getSettings.mockResolvedValue(connectedSettings);
+    apiMocks.getDashboard.mockResolvedValue(connectedDashboard);
+    jobEventMocks.listenToJobEvents.mockImplementation((handler) => {
+      jobListener.handler = handler;
+      return Promise.resolve(vi.fn());
+    });
+
+    render(<App />);
+
+    await waitFor(() => expect(jobEventMocks.listenToJobEvents).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(apiMocks.getJobCenter).toHaveBeenCalledTimes(1));
+    if (!jobListener.handler) {
+      throw new Error("Job event listener was not registered.");
+    }
+    jobListener.handler({
+      job_id: "model-download:intfloat__multilingual-e5-small",
+      item_id: null,
+      kind: "model_download",
+      status: "running",
+      stage: "model_download_downloading",
+      title: "Model download",
+      message: "Downloading model",
+      current: 50,
+      total: 100,
+      failed: 0,
+      target_type: null,
+      target_id: null,
+      target_label: null,
+      embedding_provider: "local-fastembed",
+      embedding_model: "intfloat/multilingual-e5-small",
+      error: null,
+      updated_at_ts: 1_776_852_000,
+    });
+
+    await waitFor(() => expect(apiMocks.getJobCenter).toHaveBeenCalledTimes(2));
   });
 
   it("still allows locale switching while settings is a standalone view", async () => {
