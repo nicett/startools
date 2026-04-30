@@ -1606,16 +1606,7 @@ pub async fn start_embedding_index_build_job_payload_for_state(
     )
     .await?;
 
-    // Keep the current task-backed executor alive until unified job-item execution lands.
-    let legacy_completed = start_or_resume_embedding_index_job(
-        &account.db,
-        &provider,
-        &model,
-        None,
-        Some(state.activity_event_sink()),
-    )
-    .await?;
-    if completed || legacy_completed {
+    if completed {
         promote_active_embedding_model_if_strictly_ready(
             &state.controller_db,
             &account.db,
@@ -1660,7 +1651,7 @@ pub async fn save_settings_payload_for_state(
 
     if embedding_changed {
         if let (Some(account), Some((provider, model))) = (mounted.as_ref(), target_embedding) {
-            start_or_promote_embedding_index_job(state, &account.db, &provider, &model).await?;
+            start_or_promote_embedding_index_job(state, account, &provider, &model).await?;
         }
     }
 
@@ -1700,22 +1691,23 @@ fn embedding_key_from_input(input: &SettingsInput) -> Option<(String, String)> {
 
 async fn start_or_promote_embedding_index_job(
     state: &AppState,
-    db: &Db,
+    account: &MountedAccountState,
     embedding_provider: &str,
     embedding_model: &str,
 ) -> AppResult<()> {
-    let completed = start_or_resume_embedding_index_job(
-        db,
+    let completed = start_or_resume_unified_embedding_index_job(
+        &account.db,
+        account.account_id,
         embedding_provider,
         embedding_model,
         None,
-        Some(state.activity_event_sink()),
+        Some(state.job_event_sink()),
     )
     .await?;
     if completed {
         promote_active_embedding_model_if_strictly_ready(
             &state.controller_db,
-            db,
+            &account.db,
             embedding_provider,
             embedding_model,
         )

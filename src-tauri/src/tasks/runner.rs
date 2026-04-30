@@ -15,9 +15,13 @@ use crate::{
     error::{AppError, AppResult},
     github::{GitHubClient, GitHubRepository},
     search::{
-        build_vector_store_from_settings, embedding_index_job::unified_embedding_index_job_id,
+        build_vector_store_from_settings,
+        embedding_index_job::{
+            run_next_unified_embedding_index_item, unified_embedding_index_job_id,
+        },
         embedding_index_readiness::promote_active_embedding_model_if_strictly_ready,
-        repository_indexer::build_repository_vector_index_for_model, VectorStore,
+        repository_indexer::build_repository_vector_index_for_model,
+        VectorStore,
     },
     storage::{
         search::{RepoEmbeddingStatusInput, RepoEmbeddingStatusKind},
@@ -147,6 +151,28 @@ async fn run_repository_task_worker(state: AppState) -> AppResult<()> {
         let analyzer = configured_analyzer(settings.as_ref())?;
         let vector_store =
             configured_vector_store(settings.as_ref(), &account.vector_db_path).await?;
+        if let (Some((embedding_provider, embedding_model)), Some(vector_store)) = (
+            embedding_key_from_settings(settings.as_ref()),
+            vector_store.as_ref(),
+        ) {
+            match run_next_unified_embedding_index_item(
+                &account.db,
+                vector_store.as_ref(),
+                account.account_id,
+                &embedding_provider,
+                &embedding_model,
+            )
+            .await
+            {
+                Ok(true) => continue,
+                Ok(false) => {}
+                Err(error) => {
+                    eprintln!("embedding index job item execution failed: {error}");
+                    sleep(TASK_WORKER_POLL_INTERVAL).await;
+                    continue;
+                }
+            }
+        }
         let supported_kinds =
             supported_repository_task_kinds(analyzer.is_some(), vector_store.is_some());
         let analyzer = analyzer.as_ref().map(|value| value as &dyn RepoAnalyzer);
@@ -781,6 +807,22 @@ async fn desired_embedding_key_from_settings_db(db: &Db) -> AppResult<Option<(St
     };
 
     Ok(Some((provider.to_string(), model.to_string())))
+}
+
+fn embedding_key_from_settings(settings: Option<&AppSettings>) -> Option<(String, String)> {
+    let settings = settings?;
+    let provider = settings
+        .embedding_provider
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())?;
+    let model = settings
+        .embedding_model
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())?;
+
+    Some((provider.to_string(), model.to_string()))
 }
 
 fn configured_analyzer(settings: Option<&AppSettings>) -> AppResult<Option<RigRepoAnalyzer>> {

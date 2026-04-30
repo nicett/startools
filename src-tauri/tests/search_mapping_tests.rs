@@ -1,13 +1,19 @@
+use async_trait::async_trait;
 use serde_json::json;
 use startools_lib::activity_events::{
     ActivityEventKind, ActivityEventPayload, ActivityEventSink, ActivityEventStage,
 };
 use startools_lib::ai::RepoAnalysisOutput;
 use startools_lib::domain::TaskKind;
+use startools_lib::error::{AppError, AppResult};
 use startools_lib::search::embedding_index_job::{
-    start_or_resume_embedding_index_job, start_or_resume_unified_embedding_index_job,
+    run_next_unified_embedding_index_item, start_or_resume_embedding_index_job,
+    start_or_resume_unified_embedding_index_job,
 };
-use startools_lib::search::{VectorDocumentInput, VectorDocumentKind, VectorDocumentRow};
+use startools_lib::search::{
+    VectorDocumentInput, VectorDocumentKind, VectorDocumentRow, VectorSearchHit, VectorStore,
+    VectorUpsert,
+};
 use startools_lib::storage::search::{
     EmbeddingIndexJobInput, EmbeddingIndexJobRow, EmbeddingIndexJobStatus,
     RepoEmbeddingStatusInput, RepoEmbeddingStatusKind, VectorIndexStateInput, VectorIndexStatus,
@@ -30,6 +36,30 @@ impl RecordingSink {
 impl ActivityEventSink for RecordingSink {
     fn emit_activity_event(&self, payload: ActivityEventPayload) {
         self.events.lock().unwrap().push(payload);
+    }
+}
+
+#[derive(Clone, Default)]
+struct FakeVectorStore {
+    upserts: Arc<Mutex<Vec<VectorUpsert>>>,
+    fail_upsert: bool,
+}
+
+#[async_trait]
+impl VectorStore for FakeVectorStore {
+    async fn upsert_text(&self, input: VectorUpsert) -> AppResult<()> {
+        if self.fail_upsert {
+            return Err(AppError::Search("vector write failed".to_string()));
+        }
+        self.upserts
+            .lock()
+            .map_err(|err| AppError::Search(format!("capture vector upsert: {err}")))?
+            .push(input);
+        Ok(())
+    }
+
+    async fn search(&self, _query: &str, _limit: usize) -> AppResult<Vec<VectorSearchHit>> {
+        Ok(vec![])
     }
 }
 
@@ -580,6 +610,140 @@ async fn unified_embedding_index_job_creates_items_for_repositories() {
 
     let items = db.job_items_for_job(job_id).await.unwrap();
     assert_eq!(items.len(), 2);
+}
+
+#[tokio::test]
+async fn run_next_unified_embedding_index_item_indexes_repository_and_completes_job() {
+    let db = Db::in_memory().await.unwrap();
+    let account_id = db.upsert_account("octo", "token").await.unwrap();
+    let repository_id = db
+        .upsert_repository(sample_repository_input(account_id, 301, true))
+        .await
+        .unwrap();
+    db.upsert_repo_analysis(repository_id, &sample_output("Unified job item"))
+        .await
+        .unwrap();
+    db.upsert_vector_index_state(VectorIndexStateInput {
+        embedding_provider: "local-fastembed".to_string(),
+        embedding_model: "intfloat/multilingual-e5-base".to_string(),
+        status: VectorIndexStatus::Rebuilding,
+        total_repositories: 1,
+        indexed_repositories: 0,
+        last_error: None,
+    })
+    .await
+    .unwrap();
+    start_or_resume_unified_embedding_index_job(
+        &db,
+        account_id,
+        "local-fastembed",
+        "intfloat/multilingual-e5-base",
+        Some(768),
+        None,
+    )
+    .await
+    .unwrap();
+    let vector_store = FakeVectorStore::default();
+
+    let processed = run_next_unified_embedding_index_item(
+        &db,
+        &vector_store,
+        account_id,
+        "local-fastembed",
+        "intfloat/multilingual-e5-base",
+    )
+    .await
+    .unwrap();
+
+    assert!(processed);
+    assert_eq!(vector_store.upserts.lock().unwrap().len(), 1);
+    let job_id = "embedding-index:1:local-fastembed:intfloat__multilingual-e5-base";
+    let job = db.job_by_id(job_id).await.unwrap().unwrap();
+    assert_eq!(job.status, JobStatus::Succeeded);
+    assert_eq!(job.current_count, 1);
+    assert_eq!(job.total_count, 1);
+    let items = db.job_items_for_job(job_id).await.unwrap();
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0].status, JobStatus::Succeeded);
+    let state = db
+        .vector_index_state("local-fastembed", "intfloat/multilingual-e5-base")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(state.status, VectorIndexStatus::Ready);
+    assert_eq!(state.indexed_repositories, 1);
+}
+
+#[tokio::test]
+async fn run_next_unified_embedding_index_item_marks_failures() {
+    let db = Db::in_memory().await.unwrap();
+    let account_id = db.upsert_account("octo", "token").await.unwrap();
+    let repository_id = db
+        .upsert_repository(sample_repository_input(account_id, 302, true))
+        .await
+        .unwrap();
+    db.upsert_repo_analysis(repository_id, &sample_output("Unified failed item"))
+        .await
+        .unwrap();
+    db.upsert_vector_index_state(VectorIndexStateInput {
+        embedding_provider: "local-fastembed".to_string(),
+        embedding_model: "intfloat/multilingual-e5-base".to_string(),
+        status: VectorIndexStatus::Rebuilding,
+        total_repositories: 1,
+        indexed_repositories: 0,
+        last_error: None,
+    })
+    .await
+    .unwrap();
+    start_or_resume_unified_embedding_index_job(
+        &db,
+        account_id,
+        "local-fastembed",
+        "intfloat/multilingual-e5-base",
+        Some(768),
+        None,
+    )
+    .await
+    .unwrap();
+    let vector_store = FakeVectorStore {
+        fail_upsert: true,
+        ..Default::default()
+    };
+
+    let error = run_next_unified_embedding_index_item(
+        &db,
+        &vector_store,
+        account_id,
+        "local-fastembed",
+        "intfloat/multilingual-e5-base",
+    )
+    .await
+    .unwrap_err();
+
+    assert!(error.to_string().contains("vector write failed"));
+    let job_id = "embedding-index:1:local-fastembed:intfloat__multilingual-e5-base";
+    let job = db.job_by_id(job_id).await.unwrap().unwrap();
+    assert_eq!(job.status, JobStatus::Failed);
+    assert_eq!(job.failed_count, 1);
+    assert!(job
+        .error_message
+        .as_deref()
+        .unwrap_or("")
+        .contains("vector write failed"));
+    let items = db.job_items_for_job(job_id).await.unwrap();
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0].status, JobStatus::Failed);
+    let state = db
+        .vector_index_state("local-fastembed", "intfloat/multilingual-e5-base")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(state.status, VectorIndexStatus::Failed);
+    assert!(state
+        .last_error
+        .as_deref()
+        .unwrap_or("")
+        .contains("vector write failed"));
 }
 
 #[tokio::test]

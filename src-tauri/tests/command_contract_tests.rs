@@ -400,6 +400,7 @@ async fn start_embedding_index_build_returns_job_start_payload() {
     assert_eq!(job.kind, JobKind::EmbeddingIndex);
     assert_eq!(job.status, JobStatus::Running);
     assert_eq!(job.total_count, 1);
+    assert_eq!(pending_vector_task_count(&account_db).await, 0);
 
     let _ = std::fs::remove_dir_all(root);
 }
@@ -2897,19 +2898,19 @@ async fn saving_different_local_embedding_model_starts_embedding_index_job() {
     assert_eq!(job.total_count, 2);
     assert_eq!(job.completed_count, 0);
 
-    let (pending_count,): (i64,) = sqlx::query_as(
-        r#"SELECT COUNT(*)
-        FROM tasks
-        WHERE kind = 'build_repo_vector_index'
-          AND status = 'pending'
-          AND json_extract(payload_json, '$.embedding_provider') = 'local-fastembed'
-          AND json_extract(payload_json, '$.embedding_model') = 'intfloat/multilingual-e5-base'
-          AND json_extract(payload_json, '$.force') = 0"#,
-    )
-    .fetch_one(account_db.pool())
-    .await
-    .unwrap();
-    assert_eq!(pending_count, 2);
+    assert_eq!(pending_vector_task_count(&account_db).await, 0);
+    let unified_job = account_db
+        .job_by_id("embedding-index:1:local-fastembed:intfloat__multilingual-e5-base")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(unified_job.status, JobStatus::Running);
+    assert_eq!(unified_job.total_count, 2);
+    let unified_items = account_db
+        .job_items_for_job("embedding-index:1:local-fastembed:intfloat__multilingual-e5-base")
+        .await
+        .unwrap();
+    assert_eq!(unified_items.len(), 2);
 
     let _ = fs::remove_dir_all(root);
 }
@@ -3148,7 +3149,12 @@ async fn saving_embedding_model_with_missing_index_keeps_old_active_and_starts_j
         .unwrap();
     assert_eq!(job.status, EmbeddingIndexJobStatus::Running);
     assert_eq!(job.total_count, 2);
-    assert_eq!(pending_vector_task_count(&account_db).await, 2);
+    assert_eq!(pending_vector_task_count(&account_db).await, 0);
+    let unified_items = account_db
+        .job_items_for_job("embedding-index:1:local-fastembed:intfloat__multilingual-e5-base")
+        .await
+        .unwrap();
+    assert_eq!(unified_items.len(), 2);
 
     let settings = controller_db.get_settings().await.unwrap().unwrap();
     assert_eq!(
