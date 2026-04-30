@@ -45,7 +45,10 @@ use crate::search::{
         run_ai_finder_payload_with_vector_store,
     },
     build_vector_store_from_embedding_model_with_local_embedding_data_dir,
-    embedding_index_job::start_or_resume_embedding_index_job,
+    embedding_index_job::{
+        start_or_resume_embedding_index_job, start_or_resume_unified_embedding_index_job,
+        unified_embedding_index_job_id,
+    },
     embedding_index_readiness::{
         embedding_index_readiness, promote_active_embedding_model_if_strictly_ready,
     },
@@ -1576,6 +1579,68 @@ pub async fn start_embedding_index_build_payload(state: &AppState) -> AppResult<
     load_settings_payload_for_state(state).await
 }
 
+pub async fn start_embedding_index_build_job_payload_for_state(
+    state: &AppState,
+) -> AppResult<JobStartPayload> {
+    let _ = current_account_required_from_controller(state).await?;
+    let account = mounted_account(state)
+        .ok_or_else(|| AppError::Config("GitHub account is not configured".to_string()))?;
+    let settings = state
+        .controller_db
+        .get_settings()
+        .await?
+        .ok_or_else(|| AppError::Config("Embedding model is not configured".to_string()))?;
+    let Some((provider, model)) = embedding_key_from_settings(Some(&settings)) else {
+        return Err(AppError::Config(
+            "Embedding model is not configured".to_string(),
+        ));
+    };
+
+    let completed = start_or_resume_unified_embedding_index_job(
+        &account.db,
+        account.account_id,
+        &provider,
+        &model,
+        None,
+        Some(state.job_event_sink()),
+    )
+    .await?;
+
+    // Keep the current task-backed executor alive until unified job-item execution lands.
+    let legacy_completed = start_or_resume_embedding_index_job(
+        &account.db,
+        &provider,
+        &model,
+        None,
+        Some(state.activity_event_sink()),
+    )
+    .await?;
+    if completed || legacy_completed {
+        promote_active_embedding_model_if_strictly_ready(
+            &state.controller_db,
+            &account.db,
+            &provider,
+            &model,
+        )
+        .await?;
+    }
+
+    Ok(JobStartPayload {
+        job_id: unified_embedding_index_job_id(account.account_id, &provider, &model),
+        accepted: true,
+        status: if completed {
+            JobStatus::Succeeded.as_str().to_string()
+        } else {
+            JobStatus::Running.as_str().to_string()
+        },
+        message: if completed {
+            "Embedding index is ready.".to_string()
+        } else {
+            "Embedding index build started.".to_string()
+        },
+    })
+}
+
 pub async fn save_settings_payload_for_state(
     state: &AppState,
     input: SettingsInput,
@@ -2854,8 +2919,8 @@ pub async fn save_settings(
 #[tauri::command]
 pub async fn start_embedding_index_build(
     state: State<'_, AppState>,
-) -> Result<SettingsPayload, CommandError> {
-    start_embedding_index_build_payload(&state)
+) -> Result<JobStartPayload, CommandError> {
+    start_embedding_index_build_job_payload_for_state(&state)
         .await
         .map_err(|error| sanitize_command_error(error, "Failed to start embedding index build"))
 }

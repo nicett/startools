@@ -6,6 +6,7 @@ use startools_lib::commands::{
     load_settings_payload_with_storage_paths_and_local_embedding_data_dir,
     run_ai_finder_command_payload_for_state, save_settings_payload_for_state,
     save_settings_payload_with_storage_paths_and_local_embedding_data_dir,
+    start_embedding_index_build_job_payload_for_state,
     start_model_download_payload_with_installer_for_test, AiFinderCandidatePayload, AiFinderInput,
     AiFinderPayload, AiFinderReasonGroupPayload, AnalyzeRepositoryPayload, ChatTestPayload,
     DashboardPayload, JobCenterInput, LocalEmbeddingModelInstallProgressPayload,
@@ -326,6 +327,79 @@ async fn start_model_download_returns_job_before_installer_finishes() {
         .unwrap()
         .unwrap();
     assert_eq!(job.status, JobStatus::Running);
+
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[tokio::test]
+async fn start_embedding_index_build_returns_job_start_payload() {
+    let root = unique_temp_path("start-embedding-index-job");
+    let controller_db = Db::controller_in_memory().await.unwrap();
+    let controller_account_id = controller_db
+        .upsert_account_identity(1000001, "octo", "token")
+        .await
+        .unwrap();
+    controller_db
+        .upsert_settings(SettingsInput {
+            github_client_id: None,
+            github_client_secret: None,
+            github_token: Some("token".to_string()),
+            active_account_id: Some(controller_account_id),
+            chat_provider: Some("openai-compatible".to_string()),
+            chat_base_url: None,
+            chat_api_key: Some("chat-key".to_string()),
+            chat_model: Some("gpt-4.1-mini".to_string()),
+            embedding_provider: Some("local-fastembed".to_string()),
+            embedding_base_url: None,
+            embedding_api_key: None,
+            embedding_model: Some("intfloat/multilingual-e5-small".to_string()),
+            active_embedding_provider: None,
+            active_embedding_model: None,
+            input_price_per_million: None,
+            output_price_per_million: None,
+        })
+        .await
+        .unwrap();
+    let account_db = Db::in_memory().await.unwrap();
+    let account_id = account_db.upsert_account("octo", "token").await.unwrap();
+    let repository_id = account_db
+        .upsert_repository(sample_repository_input(account_id, 301, "octo", "repo"))
+        .await
+        .unwrap();
+    account_db
+        .upsert_repo_analysis(repository_id, &sample_output("Indexed repository", 90))
+        .await
+        .unwrap();
+    let state = AppState::with_mounted_account(
+        controller_db.clone(),
+        root.join("controller.sqlite").to_string_lossy(),
+        MountedAccountState::new(
+            controller_db.clone(),
+            controller_account_id,
+            account_db.clone(),
+            root.join("accounts/1000001/app.sqlite").to_string_lossy(),
+            root.join("accounts/1000001/vectors").to_string_lossy(),
+        ),
+    );
+
+    let payload = start_embedding_index_build_job_payload_for_state(&state)
+        .await
+        .unwrap();
+
+    assert!(payload.accepted);
+    assert_eq!(payload.status, "running");
+    assert_eq!(
+        payload.job_id,
+        "embedding-index:1:local-fastembed:intfloat__multilingual-e5-small"
+    );
+    let job = account_db
+        .job_by_id(&payload.job_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(job.kind, JobKind::EmbeddingIndex);
+    assert_eq!(job.status, JobStatus::Running);
+    assert_eq!(job.total_count, 1);
 
     let _ = std::fs::remove_dir_all(root);
 }
