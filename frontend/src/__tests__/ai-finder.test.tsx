@@ -129,6 +129,9 @@ test("renders compact reasons and a selected candidate evidence panel", async ()
   });
   expect(await screen.findByText("Semantic match: Rust desktop framework")).toBeInTheDocument();
   expect(screen.getAllByText("Semantic retrieval mode").length).toBeGreaterThan(0);
+  expect(
+    screen.getByText("Current search model: intfloat/multilingual-e5-small"),
+  ).toBeInTheDocument();
   expect(screen.getByRole("heading", { name: "tauri-apps/tauri" })).toBeInTheDocument();
   expect(screen.getByText("description mentions 'desktop'")).toBeInTheDocument();
   expect(screen.getByText("Strong fit for desktop application research.")).toBeInTheDocument();

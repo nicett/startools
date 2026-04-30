@@ -110,6 +110,7 @@ export const resources = {
           basicDescription: "Searching local repository metadata only.",
           semantic: "Semantic retrieval mode",
           semanticDescription: "Using local metadata and semantic retrieval together.",
+          currentModel: "Current search model: {{model}}",
         },
         query: {
           label: "Describe the project you forgot",
@@ -715,6 +716,7 @@ zhFinder["searchMode"] = {
   basicDescription: "\u5f53\u524d\u4ec5\u4f7f\u7528\u672c\u5730\u4ed3\u5e93\u5143\u6570\u636e\u68c0\u7d22\u3002",
   semantic: "\u8bed\u4e49\u68c0\u7d22\u6a21\u5f0f",
   semanticDescription: "\u5f53\u524d\u540c\u65f6\u4f7f\u7528\u672c\u5730\u5143\u6570\u636e\u4e0e\u8bed\u4e49\u68c0\u7d22\u3002",
+  currentModel: "\u5f53\u524d\u5b9e\u9645\u641c\u7d22\u6a21\u578b\uff1a{{model}}",
 };
 zhFinder["query"] = {
   label: "\u63cf\u8ff0\u4f60\u5fd8\u8bb0\u7684\u9879\u76ee",

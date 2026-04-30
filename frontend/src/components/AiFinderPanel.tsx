@@ -297,6 +297,11 @@ function SearchModeBanner({
           model: activeModelLabel ?? "",
         })}
       </p>
+      <p className="mt-1 break-all text-xs text-muted-foreground">
+        {t("finder.searchMode.currentModel", {
+          model: activeModelLabel ?? t("settings.notConfigured"),
+        })}
+      </p>
     </div>
   );
 }
