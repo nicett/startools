@@ -222,6 +222,13 @@ export function SettingsPage({
   const selectedIndexReady = desiredIndex.status === "completed" || desiredIndex.status === "ready";
   const selectedIndexFailed = desiredIndex.status === "failed";
   const selectedIndexMissing = desiredIndex.status === "missing";
+  const desiredSearchModel =
+    settings.embedding_search.desired_model ?? settings.embedding_model ?? t("settings.notConfigured");
+  const actualSearchModel =
+    settings.embedding_search.search_model ??
+    settings.embedding_search.active_model ??
+    settings.active_embedding_model ??
+    t("settings.notConfigured");
   const canSaveAiSettings =
     !isSavingAiSettings &&
     (!embeddingIsLocal || !localEmbeddingSelectionRequiresInstall);
@@ -644,14 +651,36 @@ export function SettingsPage({
             ) : null}
           </div>
 
-          <div className="grid gap-2">
-            <p className="rounded-md border bg-muted/30 px-3 py-2 text-sm text-muted-foreground">
+          <section className="grid gap-3 rounded-md border bg-muted/30 p-3">
+            <h4 className="text-sm font-semibold">{t("settings.embeddingIndexStatusTitle")}</h4>
+            <dl className="grid gap-3 sm:grid-cols-3">
+              <div>
+                <dt className="text-xs text-muted-foreground">
+                  {t("settings.selectedEmbeddingModel")}
+                </dt>
+                <dd className="mt-1 break-all text-sm font-medium">{desiredSearchModel}</dd>
+              </div>
+              <div>
+                <dt className="text-xs text-muted-foreground">{t("settings.actualSearchModel")}</dt>
+                <dd className="mt-1 break-all text-sm font-medium">{actualSearchModel}</dd>
+              </div>
+              <div>
+                <dt className="text-xs text-muted-foreground">{t("settings.selectedModelIndex")}</dt>
+                <dd className="mt-1 break-all text-sm font-medium">
+                  {desiredIndex.status}
+                  {desiredIndex.total_repositories > 0
+                    ? ` ${desiredIndex.indexed_repositories} / ${desiredIndex.total_repositories}`
+                    : ""}
+                </dd>
+              </div>
+            </dl>
+            <p className="text-sm text-muted-foreground">
               {t("settings.currentSearchIndex", {
-                model: settings.embedding_search.search_model ?? t("settings.notConfigured"),
+                model: actualSearchModel,
               })}
             </p>
             {selectedIndexBuilding ? (
-              <p className="rounded-md border bg-muted/30 px-3 py-2 text-sm text-muted-foreground">
+              <p className="text-sm text-muted-foreground">
                 {t("settings.selectedIndexBuilding", {
                   indexed: desiredIndex.indexed_repositories,
                   total: desiredIndex.total_repositories,
@@ -659,7 +688,7 @@ export function SettingsPage({
               </p>
             ) : null}
             {selectedIndexReady ? (
-              <p className="rounded-md border bg-muted/30 px-3 py-2 text-sm text-muted-foreground">
+              <p className="text-sm text-muted-foreground">
                 {t("settings.selectedIndexReady", {
                   indexed: desiredIndex.indexed_repositories,
                   total: desiredIndex.total_repositories,
@@ -674,7 +703,7 @@ export function SettingsPage({
               </p>
             ) : null}
             {selectedIndexMissing ? (
-              <p className="rounded-md border bg-muted/30 px-3 py-2 text-sm text-muted-foreground">
+              <p className="text-sm text-muted-foreground">
                 {t("settings.selectedIndexMissing")}
               </p>
             ) : null}
@@ -702,7 +731,7 @@ export function SettingsPage({
                 ? t("settings.testingChatConnection")
                 : t("settings.testChatConnection")}
             </button>
-          </div>
+          </section>
         </div>
 
         {statusMessage ? <p className="text-sm text-muted-foreground">{statusMessage}</p> : null}

@@ -353,6 +353,12 @@ test("allows choosing another desired model while target index is building", asy
 
   expect(screen.getByRole("combobox", { name: /Embedding provider/i })).toBeEnabled();
   expect(screen.getByRole("combobox", { name: /Local embedding model/i })).toBeEnabled();
+  expect(screen.getByText("Embedding index status")).toBeInTheDocument();
+  expect(screen.getByText("Selected embedding model")).toBeInTheDocument();
+  expect(screen.getByText("Actual search model")).toBeInTheDocument();
+  expect(screen.getByText("Selected model index")).toBeInTheDocument();
+  expect(screen.getAllByText("intfloat/multilingual-e5-base").length).toBeGreaterThan(0);
+  expect(screen.getAllByText("intfloat/multilingual-e5-small").length).toBeGreaterThan(0);
   expect(screen.getByText(/Building selected index: 3 \/ 12/i)).toBeInTheDocument();
   expect(screen.getByText(/Current search index: intfloat\/multilingual-e5-small/i)).toBeInTheDocument();
 });

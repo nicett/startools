@@ -1104,6 +1104,10 @@ enSettings["vectorIndexBuilding"] = "Building vector index: {{indexed}} / {{tota
 enSettings["vectorIndexReady"] = "Vector index ready: {{indexed}} / {{total}}";
 enSettings["vectorIndexMissing"] = "Vector index has not been built for the selected model.";
 enSettings["vectorIndexFailed"] = "Vector index build failed. {{error}}";
+enSettings["embeddingIndexStatusTitle"] = "Embedding index status";
+enSettings["selectedEmbeddingModel"] = "Selected embedding model";
+enSettings["actualSearchModel"] = "Actual search model";
+enSettings["selectedModelIndex"] = "Selected model index";
 enSettings["currentSearchIndex"] = "Current search index: {{model}}";
 enSettings["selectedIndexBuilding"] = "Building selected index: {{indexed}} / {{total}}";
 enSettings["selectedIndexReady"] = "Selected index ready: {{indexed}} / {{total}}";
@@ -1158,6 +1162,10 @@ zhSettings["vectorIndexMissing"] =
   "\u5f53\u524d\u9009\u62e9\u7684\u6a21\u578b\u5c1a\u672a\u6784\u5efa\u5411\u91cf\u7d22\u5f15\u3002";
 zhSettings["vectorIndexFailed"] =
   "\u5411\u91cf\u7d22\u5f15\u6784\u5efa\u5931\u8d25\u3002{{error}}";
+zhSettings["embeddingIndexStatusTitle"] = "\u5411\u91cf\u7d22\u5f15\u72b6\u6001";
+zhSettings["selectedEmbeddingModel"] = "\u5f53\u524d\u9009\u62e9\u6a21\u578b";
+zhSettings["actualSearchModel"] = "\u5b9e\u9645\u641c\u7d22\u6a21\u578b";
+zhSettings["selectedModelIndex"] = "\u5df2\u9009\u6a21\u578b\u7d22\u5f15";
 zhSettings["currentSearchIndex"] = "\u5f53\u524d\u641c\u7d22\u7d22\u5f15\uff1a{{model}}";
 zhSettings["selectedIndexBuilding"] =
   "\u6b63\u5728\u6784\u5efa\u5df2\u9009\u6a21\u578b\u7d22\u5f15\uff1a{{indexed}} / {{total}}";
