@@ -7,10 +7,11 @@ use crate::{
         NoopActivityEventSink,
     },
     error::AppResult,
+    job_events::{JobEventPayload, JobEventSink, NoopJobEventSink},
     search::repository_indexer::enqueue_repository_vector_index_for_model,
     storage::{
         search::{EmbeddingIndexJobInput, EmbeddingIndexJobStatus},
-        Db,
+        Db, JobInput, JobItemInput, JobKind, JobStage, JobStatus, JobUpdateInput,
     },
 };
 
@@ -20,6 +21,147 @@ pub fn embedding_index_job_id(provider: &str, model: &str) -> String {
         sanitized_job_id_part(provider),
         sanitized_job_id_part(model)
     )
+}
+
+pub fn unified_embedding_index_job_id(account_id: i64, provider: &str, model: &str) -> String {
+    format!(
+        "embedding-index:{account_id}:{}:{}",
+        provider.trim().replace('/', "__").replace('\\', "__"),
+        model.trim().replace('/', "__").replace('\\', "__")
+    )
+}
+
+fn unified_embedding_index_item_id(job_id: &str, repo_id: i64) -> String {
+    format!("{job_id}:repo:{repo_id}")
+}
+
+pub async fn start_or_resume_unified_embedding_index_job(
+    db: &Db,
+    account_id: i64,
+    provider: &str,
+    model: &str,
+    embedding_dim: Option<i64>,
+    event_sink: Option<Arc<dyn JobEventSink>>,
+) -> AppResult<bool> {
+    let event_sink: Arc<dyn JobEventSink> =
+        event_sink.unwrap_or_else(|| Arc::new(NoopJobEventSink));
+    let job_id = unified_embedding_index_job_id(account_id, provider, model);
+    let repo_ids = db.repo_ids_requiring_embedding(provider, model).await?;
+
+    db.upsert_job(JobInput {
+        id: job_id.clone(),
+        account_id: Some(account_id),
+        kind: JobKind::EmbeddingIndex,
+        status: if repo_ids.is_empty() {
+            JobStatus::Succeeded
+        } else {
+            JobStatus::Running
+        },
+        stage: if repo_ids.is_empty() {
+            JobStage::EmbeddingReady.as_str().to_string()
+        } else {
+            JobStage::EmbeddingPreparing.as_str().to_string()
+        },
+        title: "Vector index".to_string(),
+        message: Some(format!("Preparing vector index for {model}")),
+        current_count: 0,
+        total_count: repo_ids.len() as i64,
+        failed_count: 0,
+        payload_json: serde_json::json!({
+            "embedding_provider": provider,
+            "embedding_model": model,
+            "embedding_dim": embedding_dim,
+        }),
+        result_json: None,
+        error_message: None,
+    })
+    .await?;
+
+    let existing_targets = db
+        .job_items_for_job(&job_id)
+        .await?
+        .into_iter()
+        .map(|item| item.target_id)
+        .collect::<std::collections::HashSet<_>>();
+
+    for repo_id in repo_ids {
+        let target_id = repo_id.to_string();
+        if existing_targets.contains(&target_id) {
+            continue;
+        }
+        let target_label = db
+            .get_repository(repo_id)
+            .await?
+            .map(|repository| repository.full_name);
+        db.upsert_job_item(JobItemInput {
+            id: unified_embedding_index_item_id(&job_id, repo_id),
+            job_id: job_id.clone(),
+            account_id: Some(account_id),
+            kind: JobKind::EmbeddingIndex,
+            target_type: "repository".to_string(),
+            target_id,
+            target_label,
+            status: JobStatus::Pending,
+            stage: JobStage::EmbeddingPreparing.as_str().to_string(),
+            payload_json: serde_json::json!({
+                "repository_id": repo_id,
+                "embedding_provider": provider,
+                "embedding_model": model,
+                "embedding_dim": embedding_dim,
+            }),
+            result_json: None,
+            error_message: None,
+        })
+        .await?;
+    }
+
+    let counts = db.job_item_counts(&job_id).await?;
+    let is_completed = counts.total_count == 0
+        || (counts.pending_count == 0 && counts.running_count == 0 && counts.failed_count == 0);
+    let status = if is_completed {
+        JobStatus::Succeeded
+    } else {
+        JobStatus::Running
+    };
+    let stage = if is_completed {
+        JobStage::EmbeddingReady
+    } else {
+        JobStage::EmbeddingPreparing
+    };
+    db.update_job(JobUpdateInput {
+        id: job_id.clone(),
+        status,
+        stage: stage.as_str().to_string(),
+        message: Some(format!("Preparing vector index for {model}")),
+        current_count: Some(counts.succeeded_count),
+        total_count: Some(counts.total_count),
+        failed_count: Some(counts.failed_count),
+        result_json: None,
+        error_message: None,
+    })
+    .await?;
+
+    event_sink.emit_job_event(JobEventPayload {
+        job_id,
+        item_id: None,
+        kind: JobKind::EmbeddingIndex.as_str().to_string(),
+        status: status.as_str().to_string(),
+        stage: stage.as_str().to_string(),
+        title: "Vector index".to_string(),
+        message: format!("Preparing vector index for {model}"),
+        current: Some(counts.succeeded_count),
+        total: Some(counts.total_count),
+        failed: Some(counts.failed_count),
+        target_type: None,
+        target_id: None,
+        target_label: None,
+        embedding_provider: Some(provider.to_string()),
+        embedding_model: Some(model.to_string()),
+        error: None,
+        updated_at_ts: now_ts(),
+    });
+
+    Ok(is_completed)
 }
 
 pub async fn start_or_resume_embedding_index_job(

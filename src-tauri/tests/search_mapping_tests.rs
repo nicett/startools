@@ -4,14 +4,16 @@ use startools_lib::activity_events::{
 };
 use startools_lib::ai::RepoAnalysisOutput;
 use startools_lib::domain::TaskKind;
-use startools_lib::search::embedding_index_job::start_or_resume_embedding_index_job;
+use startools_lib::search::embedding_index_job::{
+    start_or_resume_embedding_index_job, start_or_resume_unified_embedding_index_job,
+};
 use startools_lib::search::{VectorDocumentInput, VectorDocumentKind, VectorDocumentRow};
 use startools_lib::storage::search::{
     EmbeddingIndexJobInput, EmbeddingIndexJobRow, EmbeddingIndexJobStatus,
     RepoEmbeddingStatusInput, RepoEmbeddingStatusKind, VectorIndexStateInput, VectorIndexStatus,
     VectorIndexStatusRow,
 };
-use startools_lib::storage::{Db, NewTask, RepositoryInput};
+use startools_lib::storage::{Db, JobKind, JobStatus, NewTask, RepositoryInput};
 use std::sync::{Arc, Mutex};
 
 #[derive(Default)]
@@ -513,6 +515,71 @@ async fn start_or_resume_embedding_index_job_emits_activity_event() {
             && event.stage == ActivityEventStage::EmbeddingGenerating
             && event.total == Some(1)
     }));
+}
+
+#[tokio::test]
+async fn unified_embedding_index_job_creates_items_for_repositories() {
+    let db = Db::in_memory().await.unwrap();
+    let account_id = db.upsert_account("octo", "token").await.unwrap();
+    let first_repo = db
+        .upsert_repository(sample_repository_input(account_id, 201, true))
+        .await
+        .unwrap();
+    db.upsert_repo_analysis(first_repo, &sample_output("First indexed repo"))
+        .await
+        .unwrap();
+    let second_repo = db
+        .upsert_repository(sample_repository_input(account_id, 202, true))
+        .await
+        .unwrap();
+    db.upsert_repo_analysis(second_repo, &sample_output("Second indexed repo"))
+        .await
+        .unwrap();
+
+    let completed = start_or_resume_unified_embedding_index_job(
+        &db,
+        account_id,
+        "local-fastembed",
+        "intfloat/multilingual-e5-base",
+        Some(768),
+        None,
+    )
+    .await
+    .unwrap();
+
+    assert!(!completed);
+    let job_id = "embedding-index:1:local-fastembed:intfloat__multilingual-e5-base";
+    let job = db.job_by_id(job_id).await.unwrap().unwrap();
+    assert_eq!(job.kind, JobKind::EmbeddingIndex);
+    assert_eq!(job.status, JobStatus::Running);
+    assert_eq!(job.total_count, 2);
+
+    let items = db.job_items_for_job(job_id).await.unwrap();
+    assert_eq!(items.len(), 2);
+    assert!(items
+        .iter()
+        .all(|item| item.kind == JobKind::EmbeddingIndex));
+    assert!(items.iter().all(|item| item.status == JobStatus::Pending));
+    assert!(items
+        .iter()
+        .any(|item| item.target_id == first_repo.to_string()));
+    assert!(items
+        .iter()
+        .any(|item| item.target_id == second_repo.to_string()));
+
+    start_or_resume_unified_embedding_index_job(
+        &db,
+        account_id,
+        "local-fastembed",
+        "intfloat/multilingual-e5-base",
+        Some(768),
+        None,
+    )
+    .await
+    .unwrap();
+
+    let items = db.job_items_for_job(job_id).await.unwrap();
+    assert_eq!(items.len(), 2);
 }
 
 #[tokio::test]
