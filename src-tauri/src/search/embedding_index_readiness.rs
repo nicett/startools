@@ -1,7 +1,7 @@
 use crate::{
     error::AppResult,
     storage::{
-        search::{EmbeddingIndexJobStatus, VectorIndexStatus},
+        search::{EmbeddingIndexJobStatus, VectorIndexStateInput, VectorIndexStatus},
         Db,
     },
 };
@@ -43,10 +43,32 @@ pub async fn embedding_index_readiness(
     let counts = account_db
         .embedding_dependency_counts(embedding_provider, embedding_model)
         .await?;
-    let vector_index_status = account_db
+    let mut vector_index_status = account_db
         .vector_index_state(embedding_provider, embedding_model)
         .await?
         .map(|state| state.status);
+
+    if job_completed
+        && !has_pending_or_running_tasks
+        && counts.starred_total > 0
+        && counts.embedded_count == counts.starred_total
+        && counts.ready_to_index_count == 0
+        && counts.waiting_for_analysis_count == 0
+        && counts.failed_count == 0
+        && matches!(vector_index_status, None | Some(VectorIndexStatus::Missing))
+    {
+        account_db
+            .upsert_vector_index_state(VectorIndexStateInput {
+                embedding_provider: embedding_provider.to_string(),
+                embedding_model: embedding_model.to_string(),
+                status: VectorIndexStatus::Ready,
+                total_repositories: counts.starred_total,
+                indexed_repositories: counts.embedded_count,
+                last_error: None,
+            })
+            .await?;
+        vector_index_status = Some(VectorIndexStatus::Ready);
+    }
 
     Ok(EmbeddingIndexReadiness {
         job_completed,
