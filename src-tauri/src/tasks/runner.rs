@@ -15,13 +15,14 @@ use crate::{
     error::{AppError, AppResult},
     github::{GitHubClient, GitHubRepository},
     search::{
-        build_vector_store_from_settings,
+        build_vector_store_from_settings, embedding_index_job::unified_embedding_index_job_id,
         embedding_index_readiness::promote_active_embedding_model_if_strictly_ready,
         repository_indexer::build_repository_vector_index_for_model, VectorStore,
     },
     storage::{
         search::{RepoEmbeddingStatusInput, RepoEmbeddingStatusKind},
-        AppSettings, Db, RepositoryInput, StoredTask,
+        AppSettings, Db, JobItemUpdateInput, JobStage, JobStatus, JobUpdateInput, RepositoryInput,
+        StoredTask,
     },
 };
 
@@ -303,6 +304,13 @@ async fn run_claimed_repository_task_with_settings_db(
                     .await?;
                 db.increment_embedding_index_job_completed(embedding_provider, embedding_model)
                     .await?;
+                update_unified_embedding_job_after_task_success(
+                    db,
+                    &task,
+                    embedding_provider,
+                    embedding_model,
+                )
+                .await?;
                 if !db
                     .has_pending_or_running_vector_index_tasks(embedding_provider, embedding_model)
                     .await?
@@ -357,6 +365,14 @@ async fn run_claimed_repository_task_with_settings_db(
                     .await?;
                 db.mark_embedding_index_job_failed(embedding_provider, embedding_model, &message)
                     .await?;
+                update_unified_embedding_job_after_task_failure(
+                    db,
+                    &task,
+                    embedding_provider,
+                    embedding_model,
+                    &message,
+                )
+                .await?;
                 if let Ok(repo_id) = repository_id_from_task(&task) {
                     db.upsert_repo_embedding_status(RepoEmbeddingStatusInput {
                         repo_id,
@@ -478,6 +494,115 @@ async fn execute_repository_task(
             other
         ))),
     }
+}
+
+async fn update_unified_embedding_job_after_task_success(
+    db: &Db,
+    task: &StoredTask,
+    embedding_provider: &str,
+    embedding_model: &str,
+) -> AppResult<()> {
+    let Some((job_id, item_id)) =
+        unified_embedding_job_and_item_id_for_task(db, task, embedding_provider, embedding_model)
+            .await?
+    else {
+        return Ok(());
+    };
+
+    db.update_job_item(JobItemUpdateInput {
+        id: item_id,
+        status: JobStatus::Succeeded,
+        stage: JobStage::EmbeddingReady.as_str().to_string(),
+        result_json: Some(serde_json::json!({
+            "repository_id": repository_id_from_task(task).ok()
+        })),
+        error_message: None,
+    })
+    .await?;
+
+    refresh_unified_embedding_job_counts(db, &job_id, embedding_model).await
+}
+
+async fn update_unified_embedding_job_after_task_failure(
+    db: &Db,
+    task: &StoredTask,
+    embedding_provider: &str,
+    embedding_model: &str,
+    error_message: &str,
+) -> AppResult<()> {
+    let Some((job_id, item_id)) =
+        unified_embedding_job_and_item_id_for_task(db, task, embedding_provider, embedding_model)
+            .await?
+    else {
+        return Ok(());
+    };
+
+    db.update_job_item(JobItemUpdateInput {
+        id: item_id,
+        status: JobStatus::Failed,
+        stage: JobStage::EmbeddingWritingIndex.as_str().to_string(),
+        result_json: None,
+        error_message: Some(error_message.to_string()),
+    })
+    .await?;
+
+    refresh_unified_embedding_job_counts(db, &job_id, embedding_model).await
+}
+
+async fn unified_embedding_job_and_item_id_for_task(
+    db: &Db,
+    task: &StoredTask,
+    embedding_provider: &str,
+    embedding_model: &str,
+) -> AppResult<Option<(String, String)>> {
+    let repo_id = repository_id_from_task(task)?;
+    let Some(repository) = db.get_repository(repo_id).await? else {
+        return Ok(None);
+    };
+    let job_id =
+        unified_embedding_index_job_id(repository.account_id, embedding_provider, embedding_model);
+    let target_id = repo_id.to_string();
+    let item = db
+        .job_items_for_job(&job_id)
+        .await?
+        .into_iter()
+        .find(|item| item.target_type == "repository" && item.target_id == target_id);
+
+    Ok(item.map(|item| (job_id, item.id)))
+}
+
+async fn refresh_unified_embedding_job_counts(
+    db: &Db,
+    job_id: &str,
+    embedding_model: &str,
+) -> AppResult<()> {
+    let counts = db.job_item_counts(job_id).await?;
+    let status =
+        if counts.failed_count > 0 && counts.pending_count == 0 && counts.running_count == 0 {
+            JobStatus::Failed
+        } else if counts.pending_count == 0 && counts.running_count == 0 {
+            JobStatus::Succeeded
+        } else {
+            JobStatus::Running
+        };
+    let stage = match status {
+        JobStatus::Succeeded => JobStage::EmbeddingReady,
+        JobStatus::Failed => JobStage::EmbeddingWritingIndex,
+        _ => JobStage::EmbeddingGenerating,
+    };
+
+    db.update_job(JobUpdateInput {
+        id: job_id.to_string(),
+        status,
+        stage: stage.as_str().to_string(),
+        message: Some(format!("Building vector index for {embedding_model}")),
+        current_count: Some(counts.succeeded_count),
+        total_count: Some(counts.total_count),
+        failed_count: Some(counts.failed_count),
+        result_json: None,
+        error_message: None,
+    })
+    .await
 }
 
 fn emit_repository_task_event(

@@ -9,12 +9,13 @@ use startools_lib::app_state::AppState;
 use startools_lib::domain::{TaskKind, TaskStatus, UsageRecord};
 use startools_lib::error::{AppError, AppResult};
 use startools_lib::github::{GitHubLicense, GitHubOwner, GitHubRepository};
+use startools_lib::search::embedding_index_job::start_or_resume_unified_embedding_index_job;
 use startools_lib::search::{VectorDocumentKind, VectorSearchHit, VectorStore, VectorUpsert};
 use startools_lib::storage::search::{
     EmbeddingIndexJobInput, EmbeddingIndexJobStatus, RepoEmbeddingStatusKind,
     VectorIndexStateInput, VectorIndexStatus,
 };
-use startools_lib::storage::{Db, NewTask, RepositoryInput, SettingsInput};
+use startools_lib::storage::{Db, JobStatus, NewTask, RepositoryInput, SettingsInput};
 use startools_lib::tasks::runner::{
     run_next_repository_task, run_next_repository_task_with_events,
     run_next_repository_task_with_refresher, RepositoryMetadataRefresher,
@@ -685,6 +686,16 @@ async fn embedding_job_completion_promotes_desired_model_to_active() {
     .await
     .unwrap();
     let repository_id = seed_repo_with_analysis(&db, 246).await;
+    start_or_resume_unified_embedding_index_job(
+        &db,
+        1,
+        "local-fastembed",
+        "intfloat/multilingual-e5-base",
+        Some(768),
+        None,
+    )
+    .await
+    .unwrap();
     db.upsert_vector_index_state(VectorIndexStateInput {
         embedding_provider: "local-fastembed".to_string(),
         embedding_model: "intfloat/multilingual-e5-base".to_string(),
@@ -738,6 +749,20 @@ async fn embedding_job_completion_promotes_desired_model_to_active() {
         .unwrap();
     assert_eq!(job.status, EmbeddingIndexJobStatus::Completed);
     assert_eq!(job.completed_count, 1);
+    let unified_job = db
+        .job_by_id("embedding-index:1:local-fastembed:intfloat__multilingual-e5-base")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(unified_job.status, JobStatus::Succeeded);
+    assert_eq!(unified_job.current_count, 1);
+    assert_eq!(unified_job.total_count, 1);
+    let unified_items = db
+        .job_items_for_job("embedding-index:1:local-fastembed:intfloat__multilingual-e5-base")
+        .await
+        .unwrap();
+    assert_eq!(unified_items.len(), 1);
+    assert_eq!(unified_items[0].status, JobStatus::Succeeded);
     let repo_status = db
         .repo_embedding_status(
             repository_id,
