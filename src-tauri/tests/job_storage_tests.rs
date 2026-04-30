@@ -213,3 +213,58 @@ async fn job_item_storage_round_trips_lifecycle() {
     assert_eq!(counts.succeeded_count, 1);
     assert_eq!(counts.pending_count, 1);
 }
+
+#[tokio::test]
+async fn recover_interrupted_job_items_moves_running_items_back_to_pending() {
+    let db = Db::in_memory().await.unwrap();
+    db.upsert_job(JobInput {
+        id: "embedding-index:1:local-fastembed:intfloat__multilingual-e5-small".to_string(),
+        account_id: Some(1),
+        kind: JobKind::EmbeddingIndex,
+        status: JobStatus::Running,
+        stage: JobStage::EmbeddingGenerating.as_str().to_string(),
+        title: "Vector index".to_string(),
+        message: Some("Generating embeddings".to_string()),
+        current_count: 0,
+        total_count: 1,
+        failed_count: 0,
+        payload_json: serde_json::json!({
+            "embedding_provider": "local-fastembed",
+            "embedding_model": "intfloat/multilingual-e5-small"
+        }),
+        result_json: None,
+        error_message: None,
+    })
+    .await
+    .unwrap();
+    db.upsert_job_item(JobItemInput {
+        id: "embedding-index:1:local-fastembed:intfloat__multilingual-e5-small:repo:7".to_string(),
+        job_id: "embedding-index:1:local-fastembed:intfloat__multilingual-e5-small".to_string(),
+        account_id: Some(1),
+        kind: JobKind::EmbeddingIndex,
+        target_type: "repository".to_string(),
+        target_id: "7".to_string(),
+        target_label: Some("octo/repo".to_string()),
+        status: JobStatus::Running,
+        stage: JobStage::EmbeddingGenerating.as_str().to_string(),
+        payload_json: serde_json::json!({ "repository_id": 7 }),
+        result_json: None,
+        error_message: None,
+    })
+    .await
+    .unwrap();
+
+    let recovered = db
+        .recover_interrupted_job_items(JobKind::EmbeddingIndex)
+        .await
+        .unwrap();
+
+    assert_eq!(recovered, 1);
+    let claimed = db
+        .claim_next_job_item("embedding-index:1:local-fastembed:intfloat__multilingual-e5-small")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(claimed.status, JobStatus::Running);
+    assert_eq!(claimed.target_id, "7");
+}

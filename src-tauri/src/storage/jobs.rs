@@ -591,6 +591,32 @@ impl Db {
         })
     }
 
+    pub async fn recover_interrupted_job_items(&self, kind: JobKind) -> AppResult<u64> {
+        let result = sqlx::query(
+            r#"UPDATE job_items
+            SET status = 'pending',
+                stage = CASE
+                    WHEN kind = 'embedding_index' THEN 'embedding_preparing'
+                    ELSE stage
+                END,
+                updated_at_ts = unixepoch(),
+                finished_at_ts = NULL,
+                error_message = NULL
+            WHERE kind = ?1 AND status = 'running'"#,
+        )
+        .bind(kind.as_str())
+        .execute(self.pool())
+        .await
+        .map_err(|err| {
+            AppError::Storage(format!(
+                "recover interrupted job items for {}: {err}",
+                kind.as_str()
+            ))
+        })?;
+
+        Ok(result.rows_affected())
+    }
+
     async fn job_item_by_id(&self, id: &str) -> AppResult<Option<JobItemRow>> {
         let row = sqlx::query_as::<
             _,

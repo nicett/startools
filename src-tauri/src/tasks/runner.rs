@@ -25,8 +25,8 @@ use crate::{
     },
     storage::{
         search::{RepoEmbeddingStatusInput, RepoEmbeddingStatusKind},
-        AppSettings, Db, JobItemUpdateInput, JobStage, JobStatus, JobUpdateInput, RepositoryInput,
-        StoredTask,
+        AppSettings, Db, JobItemUpdateInput, JobKind, JobStage, JobStatus, JobUpdateInput,
+        RepositoryInput, StoredTask,
     },
 };
 
@@ -139,6 +139,10 @@ pub fn spawn_repository_task_worker(state: AppState) {
 async fn run_repository_task_worker(state: AppState) -> AppResult<()> {
     if let Some(account) = state.mounted_account() {
         recover_tasks(&account.db).await?;
+        account
+            .db
+            .recover_interrupted_job_items(JobKind::EmbeddingIndex)
+            .await?;
     }
 
     loop {
