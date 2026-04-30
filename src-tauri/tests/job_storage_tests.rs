@@ -1,5 +1,6 @@
 use startools_lib::storage::{
-    Db, JobCenterFilter, JobInput, JobKind, JobStage, JobStatus, JobUpdateInput,
+    Db, JobCenterFilter, JobInput, JobItemInput, JobItemUpdateInput, JobKind, JobStage, JobStatus,
+    JobUpdateInput,
 };
 
 #[tokio::test]
@@ -125,4 +126,90 @@ async fn job_storage_round_trips_lifecycle_and_locks() {
         )
         .await
         .unwrap());
+}
+
+#[tokio::test]
+async fn job_item_storage_round_trips_lifecycle() {
+    let db = Db::in_memory().await.unwrap();
+    db.upsert_job(JobInput {
+        id: "embedding-index:1:local-fastembed:intfloat__multilingual-e5-small".to_string(),
+        account_id: Some(1),
+        kind: JobKind::EmbeddingIndex,
+        status: JobStatus::Running,
+        stage: JobStage::EmbeddingPreparing.as_str().to_string(),
+        title: "Vector index".to_string(),
+        message: Some("Preparing vector index".to_string()),
+        current_count: 0,
+        total_count: 2,
+        failed_count: 0,
+        payload_json: serde_json::json!({
+            "embedding_provider": "local-fastembed",
+            "embedding_model": "intfloat/multilingual-e5-small"
+        }),
+        result_json: None,
+        error_message: None,
+    })
+    .await
+    .unwrap();
+
+    for repo_id in [7, 8] {
+        db.upsert_job_item(JobItemInput {
+            id: format!(
+                "embedding-index:1:local-fastembed:intfloat__multilingual-e5-small:repo:{repo_id}"
+            ),
+            job_id: "embedding-index:1:local-fastembed:intfloat__multilingual-e5-small".to_string(),
+            account_id: Some(1),
+            kind: JobKind::EmbeddingIndex,
+            target_type: "repository".to_string(),
+            target_id: repo_id.to_string(),
+            target_label: Some(format!("octo/repo-{repo_id}")),
+            status: JobStatus::Pending,
+            stage: JobStage::EmbeddingPreparing.as_str().to_string(),
+            payload_json: serde_json::json!({ "repository_id": repo_id }),
+            result_json: None,
+            error_message: None,
+        })
+        .await
+        .unwrap();
+    }
+
+    let counts = db
+        .job_item_counts("embedding-index:1:local-fastembed:intfloat__multilingual-e5-small")
+        .await
+        .unwrap();
+    assert_eq!(counts.total_count, 2);
+    assert_eq!(counts.pending_count, 2);
+
+    let claimed = db
+        .claim_next_job_item("embedding-index:1:local-fastembed:intfloat__multilingual-e5-small")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(claimed.status, JobStatus::Running);
+    assert_eq!(claimed.target_type, "repository");
+
+    db.update_job_item(JobItemUpdateInput {
+        id: claimed.id.clone(),
+        status: JobStatus::Succeeded,
+        stage: JobStage::EmbeddingReady.as_str().to_string(),
+        result_json: Some(serde_json::json!({ "vector_doc_id": "doc-1" })),
+        error_message: None,
+    })
+    .await
+    .unwrap();
+
+    let items = db
+        .job_items_for_job("embedding-index:1:local-fastembed:intfloat__multilingual-e5-small")
+        .await
+        .unwrap();
+    assert_eq!(items.len(), 2);
+    assert!(items.iter().any(|item| item.status == JobStatus::Succeeded));
+    assert!(items.iter().any(|item| item.status == JobStatus::Pending));
+
+    let counts = db
+        .job_item_counts("embedding-index:1:local-fastembed:intfloat__multilingual-e5-small")
+        .await
+        .unwrap();
+    assert_eq!(counts.succeeded_count, 1);
+    assert_eq!(counts.pending_count, 1);
 }

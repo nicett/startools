@@ -54,6 +54,10 @@ pub enum JobStage {
     ModelDownloadStarting,
     ModelDownloadDownloading,
     ModelDownloadFinished,
+    EmbeddingPreparing,
+    EmbeddingGenerating,
+    EmbeddingWritingIndex,
+    EmbeddingReady,
 }
 
 impl JobStage {
@@ -62,6 +66,10 @@ impl JobStage {
             Self::ModelDownloadStarting => "model_download_starting",
             Self::ModelDownloadDownloading => "model_download_downloading",
             Self::ModelDownloadFinished => "model_download_finished",
+            Self::EmbeddingPreparing => "embedding_preparing",
+            Self::EmbeddingGenerating => "embedding_generating",
+            Self::EmbeddingWritingIndex => "embedding_writing_index",
+            Self::EmbeddingReady => "embedding_ready",
         }
     }
 }
@@ -117,6 +125,55 @@ pub struct JobRow {
     pub failed_count: i64,
     pub error_message: Option<String>,
     pub updated_at_ts: i64,
+}
+
+#[derive(Debug, Clone)]
+pub struct JobItemInput {
+    pub id: String,
+    pub job_id: String,
+    pub account_id: Option<i64>,
+    pub kind: JobKind,
+    pub target_type: String,
+    pub target_id: String,
+    pub target_label: Option<String>,
+    pub status: JobStatus,
+    pub stage: String,
+    pub payload_json: Value,
+    pub result_json: Option<Value>,
+    pub error_message: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct JobItemUpdateInput {
+    pub id: String,
+    pub status: JobStatus,
+    pub stage: String,
+    pub result_json: Option<Value>,
+    pub error_message: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct JobItemRow {
+    pub id: String,
+    pub job_id: String,
+    pub account_id: Option<i64>,
+    pub kind: JobKind,
+    pub target_type: String,
+    pub target_id: String,
+    pub target_label: Option<String>,
+    pub status: JobStatus,
+    pub stage: String,
+    pub error_message: Option<String>,
+    pub updated_at_ts: i64,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct JobItemCounts {
+    pub total_count: i64,
+    pub pending_count: i64,
+    pub running_count: i64,
+    pub succeeded_count: i64,
+    pub failed_count: i64,
 }
 
 impl Db {
@@ -331,6 +388,279 @@ impl Db {
             .map_err(|err| AppError::Storage(format!("release job lock {lock_key}: {err}")))?;
         Ok(())
     }
+
+    pub async fn upsert_job_item(&self, input: JobItemInput) -> AppResult<JobItemRow> {
+        let payload_json = serde_json::to_string(&input.payload_json)
+            .map_err(|err| AppError::Storage(format!("serialize job item payload: {err}")))?;
+        let result_json = input
+            .result_json
+            .as_ref()
+            .map(serde_json::to_string)
+            .transpose()
+            .map_err(|err| AppError::Storage(format!("serialize job item result: {err}")))?;
+
+        sqlx::query(
+            r#"INSERT INTO job_items (
+                id, job_id, account_id, kind, target_type, target_id, target_label,
+                status, stage, payload_json, result_json, error_message,
+                started_at_ts, finished_at_ts
+            )
+            VALUES (
+                ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12,
+                CASE WHEN ?8 = 'running' THEN unixepoch() ELSE NULL END,
+                CASE WHEN ?8 IN ('succeeded', 'failed', 'cancelled') THEN unixepoch() ELSE NULL END
+            )
+            ON CONFLICT(job_id, target_type, target_id) DO UPDATE SET
+                account_id = excluded.account_id,
+                kind = excluded.kind,
+                target_label = excluded.target_label,
+                status = excluded.status,
+                stage = excluded.stage,
+                payload_json = excluded.payload_json,
+                result_json = excluded.result_json,
+                error_message = excluded.error_message,
+                updated_at_ts = unixepoch(),
+                started_at_ts = CASE
+                    WHEN excluded.status = 'running' AND job_items.started_at_ts IS NULL THEN unixepoch()
+                    ELSE job_items.started_at_ts
+                END,
+                finished_at_ts = CASE
+                    WHEN excluded.status IN ('succeeded', 'failed', 'cancelled') THEN unixepoch()
+                    ELSE NULL
+                END"#,
+        )
+        .bind(&input.id)
+        .bind(&input.job_id)
+        .bind(input.account_id)
+        .bind(input.kind.as_str())
+        .bind(&input.target_type)
+        .bind(&input.target_id)
+        .bind(&input.target_label)
+        .bind(input.status.as_str())
+        .bind(&input.stage)
+        .bind(payload_json)
+        .bind(result_json)
+        .bind(&input.error_message)
+        .execute(self.pool())
+        .await
+        .map_err(|err| AppError::Storage(format!("upsert job item {}: {err}", input.id)))?;
+
+        self.job_item_by_unique_target(&input.job_id, &input.target_type, &input.target_id)
+            .await?
+            .ok_or_else(|| AppError::Storage(format!("job item {} was not saved", input.id)))
+    }
+
+    pub async fn job_items_for_job(&self, job_id: &str) -> AppResult<Vec<JobItemRow>> {
+        sqlx::query_as::<
+            _,
+            (
+                String,
+                String,
+                Option<i64>,
+                String,
+                String,
+                String,
+                Option<String>,
+                String,
+                String,
+                Option<String>,
+                i64,
+            ),
+        >(
+            r#"SELECT id, job_id, account_id, kind, target_type, target_id, target_label,
+                status, stage, error_message, updated_at_ts
+            FROM job_items
+            WHERE job_id = ?1
+            ORDER BY created_at_ts ASC, id ASC"#,
+        )
+        .bind(job_id)
+        .fetch_all(self.pool())
+        .await
+        .map_err(|err| AppError::Storage(format!("load job items for {job_id}: {err}")))?
+        .into_iter()
+        .map(job_item_row_from_tuple)
+        .collect()
+    }
+
+    pub async fn claim_next_job_item(&self, job_id: &str) -> AppResult<Option<JobItemRow>> {
+        let mut tx = self.pool().begin().await.map_err(|err| {
+            AppError::Storage(format!(
+                "begin claim job item transaction for {job_id}: {err}"
+            ))
+        })?;
+        let row = sqlx::query_as::<_, (String,)>(
+            r#"SELECT id
+            FROM job_items
+            WHERE job_id = ?1 AND status = 'pending'
+            ORDER BY created_at_ts ASC, id ASC
+            LIMIT 1"#,
+        )
+        .bind(job_id)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(|err| AppError::Storage(format!("find pending job item for {job_id}: {err}")))?;
+
+        let Some((item_id,)) = row else {
+            tx.commit().await.map_err(|err| {
+                AppError::Storage(format!("commit empty claim job item for {job_id}: {err}"))
+            })?;
+            return Ok(None);
+        };
+
+        sqlx::query(
+            r#"UPDATE job_items
+            SET status = 'running',
+                updated_at_ts = unixepoch(),
+                started_at_ts = COALESCE(started_at_ts, unixepoch()),
+                finished_at_ts = NULL
+            WHERE id = ?1 AND status = 'pending'"#,
+        )
+        .bind(&item_id)
+        .execute(&mut *tx)
+        .await
+        .map_err(|err| AppError::Storage(format!("claim job item {item_id}: {err}")))?;
+
+        tx.commit().await.map_err(|err| {
+            AppError::Storage(format!(
+                "commit claim job item transaction for {item_id}: {err}"
+            ))
+        })?;
+
+        self.job_item_by_id(&item_id).await
+    }
+
+    pub async fn update_job_item(&self, input: JobItemUpdateInput) -> AppResult<()> {
+        let result_json = input
+            .result_json
+            .as_ref()
+            .map(serde_json::to_string)
+            .transpose()
+            .map_err(|err| AppError::Storage(format!("serialize job item result: {err}")))?;
+
+        sqlx::query(
+            r#"UPDATE job_items
+            SET status = ?2,
+                stage = ?3,
+                result_json = COALESCE(?4, result_json),
+                error_message = ?5,
+                updated_at_ts = unixepoch(),
+                started_at_ts = CASE
+                    WHEN ?2 = 'running' AND started_at_ts IS NULL THEN unixepoch()
+                    ELSE started_at_ts
+                END,
+                finished_at_ts = CASE
+                    WHEN ?2 IN ('succeeded', 'failed', 'cancelled') THEN unixepoch()
+                    ELSE finished_at_ts
+                END
+            WHERE id = ?1"#,
+        )
+        .bind(&input.id)
+        .bind(input.status.as_str())
+        .bind(&input.stage)
+        .bind(result_json)
+        .bind(&input.error_message)
+        .execute(self.pool())
+        .await
+        .map_err(|err| AppError::Storage(format!("update job item {}: {err}", input.id)))?;
+
+        Ok(())
+    }
+
+    pub async fn job_item_counts(&self, job_id: &str) -> AppResult<JobItemCounts> {
+        let row = sqlx::query_as::<_, (i64, i64, i64, i64, i64)>(
+            r#"SELECT
+                COUNT(*) AS total_count,
+                COALESCE(SUM(CASE WHEN status = 'pending' THEN 1 ELSE 0 END), 0) AS pending_count,
+                COALESCE(SUM(CASE WHEN status = 'running' THEN 1 ELSE 0 END), 0) AS running_count,
+                COALESCE(SUM(CASE WHEN status = 'succeeded' THEN 1 ELSE 0 END), 0) AS succeeded_count,
+                COALESCE(SUM(CASE WHEN status = 'failed' THEN 1 ELSE 0 END), 0) AS failed_count
+            FROM job_items
+            WHERE job_id = ?1"#,
+        )
+        .bind(job_id)
+        .fetch_one(self.pool())
+        .await
+        .map_err(|err| AppError::Storage(format!("count job items for {job_id}: {err}")))?;
+
+        Ok(JobItemCounts {
+            total_count: row.0,
+            pending_count: row.1,
+            running_count: row.2,
+            succeeded_count: row.3,
+            failed_count: row.4,
+        })
+    }
+
+    async fn job_item_by_id(&self, id: &str) -> AppResult<Option<JobItemRow>> {
+        let row = sqlx::query_as::<
+            _,
+            (
+                String,
+                String,
+                Option<i64>,
+                String,
+                String,
+                String,
+                Option<String>,
+                String,
+                String,
+                Option<String>,
+                i64,
+            ),
+        >(
+            r#"SELECT id, job_id, account_id, kind, target_type, target_id, target_label,
+                status, stage, error_message, updated_at_ts
+            FROM job_items
+            WHERE id = ?1"#,
+        )
+        .bind(id)
+        .fetch_optional(self.pool())
+        .await
+        .map_err(|err| AppError::Storage(format!("load job item {id}: {err}")))?;
+
+        row.map(job_item_row_from_tuple).transpose()
+    }
+
+    async fn job_item_by_unique_target(
+        &self,
+        job_id: &str,
+        target_type: &str,
+        target_id: &str,
+    ) -> AppResult<Option<JobItemRow>> {
+        let row = sqlx::query_as::<
+            _,
+            (
+                String,
+                String,
+                Option<i64>,
+                String,
+                String,
+                String,
+                Option<String>,
+                String,
+                String,
+                Option<String>,
+                i64,
+            ),
+        >(
+            r#"SELECT id, job_id, account_id, kind, target_type, target_id, target_label,
+                status, stage, error_message, updated_at_ts
+            FROM job_items
+            WHERE job_id = ?1 AND target_type = ?2 AND target_id = ?3"#,
+        )
+        .bind(job_id)
+        .bind(target_type)
+        .bind(target_id)
+        .fetch_optional(self.pool())
+        .await
+        .map_err(|err| {
+            AppError::Storage(format!(
+                "load job item for {job_id}:{target_type}:{target_id}: {err}"
+            ))
+        })?;
+
+        row.map(job_item_row_from_tuple).transpose()
+    }
 }
 
 fn parse_job_kind(value: &str) -> AppResult<JobKind> {
@@ -385,5 +715,35 @@ fn job_row_from_tuple(
         failed_count: row.9,
         error_message: row.10,
         updated_at_ts: row.11,
+    })
+}
+
+fn job_item_row_from_tuple(
+    row: (
+        String,
+        String,
+        Option<i64>,
+        String,
+        String,
+        String,
+        Option<String>,
+        String,
+        String,
+        Option<String>,
+        i64,
+    ),
+) -> AppResult<JobItemRow> {
+    Ok(JobItemRow {
+        id: row.0,
+        job_id: row.1,
+        account_id: row.2,
+        kind: parse_job_kind(&row.3)?,
+        target_type: row.4,
+        target_id: row.5,
+        target_label: row.6,
+        status: parse_job_status(&row.7)?,
+        stage: row.8,
+        error_message: row.9,
+        updated_at_ts: row.10,
     })
 }

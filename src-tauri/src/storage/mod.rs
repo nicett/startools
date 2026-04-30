@@ -18,7 +18,10 @@ use sqlx::{
 
 use crate::error::{AppError, AppResult};
 
-pub use jobs::{JobCenterFilter, JobInput, JobKind, JobRow, JobStage, JobStatus, JobUpdateInput};
+pub use jobs::{
+    JobCenterFilter, JobInput, JobItemCounts, JobItemInput, JobItemRow, JobItemUpdateInput,
+    JobKind, JobRow, JobStage, JobStatus, JobUpdateInput,
+};
 pub use repositories::RepositoryInput;
 pub use settings::{AppSettings, SettingsInput};
 pub use sync_runs::{
