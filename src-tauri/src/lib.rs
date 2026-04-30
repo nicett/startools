@@ -140,6 +140,7 @@ pub fn run() {
             commands::sync_github_stars,
             commands::test_chat_model,
             commands::install_local_embedding_model,
+            commands::start_model_download,
             commands::delete_local_embedding_model,
             commands::analyze_repository,
             commands::open_external_url,

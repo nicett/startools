@@ -6,13 +6,13 @@ use startools_lib::commands::{
     load_settings_payload_with_storage_paths_and_local_embedding_data_dir,
     run_ai_finder_command_payload_for_state, save_settings_payload_for_state,
     save_settings_payload_with_storage_paths_and_local_embedding_data_dir,
-    AiFinderCandidatePayload, AiFinderInput, AiFinderPayload, AiFinderReasonGroupPayload,
-    AnalyzeRepositoryPayload, ChatTestPayload, DashboardPayload, JobCenterInput,
-    LocalEmbeddingModelInstallProgressPayload, LocalEmbeddingModelPayload,
-    LocalEmbeddingModelsPayload, RepositoryDetailPayload, RepositoryListInput,
-    RepositoryListItemPayload, RepositoryListPayload, SettingsPayload, SyncCenterPayload,
-    SyncRequestPayload, TaskCenterInput, TaskCenterItemPayload, TaskCenterOverviewPayload,
-    TaskCenterPayload,
+    start_model_download_payload_with_installer_for_test, AiFinderCandidatePayload, AiFinderInput,
+    AiFinderPayload, AiFinderReasonGroupPayload, AnalyzeRepositoryPayload, ChatTestPayload,
+    DashboardPayload, JobCenterInput, LocalEmbeddingModelInstallProgressPayload,
+    LocalEmbeddingModelPayload, LocalEmbeddingModelsPayload, RepositoryDetailPayload,
+    RepositoryListInput, RepositoryListItemPayload, RepositoryListPayload, SettingsPayload,
+    SyncCenterPayload, SyncRequestPayload, TaskCenterInput, TaskCenterItemPayload,
+    TaskCenterOverviewPayload, TaskCenterPayload,
 };
 use startools_lib::domain::TaskKind;
 use startools_lib::search::ai_finder::run_ai_finder_payload;
@@ -286,6 +286,48 @@ async fn job_center_payload_serializes_expected_keys() {
     assert_eq!(json["items"][0]["status"], "running");
     assert_eq!(json["items"][0]["progress"]["completed"], 50);
     assert_eq!(json["items"][0]["progress"]["total"], 100);
+}
+
+#[tokio::test]
+async fn start_model_download_returns_job_before_installer_finishes() {
+    let root = unique_temp_path("start-model-download-job");
+    let state = AppState::controller_only(
+        Db::controller_in_memory().await.unwrap(),
+        root.join("controller.sqlite")
+            .to_string_lossy()
+            .into_owned(),
+    )
+    .with_local_embedding_data_dir(root.join("startools-data"));
+
+    write_runtime_catalog(
+        &root.join("startools-data"),
+        r#"{"models":[{"id":"intfloat/multilingual-e5-small","label":"Small","recommended":true}]}"#,
+    );
+
+    let payload = start_model_download_payload_with_installer_for_test(
+        &state,
+        "intfloat/multilingual-e5-small",
+        |_model_id, _data_dir, _cache_dir| async move {
+            tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+            Ok(())
+        },
+    )
+    .await
+    .unwrap();
+
+    assert!(payload.accepted);
+    assert_eq!(payload.status, "running");
+    assert!(payload.job_id.contains("model-download"));
+
+    let job = state
+        .controller_db
+        .job_by_id(&payload.job_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(job.status, JobStatus::Running);
+
+    let _ = std::fs::remove_dir_all(root);
 }
 
 #[tokio::test]

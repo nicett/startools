@@ -19,6 +19,22 @@ async fn migrations_create_unified_job_tables() {
 }
 
 #[tokio::test]
+async fn controller_migrations_create_unified_job_tables() {
+    let db = Db::controller_in_memory().await.unwrap();
+
+    for table_name in ["jobs", "job_items", "job_locks", "job_events"] {
+        let count: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = ?1",
+        )
+        .bind(table_name)
+        .fetch_one(db.pool())
+        .await
+        .unwrap();
+        assert_eq!(count, 1, "{table_name} table should exist");
+    }
+}
+
+#[tokio::test]
 async fn job_storage_round_trips_lifecycle_and_locks() {
     let db = Db::in_memory().await.unwrap();
 
