@@ -85,6 +85,25 @@ test("prefers job center progress over legacy activity payload", () => {
   expect(screen.queryByText("0 / 706")).not.toBeInTheDocument();
 });
 
+test("does not fall back to legacy activity when loaded job center is idle", () => {
+  render(
+    <ActivityIndicator
+      jobPayload={{
+        overview: {
+          running_count: 0,
+          failed_count: 0,
+          completed_recent_count: 3,
+        },
+        items: [],
+      }}
+      payload={payload}
+      onOpenActivityCenter={vi.fn()}
+    />,
+  );
+
+  expect(screen.queryByRole("button", { name: /background activity/i })).not.toBeInTheDocument();
+});
+
 test("renders failed job state without showing completed progress", () => {
   render(
     <ActivityIndicator

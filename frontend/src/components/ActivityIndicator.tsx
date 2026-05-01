@@ -27,7 +27,10 @@ export function ActivityIndicator({
   onOpenActivityCenter,
 }: ActivityIndicatorProps) {
   const { t } = useTranslation();
-  const indicator = indicatorStateFromJobCenter(jobPayload) ?? indicatorStateFromActivity(payload);
+  const indicator =
+    jobPayload !== undefined && jobPayload !== null
+      ? indicatorStateFromJobCenter(jobPayload)
+      : indicatorStateFromActivity(payload);
   if (!indicator || (indicator.activeCount === 0 && indicator.failedCount === 0)) {
     return null;
   }

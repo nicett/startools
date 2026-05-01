@@ -121,6 +121,28 @@ test("prefers job center items over legacy activity items", () => {
   expect(screen.queryByText("0 / 706")).not.toBeInTheDocument();
 });
 
+test("does not show legacy task items when loaded job center is idle", () => {
+  render(
+    <ActivityDrawer
+      open
+      jobPayload={{
+        overview: {
+          running_count: 0,
+          failed_count: 0,
+          completed_recent_count: 3,
+        },
+        items: [],
+      }}
+      payload={payload}
+      onClose={vi.fn()}
+      onNavigate={vi.fn()}
+    />,
+  );
+
+  expect(screen.queryByText(/Waiting for repository analysis/i)).not.toBeInTheDocument();
+  expect(screen.getByText(/Current search index/i)).toBeInTheDocument();
+});
+
 test("renders sync star jobs with localized kind label", () => {
   render(
     <ActivityDrawer

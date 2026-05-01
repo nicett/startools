@@ -31,7 +31,8 @@ export function ActivityDrawer({
     return null;
   }
   const jobItems = visibleJobItems(jobPayload);
-  const shouldShowLegacyItems = jobItems.length === 0;
+  const hasLoadedJobCenter = jobPayload !== undefined && jobPayload !== null;
+  const shouldShowLegacyItems = !hasLoadedJobCenter && jobItems.length === 0;
   const updatedAt = jobPayload?.items[0]?.updated_at_ts ?? payload?.updated_at_ts ?? null;
 
   return (
