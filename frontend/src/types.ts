@@ -509,6 +509,7 @@ export interface SyncCenterPayload {
 export interface SyncRequestPayload {
   accepted: boolean;
   current_run_id: number | null;
+  job_id: string | null;
   message: string;
 }
 

@@ -276,6 +276,7 @@ pub struct SyncCenterPayload {
 pub struct SyncRequestPayload {
     pub accepted: bool,
     pub current_run_id: Option<i64>,
+    pub job_id: Option<String>,
     pub message: String,
 }
 
@@ -2395,6 +2396,7 @@ fn sync_request_payload_from_result(result: SyncRequestResult) -> SyncRequestPay
     SyncRequestPayload {
         accepted: result.accepted,
         current_run_id: result.current_run_id,
+        job_id: result.current_run_id.map(crate::activity_events::sync_job_id),
         message: result.message,
     }
 }
@@ -3251,6 +3253,7 @@ mod tests {
 
         assert!(!payload.accepted);
         assert_eq!(payload.current_run_id, Some(42));
+        assert_eq!(payload.job_id.as_deref(), Some("sync:42"));
         assert_eq!(payload.message, "Sync is already running");
     }
 

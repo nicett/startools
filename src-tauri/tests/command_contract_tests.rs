@@ -708,12 +708,14 @@ fn sync_request_payload_serializes_singleton_response() {
     let payload = SyncRequestPayload {
         accepted: false,
         current_run_id: Some(42),
+        job_id: Some("sync:42".to_string()),
         message: "Sync is already running".to_string(),
     };
 
     let json = serde_json::to_value(payload).unwrap();
     assert_eq!(json["accepted"], false);
     assert_eq!(json["current_run_id"], 42);
+    assert_eq!(json["job_id"], "sync:42");
     assert_eq!(json["message"], "Sync is already running");
 }
 

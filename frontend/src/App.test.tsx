@@ -437,6 +437,7 @@ describe("App home shell", () => {
     apiMocks.requestGitHubStarSync.mockResolvedValue({
       accepted: true,
       current_run_id: 10,
+      job_id: "sync:10",
       message: "Sync started",
     } satisfies SyncRequestPayload);
     apiMocks.signOutCurrentAccount.mockResolvedValue(disconnectedSettings);
@@ -1184,6 +1185,7 @@ describe("App home shell", () => {
     apiMocks.requestGitHubStarSync.mockResolvedValue({
       accepted: true,
       current_run_id: 10,
+      job_id: "sync:10",
       message: "Sync started",
     });
 
