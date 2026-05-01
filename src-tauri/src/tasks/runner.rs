@@ -78,6 +78,16 @@ pub async fn recover_tasks(db: &Db) -> AppResult<u64> {
     db.recover_interrupted_tasks().await
 }
 
+pub async fn recover_repository_job_items(db: &Db) -> AppResult<u64> {
+    let embedding = db
+        .recover_interrupted_job_items(JobKind::EmbeddingIndex)
+        .await?;
+    let repository_analysis = db
+        .recover_interrupted_job_items(JobKind::RepositoryAnalysis)
+        .await?;
+    Ok(embedding + repository_analysis)
+}
+
 pub async fn run_next_repository_task(
     db: &Db,
     analyzer: Option<&dyn RepoAnalyzer>,
@@ -165,10 +175,7 @@ pub fn spawn_repository_task_worker(state: AppState) {
 async fn run_repository_task_worker(state: AppState) -> AppResult<()> {
     if let Some(account) = state.mounted_account() {
         recover_tasks(&account.db).await?;
-        account
-            .db
-            .recover_interrupted_job_items(JobKind::EmbeddingIndex)
-            .await?;
+        recover_repository_job_items(&account.db).await?;
     }
 
     loop {

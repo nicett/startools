@@ -20,9 +20,9 @@ use startools_lib::storage::{
     Db, JobInput, JobItemInput, JobKind, JobStatus, NewTask, RepositoryInput, SettingsInput,
 };
 use startools_lib::tasks::runner::{
-    run_next_repository_task, run_next_repository_task_with_activity_and_job_events,
-    run_next_repository_task_with_events, run_next_repository_task_with_refresher,
-    RepositoryMetadataRefresher,
+    recover_repository_job_items, run_next_repository_task,
+    run_next_repository_task_with_activity_and_job_events, run_next_repository_task_with_events,
+    run_next_repository_task_with_refresher, RepositoryMetadataRefresher,
 };
 use std::sync::{Arc, Mutex};
 
@@ -552,6 +552,52 @@ async fn run_next_repository_task_emits_repository_analysis_job_events() {
     assert_eq!(events[1].stage, "analysis_ready");
     assert_eq!(events[1].current, Some(1));
     assert_eq!(events[1].total, Some(1));
+}
+
+#[tokio::test]
+async fn recover_repository_job_items_resets_interrupted_repository_analysis_items() {
+    let db = Db::in_memory().await.unwrap();
+    let repository_id = seed_repo(&db, 244).await;
+    let job_id = "repository-analysis:1";
+    db.upsert_job(JobInput {
+        id: job_id.to_string(),
+        account_id: Some(1),
+        kind: JobKind::RepositoryAnalysis,
+        status: JobStatus::Running,
+        stage: "analysis_running_llm".to_string(),
+        title: "Repository analysis".to_string(),
+        message: Some("Analyzing repositories".to_string()),
+        current_count: 0,
+        total_count: 1,
+        failed_count: 0,
+        payload_json: json!({ "account_id": 1 }),
+        result_json: None,
+        error_message: None,
+    })
+    .await
+    .unwrap();
+    db.upsert_job_item(JobItemInput {
+        id: format!("{job_id}:repo:{repository_id}"),
+        job_id: job_id.to_string(),
+        account_id: Some(1),
+        kind: JobKind::RepositoryAnalysis,
+        target_type: "repository".to_string(),
+        target_id: repository_id.to_string(),
+        target_label: Some("tauri-apps/tauri".to_string()),
+        status: JobStatus::Running,
+        stage: "analysis_running_llm".to_string(),
+        payload_json: json!({ "repository_id": repository_id }),
+        result_json: None,
+        error_message: None,
+    })
+    .await
+    .unwrap();
+
+    let recovered = recover_repository_job_items(&db).await.unwrap();
+
+    assert_eq!(recovered, 1);
+    let items = db.job_items_for_job(job_id).await.unwrap();
+    assert_eq!(items[0].status, JobStatus::Pending);
 }
 
 #[tokio::test]
