@@ -1950,16 +1950,22 @@ fn job_status_sort_rank(status: JobStatus) -> i32 {
     }
 }
 
-async fn clear_failed_repository_tasks_payload_for_state(
+pub async fn clear_failed_repository_tasks_payload_for_state(
     state: &AppState,
 ) -> AppResult<TaskMaintenancePayload> {
     let account = mounted_account(state)
         .ok_or_else(|| AppError::Config("GitHub account is not configured".to_string()))?;
-    let affected_count = account
+    let task_count = account
         .db
         .clear_failed_repository_tasks(account.account_id)
         .await?;
-    Ok(TaskMaintenancePayload { affected_count })
+    let job_count = account
+        .db
+        .cancel_failed_jobs("cleared_failed", "Cleared failed background job")
+        .await?;
+    Ok(TaskMaintenancePayload {
+        affected_count: task_count + job_count,
+    })
 }
 
 async fn retry_failed_repository_tasks_payload_for_state(
@@ -2396,7 +2402,9 @@ fn sync_request_payload_from_result(result: SyncRequestResult) -> SyncRequestPay
     SyncRequestPayload {
         accepted: result.accepted,
         current_run_id: result.current_run_id,
-        job_id: result.current_run_id.map(crate::activity_events::sync_job_id),
+        job_id: result
+            .current_run_id
+            .map(crate::activity_events::sync_job_id),
         message: result.message,
     }
 }

@@ -1,8 +1,9 @@
 use startools_lib::app_state::{resolve_account_storage_paths, AppState, MountedAccountState};
 use startools_lib::commands::{
-    analyze_repository_payload, get_job_center_payload_for_state, get_repository_detail_payload,
-    get_task_center_payload, list_repositories_payload, load_dashboard_payload,
-    load_settings_payload, load_settings_payload_with_storage_paths,
+    analyze_repository_payload, clear_failed_repository_tasks_payload_for_state,
+    get_job_center_payload_for_state, get_repository_detail_payload, get_task_center_payload,
+    list_repositories_payload, load_dashboard_payload, load_settings_payload,
+    load_settings_payload_with_storage_paths,
     load_settings_payload_with_storage_paths_and_local_embedding_data_dir,
     run_ai_finder_command_payload_for_state, save_settings_payload_for_state,
     save_settings_payload_with_storage_paths_and_local_embedding_data_dir,
@@ -353,6 +354,53 @@ async fn job_center_payload_includes_mounted_account_jobs() {
         .collect::<Vec<_>>();
     assert!(job_ids.contains(&"model-download:intfloat__multilingual-e5-small"));
     assert!(job_ids.contains(&"repository-analysis:1"));
+}
+
+#[tokio::test]
+async fn clear_failed_repository_tasks_also_clears_failed_account_jobs() {
+    let controller_db = Db::in_memory().await.unwrap();
+    let account_db = Db::in_memory().await.unwrap();
+    account_db
+        .upsert_job(JobInput {
+            id: "repository-analysis:1".to_string(),
+            account_id: Some(1),
+            kind: JobKind::RepositoryAnalysis,
+            status: JobStatus::Failed,
+            stage: "analysis_failed".to_string(),
+            title: "Repository analysis".to_string(),
+            message: Some("Repository analysis failed".to_string()),
+            current_count: 0,
+            total_count: 1,
+            failed_count: 1,
+            payload_json: serde_json::json!({"account_id":1}),
+            result_json: None,
+            error_message: Some("llm failed".to_string()),
+        })
+        .await
+        .unwrap();
+    let state = AppState::with_mounted_account(
+        controller_db,
+        "controller.sqlite".to_string(),
+        MountedAccountState::new(
+            account_db.clone(),
+            1,
+            account_db.clone(),
+            "account.sqlite".to_string(),
+            "vectors".to_string(),
+        ),
+    );
+
+    let payload = clear_failed_repository_tasks_payload_for_state(&state)
+        .await
+        .unwrap();
+
+    assert_eq!(payload.affected_count, 1);
+    let job = account_db
+        .job_by_id("repository-analysis:1")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(job.status, JobStatus::Cancelled);
 }
 
 #[tokio::test]
