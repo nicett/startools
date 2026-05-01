@@ -7,6 +7,7 @@ use startools_lib::job_events::{JobEventPayload, JobEventSink};
 use startools_lib::search::embedding_index_job::{
     run_next_unified_embedding_index_item, start_or_resume_unified_embedding_index_job,
 };
+use startools_lib::search::embedding_index_readiness::embedding_index_readiness;
 use startools_lib::search::{
     VectorDocumentInput, VectorDocumentKind, VectorDocumentRow, VectorSearchHit, VectorStore,
     VectorUpsert,
@@ -16,7 +17,9 @@ use startools_lib::storage::search::{
     RepoEmbeddingStatusInput, RepoEmbeddingStatusKind, VectorIndexStateInput, VectorIndexStatus,
     VectorIndexStatusRow,
 };
-use startools_lib::storage::{Db, JobKind, JobStage, JobStatus, NewTask, RepositoryInput};
+use startools_lib::storage::{
+    Db, JobInput, JobItemInput, JobKind, JobStage, JobStatus, NewTask, RepositoryInput,
+};
 use std::sync::{Arc, Mutex};
 
 #[derive(Default)]
@@ -750,6 +753,187 @@ async fn run_next_unified_embedding_index_item_marks_failures() {
                 .as_deref()
                 .is_some_and(|error| error.contains("vector write failed"))
     }));
+}
+
+#[tokio::test]
+async fn embedding_readiness_blocks_search_when_unified_job_is_still_running() {
+    let db = Db::in_memory().await.unwrap();
+    let account_id = db.upsert_account("octo", "token").await.unwrap();
+    let repo_id = db
+        .upsert_repository(sample_repository_input(account_id, 401, true))
+        .await
+        .unwrap();
+    db.upsert_repo_analysis(repo_id, &sample_output("Ready in facts but job running"))
+        .await
+        .unwrap();
+    db.upsert_repo_embedding_status(RepoEmbeddingStatusInput {
+        repo_id,
+        embedding_provider: "local-fastembed".to_string(),
+        embedding_model: "intfloat/multilingual-e5-base".to_string(),
+        embedding_dim: Some(768),
+        embedding_text_hash: "current-hash".to_string(),
+        status: RepoEmbeddingStatusKind::Embedded,
+        error_message: None,
+    })
+    .await
+    .unwrap();
+    db.upsert_vector_index_state(VectorIndexStateInput {
+        embedding_provider: "local-fastembed".to_string(),
+        embedding_model: "intfloat/multilingual-e5-base".to_string(),
+        status: VectorIndexStatus::Ready,
+        total_repositories: 1,
+        indexed_repositories: 1,
+        last_error: None,
+    })
+    .await
+    .unwrap();
+    let job_id = "embedding-index:1:local-fastembed:intfloat__multilingual-e5-base";
+    db.upsert_job(JobInput {
+        id: job_id.to_string(),
+        account_id: Some(account_id),
+        kind: JobKind::EmbeddingIndex,
+        status: JobStatus::Running,
+        stage: JobStage::EmbeddingGenerating.as_str().to_string(),
+        title: "Vector index".to_string(),
+        message: Some("Building vector index for intfloat/multilingual-e5-base".to_string()),
+        current_count: 0,
+        total_count: 1,
+        failed_count: 0,
+        payload_json: json!({
+            "embedding_provider": "local-fastembed",
+            "embedding_model": "intfloat/multilingual-e5-base"
+        }),
+        result_json: None,
+        error_message: None,
+    })
+    .await
+    .unwrap();
+    db.upsert_job_item(JobItemInput {
+        id: format!("{job_id}:repo:{repo_id}"),
+        job_id: job_id.to_string(),
+        account_id: Some(account_id),
+        kind: JobKind::EmbeddingIndex,
+        target_type: "repository".to_string(),
+        target_id: repo_id.to_string(),
+        target_label: Some("owner/repo-401".to_string()),
+        status: JobStatus::Running,
+        stage: JobStage::EmbeddingGenerating.as_str().to_string(),
+        payload_json: json!({
+            "repository_id": repo_id,
+            "embedding_provider": "local-fastembed",
+            "embedding_model": "intfloat/multilingual-e5-base"
+        }),
+        result_json: None,
+        error_message: None,
+    })
+    .await
+    .unwrap();
+    db.upsert_embedding_index_job(EmbeddingIndexJobInput {
+        id: "legacy-completed".to_string(),
+        embedding_provider: "local-fastembed".to_string(),
+        embedding_model: "intfloat/multilingual-e5-base".to_string(),
+        embedding_dim: Some(768),
+        status: EmbeddingIndexJobStatus::Completed,
+        total_count: 1,
+        completed_count: 1,
+        failed_count: 0,
+        error_message: None,
+    })
+    .await
+    .unwrap();
+
+    let readiness =
+        embedding_index_readiness(&db, "local-fastembed", "intfloat/multilingual-e5-base")
+            .await
+            .unwrap();
+
+    assert!(!readiness.job_completed);
+    assert!(readiness.has_pending_or_running_tasks);
+    assert!(!readiness.is_strictly_ready());
+}
+
+#[tokio::test]
+async fn embedding_readiness_accepts_completed_unified_job_without_legacy_job_row() {
+    let db = Db::in_memory().await.unwrap();
+    let account_id = db.upsert_account("octo", "token").await.unwrap();
+    let repo_id = db
+        .upsert_repository(sample_repository_input(account_id, 402, true))
+        .await
+        .unwrap();
+    db.upsert_repo_analysis(repo_id, &sample_output("Unified completed"))
+        .await
+        .unwrap();
+    db.upsert_repo_embedding_status(RepoEmbeddingStatusInput {
+        repo_id,
+        embedding_provider: "local-fastembed".to_string(),
+        embedding_model: "intfloat/multilingual-e5-base".to_string(),
+        embedding_dim: Some(768),
+        embedding_text_hash: "current-hash".to_string(),
+        status: RepoEmbeddingStatusKind::Embedded,
+        error_message: None,
+    })
+    .await
+    .unwrap();
+    db.upsert_vector_index_state(VectorIndexStateInput {
+        embedding_provider: "local-fastembed".to_string(),
+        embedding_model: "intfloat/multilingual-e5-base".to_string(),
+        status: VectorIndexStatus::Ready,
+        total_repositories: 1,
+        indexed_repositories: 1,
+        last_error: None,
+    })
+    .await
+    .unwrap();
+    let job_id = "embedding-index:1:local-fastembed:intfloat__multilingual-e5-base";
+    db.upsert_job(JobInput {
+        id: job_id.to_string(),
+        account_id: Some(account_id),
+        kind: JobKind::EmbeddingIndex,
+        status: JobStatus::Succeeded,
+        stage: JobStage::EmbeddingReady.as_str().to_string(),
+        title: "Vector index".to_string(),
+        message: Some("Vector index is ready.".to_string()),
+        current_count: 1,
+        total_count: 1,
+        failed_count: 0,
+        payload_json: json!({
+            "embedding_provider": "local-fastembed",
+            "embedding_model": "intfloat/multilingual-e5-base"
+        }),
+        result_json: None,
+        error_message: None,
+    })
+    .await
+    .unwrap();
+    db.upsert_job_item(JobItemInput {
+        id: format!("{job_id}:repo:{repo_id}"),
+        job_id: job_id.to_string(),
+        account_id: Some(account_id),
+        kind: JobKind::EmbeddingIndex,
+        target_type: "repository".to_string(),
+        target_id: repo_id.to_string(),
+        target_label: Some("owner/repo-402".to_string()),
+        status: JobStatus::Succeeded,
+        stage: JobStage::EmbeddingReady.as_str().to_string(),
+        payload_json: json!({
+            "repository_id": repo_id,
+            "embedding_provider": "local-fastembed",
+            "embedding_model": "intfloat/multilingual-e5-base"
+        }),
+        result_json: None,
+        error_message: None,
+    })
+    .await
+    .unwrap();
+
+    let readiness =
+        embedding_index_readiness(&db, "local-fastembed", "intfloat/multilingual-e5-base")
+            .await
+            .unwrap();
+
+    assert!(readiness.job_completed);
+    assert!(!readiness.has_pending_or_running_tasks);
+    assert!(readiness.is_strictly_ready());
 }
 
 #[tokio::test]

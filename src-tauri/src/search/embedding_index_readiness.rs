@@ -1,5 +1,5 @@
 use crate::{
-    error::AppResult,
+    error::{AppError, AppResult},
     storage::{
         search::{EmbeddingIndexJobStatus, VectorIndexStateInput, VectorIndexStatus},
         Db,
@@ -33,13 +33,27 @@ pub async fn embedding_index_readiness(
     embedding_provider: &str,
     embedding_model: &str,
 ) -> AppResult<EmbeddingIndexReadiness> {
-    let job_completed = account_db
-        .embedding_index_job_for_model(embedding_provider, embedding_model)
-        .await?
-        .is_some_and(|job| job.status == EmbeddingIndexJobStatus::Completed);
-    let has_pending_or_running_tasks = account_db
-        .has_pending_or_running_vector_index_tasks(embedding_provider, embedding_model)
-        .await?;
+    let unified_state =
+        unified_embedding_index_job_state(account_db, embedding_provider, embedding_model).await?;
+    let job_completed = match unified_state.as_ref() {
+        Some(state) => state.status == "succeeded",
+        None => account_db
+            .embedding_index_job_for_model(embedding_provider, embedding_model)
+            .await?
+            .is_some_and(|job| job.status == EmbeddingIndexJobStatus::Completed),
+    };
+    let has_pending_or_running_tasks = match unified_state.as_ref() {
+        Some(state) => {
+            matches!(state.status.as_str(), "pending" | "running" | "waiting")
+                || state.pending_count > 0
+                || state.running_count > 0
+        }
+        None => {
+            account_db
+                .has_pending_or_running_vector_index_tasks(embedding_provider, embedding_model)
+                .await?
+        }
+    };
     let counts = account_db
         .embedding_dependency_counts(embedding_provider, embedding_model)
         .await?;
@@ -77,6 +91,48 @@ pub async fn embedding_index_readiness(
         starred_total: counts.starred_total,
         vector_index_status,
     })
+}
+
+struct UnifiedEmbeddingIndexJobState {
+    status: String,
+    pending_count: i64,
+    running_count: i64,
+}
+
+async fn unified_embedding_index_job_state(
+    account_db: &Db,
+    embedding_provider: &str,
+    embedding_model: &str,
+) -> AppResult<Option<UnifiedEmbeddingIndexJobState>> {
+    let row = sqlx::query_as::<_, (String, String)>(
+        r#"SELECT id, status
+        FROM jobs
+        WHERE kind = 'embedding_index'
+          AND json_valid(payload_json)
+          AND json_extract(payload_json, '$.embedding_provider') = ?1
+          AND json_extract(payload_json, '$.embedding_model') = ?2
+        ORDER BY updated_at_ts DESC
+        LIMIT 1"#,
+    )
+    .bind(embedding_provider)
+    .bind(embedding_model)
+    .fetch_optional(account_db.pool())
+    .await
+    .map_err(|err| {
+        AppError::Storage(format!(
+            "load unified embedding index job for {embedding_provider}:{embedding_model}: {err}"
+        ))
+    })?;
+
+    let Some((job_id, status)) = row else {
+        return Ok(None);
+    };
+    let counts = account_db.job_item_counts(&job_id).await?;
+    Ok(Some(UnifiedEmbeddingIndexJobState {
+        status,
+        pending_count: counts.pending_count,
+        running_count: counts.running_count,
+    }))
 }
 
 pub async fn promote_active_embedding_model_if_strictly_ready(
