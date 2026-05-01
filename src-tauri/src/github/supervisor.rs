@@ -16,6 +16,7 @@ use crate::{
 const SYNC_DISCOVERING_STAGE: &str = "sync_discovering";
 const SYNC_ENQUEUEING_ANALYSIS_STAGE: &str = "sync_enqueueing_analysis";
 const SYNC_FAILED_STAGE: &str = "sync_failed";
+const SYNC_INTERRUPTED_STAGE: &str = "sync_interrupted";
 
 #[derive(Clone)]
 pub struct SyncSupervisor {
@@ -90,7 +91,15 @@ impl SyncSupervisor {
     }
 
     pub async fn recover_interrupted_runs(&self) -> AppResult<u64> {
-        self.account_db.recover_interrupted_sync_runs().await
+        let recovered = self.account_db.recover_interrupted_sync_runs().await?;
+        self.account_db
+            .cancel_running_jobs(
+                JobKind::SyncStars,
+                SYNC_INTERRUPTED_STAGE,
+                "GitHub star sync was interrupted",
+            )
+            .await?;
+        Ok(recovered)
     }
 
     pub async fn request_sync(
@@ -406,7 +415,7 @@ mod tests {
         },
         error::AppError,
         job_events::{JobEventPayload, JobEventSink},
-        storage::{Db, JobKind, JobStatus, SettingsInput, SyncTriggerSource},
+        storage::{Db, JobInput, JobKind, JobStatus, NewSyncRun, SettingsInput, SyncTriggerSource},
     };
     use std::{
         io::{Read, Write},
@@ -780,5 +789,43 @@ mod tests {
                 && event.status == "succeeded"
                 && event.stage == "sync_enqueueing_analysis"
         }));
+    }
+
+    #[tokio::test]
+    async fn recover_interrupted_runs_cancels_running_sync_jobs() {
+        let db = Db::in_memory().await.unwrap();
+        let run_id = db
+            .create_sync_run(NewSyncRun {
+                account_id: 1,
+                trigger_source: SyncTriggerSource::Manual,
+            })
+            .await
+            .unwrap();
+        let job_id = format!("sync:{run_id}");
+        db.upsert_job(JobInput {
+            id: job_id.clone(),
+            account_id: Some(1),
+            kind: JobKind::SyncStars,
+            status: JobStatus::Running,
+            stage: "sync_discovering".to_string(),
+            title: "Star sync".to_string(),
+            message: Some("Syncing starred repositories".to_string()),
+            current_count: 0,
+            total_count: 0,
+            failed_count: 0,
+            payload_json: serde_json::json!({ "sync_run_id": run_id }),
+            result_json: None,
+            error_message: None,
+        })
+        .await
+        .unwrap();
+        let supervisor = SyncSupervisor::new(db.clone());
+
+        let recovered = supervisor.recover_interrupted_runs().await.unwrap();
+
+        assert_eq!(recovered, 1);
+        let job = db.job_by_id(&job_id).await.unwrap().unwrap();
+        assert_eq!(job.status, JobStatus::Cancelled);
+        assert_eq!(job.stage, "sync_interrupted");
     }
 }

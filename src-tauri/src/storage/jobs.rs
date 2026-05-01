@@ -617,6 +617,35 @@ impl Db {
         Ok(result.rows_affected())
     }
 
+    pub async fn cancel_running_jobs(
+        &self,
+        kind: JobKind,
+        stage: &str,
+        message: &str,
+    ) -> AppResult<u64> {
+        let result = sqlx::query(
+            r#"UPDATE jobs
+            SET status = 'cancelled',
+                stage = ?2,
+                message = ?3,
+                error_message = NULL,
+                updated_at_ts = unixepoch(),
+                finished_at_ts = CASE
+                    WHEN finished_at_ts IS NULL THEN unixepoch()
+                    ELSE finished_at_ts
+                END
+            WHERE kind = ?1 AND status = 'running'"#,
+        )
+        .bind(kind.as_str())
+        .bind(stage)
+        .bind(message)
+        .execute(self.pool())
+        .await
+        .map_err(|err| AppError::Storage(format!("cancel running jobs: {err}")))?;
+
+        Ok(result.rows_affected())
+    }
+
     async fn job_item_by_id(&self, id: &str) -> AppResult<Option<JobItemRow>> {
         let row = sqlx::query_as::<
             _,
