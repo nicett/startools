@@ -4,6 +4,7 @@ use crate::{
     app_state::AppState,
     error::AppResult,
     search::{
+        embedding_index_job::unified_embedding_index_job_id,
         embedding_index_readiness::{embedding_index_readiness, EmbeddingIndexReadiness},
         fastembed_store::recognize_local_embedding_provider,
         local_embedding_runtime::local_embedding_cache_dir_from_data_dir,
@@ -11,7 +12,7 @@ use crate::{
     },
     storage::{
         tasks::{TaskCenterFilter, TaskCenterOverviewCounts},
-        Db,
+        Db, JobRow, JobStatus,
     },
 };
 
@@ -240,6 +241,16 @@ async fn append_embedding_index_item(
         return Ok(());
     };
 
+    let Some(account) = state.mounted_account() else {
+        return Ok(());
+    };
+    if let Some(item) =
+        embedding_index_item_from_unified_job(db, account.account_id, provider, model).await?
+    {
+        items.push(item);
+        return Ok(());
+    }
+
     let job = db.embedding_index_job_for_model(provider, model).await?;
     let counts = db.embedding_dependency_counts(provider, model).await?;
     let pending_tasks = db
@@ -340,6 +351,45 @@ async fn append_embedding_index_item(
     });
 
     Ok(())
+}
+
+async fn embedding_index_item_from_unified_job(
+    db: &Db,
+    account_id: i64,
+    provider: &str,
+    model: &str,
+) -> AppResult<Option<ActivityItemPayload>> {
+    let job_id = unified_embedding_index_job_id(account_id, provider, model);
+    let Some(job) = db.job_by_id(&job_id).await? else {
+        return Ok(None);
+    };
+    let counts = db.job_item_counts(&job_id).await?;
+    let completed = counts.succeeded_count;
+    let total = if counts.total_count > 0 {
+        counts.total_count
+    } else {
+        job.total_count
+    };
+
+    Ok(Some(ActivityItemPayload {
+        id: job.id.clone(),
+        kind: "embedding_index".to_string(),
+        title: job.title.clone(),
+        status: activity_status_from_job_status(job.status).to_string(),
+        detail: embedding_index_detail_from_job(&job, model),
+        progress: Some(ActivityProgressPayload {
+            completed,
+            total,
+            label: format!("{completed} / {total}"),
+        }),
+        severity: activity_severity_from_job_status(job.status, counts.failed_count).to_string(),
+        action: Some(ActivityActionPayload {
+            label: "Open settings".to_string(),
+            target: "settings".to_string(),
+            filter: None,
+        }),
+        updated_at_ts: Some(job.updated_at_ts),
+    }))
 }
 
 async fn embedding_summary_for_state(
@@ -494,6 +544,34 @@ fn activity_status_from_sync_status(status: &str) -> &str {
         "pending" => "pending",
         _ => "running",
     }
+}
+
+fn activity_status_from_job_status(status: JobStatus) -> &'static str {
+    match status {
+        JobStatus::Succeeded => "completed",
+        JobStatus::Failed => "failed",
+        JobStatus::Pending => "pending",
+        JobStatus::Waiting => "waiting",
+        JobStatus::Running => "running",
+        JobStatus::Cancelled => "failed",
+    }
+}
+
+fn activity_severity_from_job_status(status: JobStatus, failed_count: i64) -> &'static str {
+    match status {
+        JobStatus::Succeeded => "success",
+        JobStatus::Failed | JobStatus::Cancelled => "error",
+        JobStatus::Pending | JobStatus::Waiting => "warning",
+        JobStatus::Running if failed_count > 0 => "warning",
+        JobStatus::Running => "info",
+    }
+}
+
+fn embedding_index_detail_from_job(job: &JobRow, model: &str) -> String {
+    job.error_message
+        .clone()
+        .or_else(|| job.message.clone())
+        .unwrap_or_else(|| format!("Building vector index for {model}."))
 }
 
 fn activity_status_from_task_overview(

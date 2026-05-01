@@ -10,7 +10,8 @@ use startools_lib::{
             EmbeddingIndexJobInput, EmbeddingIndexJobStatus, RepoEmbeddingStatusInput,
             RepoEmbeddingStatusKind, VectorIndexStateInput, VectorIndexStatus,
         },
-        Db, NewTask, RepositoryInput, SettingsInput,
+        Db, JobInput, JobItemInput, JobKind, JobStage, JobStatus, NewTask, RepositoryInput,
+        SettingsInput,
     },
 };
 use std::{fs, path::PathBuf};
@@ -464,4 +465,119 @@ async fn activity_center_keeps_vector_index_running_when_failed_repo_is_requeued
     assert_eq!(item.severity, "warning");
     assert_eq!(payload.summary.active_count, 2);
     assert_eq!(payload.summary.failed_count, 0);
+}
+
+#[tokio::test]
+async fn activity_center_prefers_unified_embedding_job_progress_over_legacy_job_row() {
+    let controller_db = Db::controller_in_memory().await.unwrap();
+    controller_db
+        .upsert_settings(SettingsInput {
+            github_client_id: None,
+            github_client_secret: None,
+            github_token: None,
+            active_account_id: None,
+            chat_provider: None,
+            chat_base_url: None,
+            chat_api_key: None,
+            chat_model: None,
+            embedding_provider: Some("local-fastembed".to_string()),
+            embedding_base_url: None,
+            embedding_api_key: None,
+            embedding_model: Some("intfloat/multilingual-e5-base".to_string()),
+            active_embedding_provider: Some("local-fastembed".to_string()),
+            active_embedding_model: Some("intfloat/multilingual-e5-small".to_string()),
+            input_price_per_million: None,
+            output_price_per_million: None,
+        })
+        .await
+        .unwrap();
+
+    let account_db = Db::in_memory().await.unwrap();
+    let account_id = account_db.upsert_account("octo", "token").await.unwrap();
+    account_db
+        .upsert_embedding_index_job(EmbeddingIndexJobInput {
+            id: "embedding-index-local-fastembed-intfloat-multilingual-e5-base".to_string(),
+            embedding_provider: "local-fastembed".to_string(),
+            embedding_model: "intfloat/multilingual-e5-base".to_string(),
+            embedding_dim: Some(768),
+            status: EmbeddingIndexJobStatus::Completed,
+            total_count: 10,
+            completed_count: 10,
+            failed_count: 0,
+            error_message: None,
+        })
+        .await
+        .unwrap();
+    let job_id = "embedding-index:1:local-fastembed:intfloat__multilingual-e5-base";
+    account_db
+        .upsert_job(JobInput {
+            id: job_id.to_string(),
+            account_id: Some(account_id),
+            kind: JobKind::EmbeddingIndex,
+            status: JobStatus::Running,
+            stage: JobStage::EmbeddingGenerating.as_str().to_string(),
+            title: "Vector index".to_string(),
+            message: Some("Building vector index for intfloat/multilingual-e5-base".to_string()),
+            current_count: 1,
+            total_count: 3,
+            failed_count: 0,
+            payload_json: json!({
+                "embedding_provider": "local-fastembed",
+                "embedding_model": "intfloat/multilingual-e5-base"
+            }),
+            result_json: None,
+            error_message: None,
+        })
+        .await
+        .unwrap();
+    for (repo_id, status) in [
+        (1, JobStatus::Succeeded),
+        (2, JobStatus::Running),
+        (3, JobStatus::Pending),
+    ] {
+        account_db
+            .upsert_job_item(JobItemInput {
+                id: format!("{job_id}:repo:{repo_id}"),
+                job_id: job_id.to_string(),
+                account_id: Some(account_id),
+                kind: JobKind::EmbeddingIndex,
+                target_type: "repository".to_string(),
+                target_id: repo_id.to_string(),
+                target_label: Some(format!("owner/repo-{repo_id}")),
+                status,
+                stage: JobStage::EmbeddingGenerating.as_str().to_string(),
+                payload_json: json!({
+                    "repository_id": repo_id,
+                    "embedding_provider": "local-fastembed",
+                    "embedding_model": "intfloat/multilingual-e5-base"
+                }),
+                result_json: None,
+                error_message: None,
+            })
+            .await
+            .unwrap();
+    }
+
+    let state = state_with_account(controller_db, account_db);
+    let payload = load_activity_center_payload_for_state(&state)
+        .await
+        .unwrap();
+
+    let item = payload
+        .items
+        .iter()
+        .find(|item| item.kind == "embedding_index")
+        .unwrap();
+    assert_eq!(item.status, "running");
+    assert_eq!(item.progress.as_ref().unwrap().completed, 1);
+    assert_eq!(item.progress.as_ref().unwrap().total, 3);
+    assert_eq!(item.progress.as_ref().unwrap().label, "1 / 3");
+    assert_eq!(
+        payload.summary.primary_label.as_deref(),
+        Some("Vector index")
+    );
+    assert_eq!(
+        payload.summary.primary_progress.as_ref().unwrap().label,
+        "1 / 3"
+    );
 }
