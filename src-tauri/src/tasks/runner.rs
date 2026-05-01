@@ -165,6 +165,7 @@ async fn run_repository_task_worker(state: AppState) -> AppResult<()> {
                 account.account_id,
                 &embedding_provider,
                 &embedding_model,
+                Some(state.job_event_sink()),
             )
             .await
             {

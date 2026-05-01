@@ -41,12 +41,18 @@ pub async fn run_next_unified_embedding_index_item<V: VectorStore + ?Sized>(
     account_id: i64,
     provider: &str,
     model: &str,
+    event_sink: Option<Arc<dyn JobEventSink>>,
 ) -> AppResult<bool> {
+    let event_sink: Arc<dyn JobEventSink> =
+        event_sink.unwrap_or_else(|| Arc::new(NoopJobEventSink));
     let job_id = unified_embedding_index_job_id(account_id, provider, model);
     let Some(item) = db.claim_next_job_item(&job_id).await? else {
         refresh_unified_embedding_index_job_counts(db, &job_id, model, None).await?;
         return Ok(false);
     };
+    let item_id = item.id.clone();
+    let target_id = item.target_id.clone();
+    let target_label = item.target_label.clone();
 
     db.update_job(JobUpdateInput {
         id: job_id.clone(),
@@ -69,6 +75,16 @@ pub async fn run_next_unified_embedding_index_item<V: VectorStore + ?Sized>(
         error_message: None,
     })
     .await?;
+    emit_embedding_index_job_event(
+        event_sink.as_ref(),
+        db,
+        &job_id,
+        provider,
+        model,
+        Some(("repository", target_id.as_str(), target_label.as_deref())),
+        None,
+    )
+    .await?;
 
     let repo_id = item.target_id.parse::<i64>().map_err(|err| {
         crate::error::AppError::Storage(format!(
@@ -83,7 +99,7 @@ pub async fn run_next_unified_embedding_index_item<V: VectorStore + ?Sized>(
     match result {
         Ok(()) => {
             db.update_job_item(JobItemUpdateInput {
-                id: item.id,
+                id: item_id,
                 status: JobStatus::Succeeded,
                 stage: JobStage::EmbeddingReady.as_str().to_string(),
                 result_json: Some(serde_json::json!({ "repository_id": repo_id })),
@@ -109,12 +125,22 @@ pub async fn run_next_unified_embedding_index_item<V: VectorStore + ?Sized>(
                 }
             }
             refresh_unified_embedding_index_job_counts(db, &job_id, model, None).await?;
+            emit_embedding_index_job_event(
+                event_sink.as_ref(),
+                db,
+                &job_id,
+                provider,
+                model,
+                None,
+                None,
+            )
+            .await?;
             Ok(true)
         }
         Err(error) => {
             let message = error.to_string();
             db.update_job_item(JobItemUpdateInput {
-                id: item.id,
+                id: item_id,
                 status: JobStatus::Failed,
                 stage: JobStage::EmbeddingWritingIndex.as_str().to_string(),
                 result_json: None,
@@ -126,9 +152,66 @@ pub async fn run_next_unified_embedding_index_item<V: VectorStore + ?Sized>(
             db.mark_embedding_index_job_failed(provider, model, &message)
                 .await?;
             refresh_unified_embedding_index_job_counts(db, &job_id, model, Some(message)).await?;
+            emit_embedding_index_job_event(
+                event_sink.as_ref(),
+                db,
+                &job_id,
+                provider,
+                model,
+                None,
+                Some(error.to_string()),
+            )
+            .await?;
             Err(error)
         }
     }
+}
+
+async fn emit_embedding_index_job_event(
+    event_sink: &dyn JobEventSink,
+    db: &Db,
+    job_id: &str,
+    provider: &str,
+    model: &str,
+    target: Option<(&str, &str, Option<&str>)>,
+    error: Option<String>,
+) -> AppResult<()> {
+    let Some(job) = db.job_by_id(job_id).await? else {
+        return Ok(());
+    };
+    let (target_type, target_id, target_label) = target
+        .map(|(target_type, target_id, target_label)| {
+            (
+                Some(target_type.to_string()),
+                Some(target_id.to_string()),
+                target_label.map(ToString::to_string),
+            )
+        })
+        .unwrap_or((None, None, None));
+
+    event_sink.emit_job_event(JobEventPayload {
+        job_id: job.id,
+        item_id: None,
+        kind: JobKind::EmbeddingIndex.as_str().to_string(),
+        status: job.status.as_str().to_string(),
+        stage: job.stage,
+        title: job.title,
+        message: job
+            .message
+            .unwrap_or_else(|| format!("Building vector index for {model}")),
+        current: Some(job.current_count),
+        total: Some(job.total_count),
+        failed: Some(job.failed_count),
+        target_type,
+        target_id,
+        target_label,
+        embedding_provider: Some(provider.to_string()),
+        embedding_model: Some(model.to_string()),
+        error: error.or(job.error_message),
+        updated_at_ts: job.updated_at_ts,
+    });
+
+    Ok(())
 }
 
 async fn refresh_unified_embedding_index_job_counts(

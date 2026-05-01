@@ -625,6 +625,7 @@ async fn run_next_unified_embedding_index_item_indexes_repository_and_completes_
     .await
     .unwrap();
     let vector_store = FakeVectorStore::default();
+    let sink = Arc::new(RecordingJobSink::default());
 
     let processed = run_next_unified_embedding_index_item(
         &db,
@@ -632,6 +633,7 @@ async fn run_next_unified_embedding_index_item_indexes_repository_and_completes_
         account_id,
         "local-fastembed",
         "intfloat/multilingual-e5-base",
+        Some(sink.clone() as Arc<dyn JobEventSink>),
     )
     .await
     .unwrap();
@@ -653,6 +655,18 @@ async fn run_next_unified_embedding_index_item_indexes_repository_and_completes_
         .unwrap();
     assert_eq!(state.status, VectorIndexStatus::Ready);
     assert_eq!(state.indexed_repositories, 1);
+    let events = sink.events();
+    assert!(events.iter().any(|event| {
+        event.status == JobStatus::Running.as_str()
+            && event.stage == JobStage::EmbeddingGenerating.as_str()
+            && event.target_id.as_deref() == Some(&repository_id.to_string())
+    }));
+    assert!(events.iter().any(|event| {
+        event.status == JobStatus::Succeeded.as_str()
+            && event.stage == JobStage::EmbeddingReady.as_str()
+            && event.current == Some(1)
+            && event.total == Some(1)
+    }));
 }
 
 #[tokio::test]
@@ -690,6 +704,7 @@ async fn run_next_unified_embedding_index_item_marks_failures() {
         fail_upsert: true,
         ..Default::default()
     };
+    let sink = Arc::new(RecordingJobSink::default());
 
     let error = run_next_unified_embedding_index_item(
         &db,
@@ -697,6 +712,7 @@ async fn run_next_unified_embedding_index_item_marks_failures() {
         account_id,
         "local-fastembed",
         "intfloat/multilingual-e5-base",
+        Some(sink.clone() as Arc<dyn JobEventSink>),
     )
     .await
     .unwrap_err();
@@ -725,6 +741,15 @@ async fn run_next_unified_embedding_index_item_marks_failures() {
         .as_deref()
         .unwrap_or("")
         .contains("vector write failed"));
+    let events = sink.events();
+    assert!(events.iter().any(|event| {
+        event.status == JobStatus::Failed.as_str()
+            && event.stage == JobStage::EmbeddingWritingIndex.as_str()
+            && event
+                .error
+                .as_deref()
+                .is_some_and(|error| error.contains("vector write failed"))
+    }));
 }
 
 #[tokio::test]
