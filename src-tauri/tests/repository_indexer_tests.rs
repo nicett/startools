@@ -2,7 +2,7 @@ use async_trait::async_trait;
 use startools_lib::ai::RepoAnalysisOutput;
 use startools_lib::error::{AppError, AppResult};
 use startools_lib::search::repository_indexer::{
-    build_repository_vector_index, enqueue_repository_vector_index_for_model,
+    build_repository_vector_index, build_repository_vector_index_for_model,
     repository_embedding_text_hash, repository_scope_from_vector_doc_id,
     repository_vector_doc_id_for_model, repository_vector_source_text,
 };
@@ -139,7 +139,7 @@ async fn build_repository_vector_index_uses_account_prefixed_vector_doc_id() {
 }
 
 #[tokio::test]
-async fn repository_vector_index_does_not_skip_when_model_changes() {
+async fn repository_vector_index_upserts_when_model_changes() {
     let (db, repository_id) = seeded_db_with_analysis().await;
     let repository = db.get_repository(repository_id).await.unwrap().unwrap();
     let analysis = db.get_repo_analysis(repository_id).await.unwrap().unwrap();
@@ -164,9 +164,11 @@ async fn repository_vector_index_does_not_skip_when_model_changes() {
     })
     .await
     .unwrap();
+    let vector_store = FakeVectorStore::default();
 
-    let enqueued = enqueue_repository_vector_index_for_model(
+    build_repository_vector_index_for_model(
         &db,
+        &vector_store,
         repository_id,
         "local-fastembed",
         "intfloat/multilingual-e5-base",
@@ -175,7 +177,7 @@ async fn repository_vector_index_does_not_skip_when_model_changes() {
     .await
     .unwrap();
 
-    assert!(enqueued);
+    assert_eq!(vector_store.upserts.lock().unwrap().len(), 1);
 }
 
 #[tokio::test]
@@ -213,7 +215,7 @@ async fn repository_vector_index_skips_when_embedding_hash_is_current_for_model(
 }
 
 #[tokio::test]
-async fn enqueue_repository_vector_index_backfills_status_for_current_vector_document() {
+async fn repository_vector_index_backfills_status_for_current_vector_document() {
     let (db, repository_id) = seeded_db_with_analysis().await;
     let repository = db.get_repository(repository_id).await.unwrap().unwrap();
     let analysis = db.get_repo_analysis(repository_id).await.unwrap().unwrap();
@@ -235,8 +237,11 @@ async fn enqueue_repository_vector_index_backfills_status_for_current_vector_doc
     .await
     .unwrap();
 
-    let enqueued = enqueue_repository_vector_index_for_model(
+    let vector_store = FakeVectorStore::default();
+
+    build_repository_vector_index_for_model(
         &db,
+        &vector_store,
         repository_id,
         "local-fastembed",
         "intfloat/multilingual-e5-base",
@@ -245,7 +250,7 @@ async fn enqueue_repository_vector_index_backfills_status_for_current_vector_doc
     .await
     .unwrap();
 
-    assert!(!enqueued);
+    assert_eq!(vector_store.upserts.lock().unwrap().len(), 0);
     let status = db
         .repo_embedding_status(
             repository_id,

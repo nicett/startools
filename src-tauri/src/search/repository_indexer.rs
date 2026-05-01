@@ -1,105 +1,12 @@
-use serde_json::json;
-
 use crate::{
-    domain::{Repository, TaskKind},
+    domain::Repository,
     error::{AppError, AppResult},
     search::{VectorDocumentInput, VectorDocumentKind, VectorStore, VectorUpsert},
     storage::{
         search::{RepoEmbeddingStatusInput, RepoEmbeddingStatusKind},
-        Db, NewTask,
+        Db,
     },
 };
-
-pub async fn enqueue_repository_vector_index_if_needed(
-    db: &Db,
-    repository_id: i64,
-) -> AppResult<bool> {
-    enqueue_repository_vector_index(db, repository_id, false).await
-}
-
-pub async fn enqueue_repository_vector_index(
-    db: &Db,
-    repository_id: i64,
-    force: bool,
-) -> AppResult<bool> {
-    enqueue_repository_vector_index_for_model(db, repository_id, "legacy", "legacy", force).await
-}
-
-pub async fn enqueue_repository_vector_index_for_model(
-    db: &Db,
-    repository_id: i64,
-    provider: &str,
-    model: &str,
-    force: bool,
-) -> AppResult<bool> {
-    let repository = db
-        .get_repository(repository_id)
-        .await?
-        .ok_or_else(|| AppError::Storage(format!("repository {repository_id} not found")))?;
-    let Some(analysis) = db.get_repo_analysis(repository_id).await? else {
-        return Ok(false);
-    };
-
-    if !force
-        && db
-            .has_active_repository_task(TaskKind::BuildRepoVectorIndex, repository_id)
-            .await?
-    {
-        return Ok(false);
-    }
-
-    let vector_doc_id =
-        repository_vector_doc_id_for_model(repository.account_id, repository_id, provider, model);
-    let source_text = repository_vector_source_text(&repository, &analysis.summary);
-    let embedding_text_hash = repository_embedding_text_hash(&source_text);
-    if !force {
-        if let Some(status) = db
-            .repo_embedding_status(repository_id, provider, model)
-            .await?
-        {
-            if status.status == RepoEmbeddingStatusKind::Embedded
-                && status.embedding_text_hash == embedding_text_hash
-            {
-                return Ok(false);
-            }
-        }
-    }
-    if !force
-        && has_current_repository_vector_document(
-            db,
-            repository_id,
-            &vector_doc_id,
-            &source_text,
-            provider,
-            model,
-        )
-        .await?
-    {
-        mark_repo_embedding_embedded(
-            db,
-            repository_id,
-            provider,
-            model,
-            embedding_text_hash,
-            None,
-        )
-        .await?;
-        return Ok(false);
-    }
-
-    db.enqueue_task(NewTask {
-        kind: TaskKind::BuildRepoVectorIndex,
-        payload: json!({
-            "repository_id": repository_id,
-            "force": force,
-            "embedding_provider": provider,
-            "embedding_model": model,
-        }),
-    })
-    .await?;
-
-    Ok(true)
-}
 
 pub async fn build_repository_vector_index<V: VectorStore + ?Sized>(
     db: &Db,

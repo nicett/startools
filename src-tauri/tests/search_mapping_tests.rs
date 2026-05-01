@@ -1,14 +1,11 @@
 use async_trait::async_trait;
 use serde_json::json;
-use startools_lib::activity_events::{
-    ActivityEventKind, ActivityEventPayload, ActivityEventSink, ActivityEventStage,
-};
 use startools_lib::ai::RepoAnalysisOutput;
 use startools_lib::domain::TaskKind;
 use startools_lib::error::{AppError, AppResult};
+use startools_lib::job_events::{JobEventPayload, JobEventSink};
 use startools_lib::search::embedding_index_job::{
-    run_next_unified_embedding_index_item, start_or_resume_embedding_index_job,
-    start_or_resume_unified_embedding_index_job,
+    run_next_unified_embedding_index_item, start_or_resume_unified_embedding_index_job,
 };
 use startools_lib::search::{
     VectorDocumentInput, VectorDocumentKind, VectorDocumentRow, VectorSearchHit, VectorStore,
@@ -19,22 +16,22 @@ use startools_lib::storage::search::{
     RepoEmbeddingStatusInput, RepoEmbeddingStatusKind, VectorIndexStateInput, VectorIndexStatus,
     VectorIndexStatusRow,
 };
-use startools_lib::storage::{Db, JobKind, JobStatus, NewTask, RepositoryInput};
+use startools_lib::storage::{Db, JobKind, JobStage, JobStatus, NewTask, RepositoryInput};
 use std::sync::{Arc, Mutex};
 
 #[derive(Default)]
-struct RecordingSink {
-    events: Mutex<Vec<ActivityEventPayload>>,
+struct RecordingJobSink {
+    events: Mutex<Vec<JobEventPayload>>,
 }
 
-impl RecordingSink {
-    fn events(&self) -> Vec<ActivityEventPayload> {
+impl RecordingJobSink {
+    fn events(&self) -> Vec<JobEventPayload> {
         self.events.lock().unwrap().clone()
     }
 }
 
-impl ActivityEventSink for RecordingSink {
-    fn emit_activity_event(&self, payload: ActivityEventPayload) {
+impl JobEventSink for RecordingJobSink {
+    fn emit_job_event(&self, payload: JobEventPayload) {
         self.events.lock().unwrap().push(payload);
     }
 }
@@ -524,30 +521,6 @@ async fn embedding_index_job_round_trips_progress() {
 }
 
 #[tokio::test]
-async fn start_or_resume_embedding_index_job_emits_activity_event() {
-    let db = Db::in_memory().await.unwrap();
-    seed_analyzed_repository(&db, 991, true).await;
-    let sink = Arc::new(RecordingSink::default());
-
-    start_or_resume_embedding_index_job(
-        &db,
-        "local-fastembed",
-        "intfloat/multilingual-e5-base",
-        Some(768),
-        Some(sink.clone() as Arc<dyn ActivityEventSink>),
-    )
-    .await
-    .unwrap();
-
-    let events = sink.events();
-    assert!(events.iter().any(|event| {
-        event.kind == ActivityEventKind::EmbeddingIndex
-            && event.stage == ActivityEventStage::EmbeddingGenerating
-            && event.total == Some(1)
-    }));
-}
-
-#[tokio::test]
 async fn unified_embedding_index_job_creates_items_for_repositories() {
     let db = Db::in_memory().await.unwrap();
     let account_id = db.upsert_account("octo", "token").await.unwrap();
@@ -565,6 +538,7 @@ async fn unified_embedding_index_job_creates_items_for_repositories() {
     db.upsert_repo_analysis(second_repo, &sample_output("Second indexed repo"))
         .await
         .unwrap();
+    let sink = Arc::new(RecordingJobSink::default());
 
     let completed = start_or_resume_unified_embedding_index_job(
         &db,
@@ -572,7 +546,7 @@ async fn unified_embedding_index_job_creates_items_for_repositories() {
         "local-fastembed",
         "intfloat/multilingual-e5-base",
         Some(768),
-        None,
+        Some(sink.clone() as Arc<dyn JobEventSink>),
     )
     .await
     .unwrap();
@@ -596,6 +570,13 @@ async fn unified_embedding_index_job_creates_items_for_repositories() {
     assert!(items
         .iter()
         .any(|item| item.target_id == second_repo.to_string()));
+    let events = sink.events();
+    assert!(events.iter().any(|event| {
+        event.kind == JobKind::EmbeddingIndex.as_str()
+            && event.stage == JobStage::EmbeddingPreparing.as_str()
+            && event.total == Some(2)
+            && event.embedding_model.as_deref() == Some("intfloat/multilingual-e5-base")
+    }));
 
     start_or_resume_unified_embedding_index_job(
         &db,
