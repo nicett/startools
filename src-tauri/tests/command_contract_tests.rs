@@ -2057,6 +2057,18 @@ async fn analyze_repository_helper_enqueues_analysis_without_running_ai_inline()
     assert_eq!(task.payload["repository_id"], repository_id);
     assert_eq!(task.payload["refresh_repository_metadata"], true);
     assert_eq!(task.payload["force_vector_reindex"], true);
+
+    let job_id = format!("repository-analysis:{account_id}");
+    let job = db.job_by_id(&job_id).await.unwrap().unwrap();
+    assert_eq!(job.kind, JobKind::RepositoryAnalysis);
+    assert_eq!(job.status, JobStatus::Running);
+    assert_eq!(job.total_count, 1);
+
+    let items = db.job_items_for_job(&job_id).await.unwrap();
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0].kind, JobKind::RepositoryAnalysis);
+    assert_eq!(items[0].target_id, repository_id.to_string());
+    assert_eq!(items[0].status, JobStatus::Pending);
 }
 
 #[tokio::test]

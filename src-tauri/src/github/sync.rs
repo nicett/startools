@@ -12,6 +12,7 @@ use crate::{
         },
         Db, NewTask, RepositoryInput,
     },
+    tasks::repository_analysis_job::ensure_repository_analysis_job_item,
 };
 
 use super::GitHubClient;
@@ -165,6 +166,7 @@ pub async fn sync_starred_repositories_with_controller(
             .has_active_repository_task(TaskKind::AnalyzeRepo, repository_id)
             .await?
         {
+            ensure_repository_analysis_job_item(account_db, account_id, repository_id).await?;
             continue;
         }
 
@@ -174,6 +176,7 @@ pub async fn sync_starred_repositories_with_controller(
                 payload: json!({ "repository_id": repository_id }),
             })
             .await?;
+        ensure_repository_analysis_job_item(account_db, account_id, repository_id).await?;
         analysis_tasks_enqueued += 1;
     }
 

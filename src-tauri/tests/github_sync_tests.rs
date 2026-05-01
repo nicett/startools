@@ -8,7 +8,7 @@ use serde_json::json;
 use startools_lib::{
     domain::TaskKind,
     github::{sync_starred_repositories, GitHubClient},
-    storage::{Db, RepositoryInput, SettingsInput},
+    storage::{Db, JobKind, JobStatus, RepositoryInput, SettingsInput},
 };
 use url::Url;
 
@@ -370,6 +370,18 @@ async fn sync_starred_repositories_skips_duplicate_pending_analysis_tasks() {
     let result = sync_starred_repositories(&db, &client).await.unwrap();
 
     assert_eq!(result.analysis_tasks_enqueued, 0);
+
+    let job_id = format!("repository-analysis:{account_id}");
+    let job = db.job_by_id(&job_id).await.unwrap().unwrap();
+    assert_eq!(job.kind, JobKind::RepositoryAnalysis);
+    assert_eq!(job.status, JobStatus::Running);
+    assert_eq!(job.total_count, 1);
+
+    let items = db.job_items_for_job(&job_id).await.unwrap();
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0].kind, JobKind::RepositoryAnalysis);
+    assert_eq!(items[0].target_id, repository_id.to_string());
+    assert_eq!(items[0].status, JobStatus::Pending);
 
     let analyze_tasks: (i64,) = sqlx::query_as(
         "SELECT COUNT(*) FROM tasks WHERE kind = 'analyze_repo' AND json_extract(payload_json, '$.repository_id') = ?1",

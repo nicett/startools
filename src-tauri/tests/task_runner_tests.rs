@@ -15,7 +15,9 @@ use startools_lib::storage::search::{
     EmbeddingIndexJobInput, EmbeddingIndexJobStatus, RepoEmbeddingStatusKind,
     VectorIndexStateInput, VectorIndexStatus,
 };
-use startools_lib::storage::{Db, JobStatus, NewTask, RepositoryInput, SettingsInput};
+use startools_lib::storage::{
+    Db, JobInput, JobItemInput, JobKind, JobStatus, NewTask, RepositoryInput, SettingsInput,
+};
 use startools_lib::tasks::runner::{
     run_next_repository_task, run_next_repository_task_with_events,
     run_next_repository_task_with_refresher, RepositoryMetadataRefresher,
@@ -392,6 +394,66 @@ async fn run_next_repository_task_processes_analysis_without_legacy_vector_task_
 
     let task = db.get_task(task_id).await.unwrap().unwrap();
     assert_eq!(task.status, TaskStatus::Succeeded);
+}
+
+#[tokio::test]
+async fn run_next_repository_task_updates_repository_analysis_job_item() {
+    let db = Db::in_memory().await.unwrap();
+    let repository_id = seed_repo(&db, 242).await;
+    let job_id = "repository-analysis:1";
+    db.upsert_job(JobInput {
+        id: job_id.to_string(),
+        account_id: Some(1),
+        kind: JobKind::RepositoryAnalysis,
+        status: JobStatus::Running,
+        stage: "analysis_pending".to_string(),
+        title: "Repository analysis".to_string(),
+        message: Some("Analyzing repositories".to_string()),
+        current_count: 0,
+        total_count: 1,
+        failed_count: 0,
+        payload_json: json!({ "account_id": 1 }),
+        result_json: None,
+        error_message: None,
+    })
+    .await
+    .unwrap();
+    db.upsert_job_item(JobItemInput {
+        id: format!("{job_id}:repo:{repository_id}"),
+        job_id: job_id.to_string(),
+        account_id: Some(1),
+        kind: JobKind::RepositoryAnalysis,
+        target_type: "repository".to_string(),
+        target_id: repository_id.to_string(),
+        target_label: Some("tauri-apps/tauri".to_string()),
+        status: JobStatus::Pending,
+        stage: "analysis_pending".to_string(),
+        payload_json: json!({ "repository_id": repository_id }),
+        result_json: None,
+        error_message: None,
+    })
+    .await
+    .unwrap();
+    db.enqueue_task(NewTask {
+        kind: TaskKind::AnalyzeRepo,
+        payload: json!({ "repository_id": repository_id }),
+    })
+    .await
+    .unwrap();
+
+    let outcome = run_next_repository_task(&db, Some(&MockAnalyzer), None)
+        .await
+        .unwrap()
+        .unwrap();
+
+    assert_eq!(outcome.status, TaskStatus::Succeeded);
+    let items = db.job_items_for_job(job_id).await.unwrap();
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0].status, JobStatus::Succeeded);
+    let job = db.job_by_id(job_id).await.unwrap().unwrap();
+    assert_eq!(job.status, JobStatus::Succeeded);
+    assert_eq!(job.current_count, 1);
+    assert_eq!(job.total_count, 1);
 }
 
 #[tokio::test]

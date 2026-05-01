@@ -63,6 +63,7 @@ use crate::storage::{
     NewTask, SettingsInput,
 };
 use crate::system::storage_usage::{calculate_storage_usage, StorageUsageSnapshot};
+use crate::tasks::repository_analysis_job::ensure_repository_analysis_job_item;
 
 const GITHUB_CALLBACK_ADDR: &str = "127.0.0.1:38081";
 const GITHUB_CALLBACK_URL: &str = "http://127.0.0.1:38081/github/oauth/callback";
@@ -1793,6 +1794,7 @@ async fn analyze_repository_payload_for_state(
                 }),
             })
             .await?;
+        ensure_repository_analysis_job_item(&repository_db, account.id, repository.id).await?;
         "Repository analysis queued."
     };
 
@@ -2348,6 +2350,7 @@ pub async fn analyze_repository_payload(
             }),
         })
         .await?;
+        ensure_repository_analysis_job_item(db, repository.account_id, repository.id).await?;
         "Repository analysis queued."
     };
 

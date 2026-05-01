@@ -28,6 +28,10 @@ use crate::{
         AppSettings, Db, JobItemUpdateInput, JobKind, JobStage, JobStatus, JobUpdateInput,
         RepositoryInput, StoredTask,
     },
+    tasks::repository_analysis_job::{
+        mark_repository_analysis_job_item_failed, mark_repository_analysis_job_item_running,
+        mark_repository_analysis_job_item_succeeded,
+    },
 };
 
 pub trait TaskHandler: Send + Sync {
@@ -330,6 +334,14 @@ async fn run_claimed_repository_task_with_settings_db(
     match result {
         Ok(()) => {
             db.mark_task_succeeded(task.id).await?;
+            if task.kind == TaskKind::AnalyzeRepo {
+                if let Some((account_id, repository_id)) =
+                    repository_account_and_id_from_task(db, &task).await?
+                {
+                    mark_repository_analysis_job_item_succeeded(db, account_id, repository_id)
+                        .await?;
+                }
+            }
             if let Some((embedding_provider, embedding_model)) = vector_index_key.as_ref() {
                 db.increment_vector_index_progress(embedding_provider, embedding_model)
                     .await?;
@@ -391,6 +403,19 @@ async fn run_claimed_repository_task_with_settings_db(
         Err(error) => {
             let message = error.to_string();
             db.mark_task_failed(task.id, &message).await?;
+            if task.kind == TaskKind::AnalyzeRepo {
+                if let Some((account_id, repository_id)) =
+                    repository_account_and_id_from_task(db, &task).await?
+                {
+                    mark_repository_analysis_job_item_failed(
+                        db,
+                        account_id,
+                        repository_id,
+                        &message,
+                    )
+                    .await?;
+                }
+            }
             if let Some((embedding_provider, embedding_model)) = vector_index_key.as_ref() {
                 db.mark_vector_index_failed(embedding_provider, embedding_model, &message)
                     .await?;
@@ -466,6 +491,10 @@ async fn execute_repository_task(
             let repository_id = repository_id_from_task(task)?;
             if bool_from_task(task, "refresh_repository_metadata") {
                 refresh_repository_metadata_for_analysis(db, settings_db, repository_id, refresher)
+                    .await?;
+            }
+            if let Some(repository) = db.get_repository(repository_id).await? {
+                mark_repository_analysis_job_item_running(db, repository.account_id, repository_id)
                     .await?;
             }
             let desired_embedding_key = desired_embedding_key_from_settings_db(settings_db).await?;
@@ -600,6 +629,18 @@ async fn unified_embedding_job_and_item_id_for_task(
         .find(|item| item.target_type == "repository" && item.target_id == target_id);
 
     Ok(item.map(|item| (job_id, item.id)))
+}
+
+async fn repository_account_and_id_from_task(
+    db: &Db,
+    task: &StoredTask,
+) -> AppResult<Option<(i64, i64)>> {
+    let repository_id = repository_id_from_task(task)?;
+    let Some(repository) = db.get_repository(repository_id).await? else {
+        return Ok(None);
+    };
+
+    Ok(Some((repository.account_id, repository_id)))
 }
 
 async fn refresh_unified_embedding_job_counts(
