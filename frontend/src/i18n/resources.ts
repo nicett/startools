@@ -1237,12 +1237,14 @@ enActivity["status"] = {
   pending: "Pending",
   running: "Running",
   waiting: "Waiting",
+  succeeded: "Completed",
   completed: "Completed",
   failed: "Failed",
 };
 enActivity["kind"] = {
   sync: "Sync",
   analysis: "Analysis",
+  repository_analysis: "Analysis",
   embedding_index: "Vector index",
   model_download: "Model download",
 };
@@ -1270,12 +1272,14 @@ zhActivity["status"] = {
   pending: "\u7b49\u5f85",
   running: "\u8fd0\u884c\u4e2d",
   waiting: "\u7b49\u5f85\u4f9d\u8d56",
+  succeeded: "\u5b8c\u6210",
   completed: "\u5b8c\u6210",
   failed: "\u5931\u8d25",
 };
 zhActivity["kind"] = {
   sync: "\u540c\u6b65",
   analysis: "\u5206\u6790",
+  repository_analysis: "\u5206\u6790",
   embedding_index: "\u5411\u91cf\u7d22\u5f15",
   model_download: "\u6a21\u578b\u4e0b\u8f7d",
 };

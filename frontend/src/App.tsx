@@ -1274,6 +1274,7 @@ export function App() {
       </section>
       <ActivityDrawer
         open={isActivityDrawerOpen}
+        jobPayload={jobCenterPayload}
         payload={activityPayload}
         onClose={() => setIsActivityDrawerOpen(false)}
         onNavigate={handleActivityNavigate}

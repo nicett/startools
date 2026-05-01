@@ -4,7 +4,7 @@ import { afterEach, beforeEach, expect, test, vi } from "vitest";
 
 import { ActivityDrawer } from "../components/ActivityDrawer";
 import i18n from "../i18n";
-import type { ActivityCenterPayload } from "../types";
+import type { ActivityCenterPayload, JobCenterPayload } from "../types";
 
 const payload: ActivityCenterPayload = {
   summary: {
@@ -50,6 +50,28 @@ const payload: ActivityCenterPayload = {
   updated_at_ts: 1_745_411_700,
 };
 
+const jobPayload: JobCenterPayload = {
+  overview: {
+    running_count: 1,
+    failed_count: 0,
+    completed_recent_count: 4,
+  },
+  items: [
+    {
+      job_id: "embedding-index:1:local-fastembed:intfloat__multilingual-e5-base",
+      kind: "embedding_index",
+      status: "running",
+      stage: "embedding_generating",
+      title: "Vector index",
+      message: "Generating embedding for tauri-apps/tauri",
+      progress: { completed: 3, total: 10, label: "3 / 10" },
+      failed_count: 0,
+      error: null,
+      updated_at_ts: 1_745_411_701,
+    },
+  ],
+};
+
 beforeEach(async () => {
   await i18n.changeLanguage("en");
 });
@@ -79,6 +101,55 @@ test("renders waiting explanation and action buttons", async () => {
 
   await user.click(screen.getByRole("button", { name: "Open task center" }));
   expect(onNavigate).toHaveBeenCalledWith("task_center", "running");
+});
+
+test("prefers job center items over legacy activity items", () => {
+  render(
+    <ActivityDrawer
+      open
+      jobPayload={jobPayload}
+      payload={payload}
+      onClose={vi.fn()}
+      onNavigate={vi.fn()}
+    />,
+  );
+
+  expect(screen.getAllByText("Vector index").length).toBeGreaterThan(0);
+  expect(screen.getByText("Generating embedding for tauri-apps/tauri")).toBeInTheDocument();
+  expect(screen.getByText("3 / 10")).toBeInTheDocument();
+  expect(screen.queryByText(/Waiting for repository analysis/i)).not.toBeInTheDocument();
+  expect(screen.queryByText("0 / 706")).not.toBeInTheDocument();
+});
+
+test("renders failed job details from job center", () => {
+  render(
+    <ActivityDrawer
+      open
+      jobPayload={{
+        overview: {
+          running_count: 0,
+          failed_count: 1,
+          completed_recent_count: 4,
+        },
+        items: [
+          {
+            ...jobPayload.items[0],
+            status: "failed",
+            message: "Vector write failed",
+            progress: null,
+            failed_count: 1,
+            error: "vector write failed",
+          },
+        ],
+      }}
+      payload={null}
+      onClose={vi.fn()}
+      onNavigate={vi.fn()}
+    />,
+  );
+
+  expect(screen.getByText("vector write failed")).toBeInTheDocument();
+  expect(screen.getByText("Failed")).toBeInTheDocument();
 });
 
 test("does not render when closed", () => {
