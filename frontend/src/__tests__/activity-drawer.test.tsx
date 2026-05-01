@@ -121,6 +121,42 @@ test("prefers job center items over legacy activity items", () => {
   expect(screen.queryByText("0 / 706")).not.toBeInTheDocument();
 });
 
+test("renders sync star jobs with localized kind label", () => {
+  render(
+    <ActivityDrawer
+      open
+      jobPayload={{
+        overview: {
+          running_count: 1,
+          failed_count: 0,
+          completed_recent_count: 0,
+        },
+        items: [
+          {
+            job_id: "sync:1",
+            kind: "sync_stars",
+            status: "running",
+            stage: "sync_discovering",
+            title: "Star sync",
+            message: "Syncing starred repositories",
+            progress: null,
+            failed_count: 0,
+            error: null,
+            updated_at_ts: 1_745_411_702,
+          },
+        ],
+      }}
+      payload={null}
+      onClose={vi.fn()}
+      onNavigate={vi.fn()}
+    />,
+  );
+
+  expect(screen.getByText("Star sync")).toBeInTheDocument();
+  expect(screen.getByText("Sync")).toBeInTheDocument();
+  expect(screen.queryByText("sync_stars")).not.toBeInTheDocument();
+});
+
 test("renders failed job details from job center", () => {
   render(
     <ActivityDrawer

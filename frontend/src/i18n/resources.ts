@@ -1243,6 +1243,7 @@ enActivity["status"] = {
 };
 enActivity["kind"] = {
   sync: "Sync",
+  sync_stars: "Sync",
   analysis: "Analysis",
   repository_analysis: "Analysis",
   embedding_index: "Vector index",
@@ -1278,6 +1279,7 @@ zhActivity["status"] = {
 };
 zhActivity["kind"] = {
   sync: "\u540c\u6b65",
+  sync_stars: "\u540c\u6b65",
   analysis: "\u5206\u6790",
   repository_analysis: "\u5206\u6790",
   embedding_index: "\u5411\u91cf\u7d22\u5f15",
