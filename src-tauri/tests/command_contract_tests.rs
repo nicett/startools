@@ -5,7 +5,8 @@ use startools_lib::commands::{
     list_repositories_payload, load_dashboard_payload, load_settings_payload,
     load_settings_payload_with_storage_paths,
     load_settings_payload_with_storage_paths_and_local_embedding_data_dir,
-    run_ai_finder_command_payload_for_state, save_settings_payload_for_state,
+    retry_failed_repository_tasks_payload_for_state, run_ai_finder_command_payload_for_state,
+    save_settings_payload_for_state,
     save_settings_payload_with_storage_paths_and_local_embedding_data_dir,
     start_embedding_index_build_job_payload_for_state,
     start_model_download_payload_with_installer_for_test, AiFinderCandidatePayload, AiFinderInput,
@@ -26,8 +27,8 @@ use startools_lib::storage::search::{
 };
 use startools_lib::storage::{
     sync_runs::{NewSyncRun, SyncRunChangePayload, SyncRunPayload, SyncTriggerSource},
-    Db, JobInput, JobKind, JobStage, JobStatus, NewTask, RepositoryInput, SettingsInput,
-    UsageInput,
+    Db, JobInput, JobItemInput, JobKind, JobStage, JobStatus, NewTask, RepositoryInput,
+    SettingsInput, UsageInput,
 };
 use std::{fs, path::PathBuf};
 use uuid::Uuid;
@@ -401,6 +402,70 @@ async fn clear_failed_repository_tasks_also_clears_failed_account_jobs() {
         .unwrap()
         .unwrap();
     assert_eq!(job.status, JobStatus::Cancelled);
+}
+
+#[tokio::test]
+async fn retry_failed_repository_tasks_also_requeues_failed_job_items() {
+    let controller_db = Db::in_memory().await.unwrap();
+    let account_db = Db::in_memory().await.unwrap();
+    let job_id = "repository-analysis:1";
+    account_db
+        .upsert_job(JobInput {
+            id: job_id.to_string(),
+            account_id: Some(1),
+            kind: JobKind::RepositoryAnalysis,
+            status: JobStatus::Failed,
+            stage: "analysis_failed".to_string(),
+            title: "Repository analysis".to_string(),
+            message: Some("Repository analysis failed".to_string()),
+            current_count: 0,
+            total_count: 1,
+            failed_count: 1,
+            payload_json: serde_json::json!({"account_id":1}),
+            result_json: None,
+            error_message: Some("llm failed".to_string()),
+        })
+        .await
+        .unwrap();
+    account_db
+        .upsert_job_item(JobItemInput {
+            id: format!("{job_id}:repo:10"),
+            job_id: job_id.to_string(),
+            account_id: Some(1),
+            kind: JobKind::RepositoryAnalysis,
+            target_type: "repository".to_string(),
+            target_id: "10".to_string(),
+            target_label: Some("octo/repo".to_string()),
+            status: JobStatus::Failed,
+            stage: "analysis_failed".to_string(),
+            payload_json: serde_json::json!({"repository_id":10}),
+            result_json: None,
+            error_message: Some("llm failed".to_string()),
+        })
+        .await
+        .unwrap();
+    let state = AppState::with_mounted_account(
+        controller_db,
+        "controller.sqlite".to_string(),
+        MountedAccountState::new(
+            account_db.clone(),
+            1,
+            account_db.clone(),
+            "account.sqlite".to_string(),
+            "vectors".to_string(),
+        ),
+    );
+
+    let payload = retry_failed_repository_tasks_payload_for_state(&state)
+        .await
+        .unwrap();
+
+    assert_eq!(payload.affected_count, 1);
+    let job = account_db.job_by_id(job_id).await.unwrap().unwrap();
+    assert_eq!(job.status, JobStatus::Running);
+    assert_eq!(job.failed_count, 0);
+    let items = account_db.job_items_for_job(job_id).await.unwrap();
+    assert_eq!(items[0].status, JobStatus::Pending);
 }
 
 #[tokio::test]

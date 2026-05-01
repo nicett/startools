@@ -670,6 +670,51 @@ impl Db {
         Ok(result.rows_affected())
     }
 
+    pub async fn retry_failed_job_items(
+        &self,
+        kind: JobKind,
+        item_stage: &str,
+        job_stage: &str,
+        message: &str,
+    ) -> AppResult<u64> {
+        let item_result = sqlx::query(
+            r#"UPDATE job_items
+            SET status = 'pending',
+                stage = ?2,
+                error_message = NULL,
+                updated_at_ts = unixepoch(),
+                finished_at_ts = NULL
+            WHERE kind = ?1 AND status = 'failed'"#,
+        )
+        .bind(kind.as_str())
+        .bind(item_stage)
+        .execute(self.pool())
+        .await
+        .map_err(|err| AppError::Storage(format!("retry failed job items: {err}")))?;
+
+        if item_result.rows_affected() > 0 {
+            sqlx::query(
+                r#"UPDATE jobs
+                SET status = 'running',
+                    stage = ?2,
+                    message = ?3,
+                    error_message = NULL,
+                    failed_count = 0,
+                    updated_at_ts = unixepoch(),
+                    finished_at_ts = NULL
+                WHERE kind = ?1 AND status = 'failed'"#,
+            )
+            .bind(kind.as_str())
+            .bind(job_stage)
+            .bind(message)
+            .execute(self.pool())
+            .await
+            .map_err(|err| AppError::Storage(format!("retry failed jobs: {err}")))?;
+        }
+
+        Ok(item_result.rows_affected())
+    }
+
     async fn job_item_by_id(&self, id: &str) -> AppResult<Option<JobItemRow>> {
         let row = sqlx::query_as::<
             _,

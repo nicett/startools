@@ -1968,16 +1968,36 @@ pub async fn clear_failed_repository_tasks_payload_for_state(
     })
 }
 
-async fn retry_failed_repository_tasks_payload_for_state(
+pub async fn retry_failed_repository_tasks_payload_for_state(
     state: &AppState,
 ) -> AppResult<TaskMaintenancePayload> {
     let account = mounted_account(state)
         .ok_or_else(|| AppError::Config("GitHub account is not configured".to_string()))?;
-    let affected_count = account
+    let task_count = account
         .db
         .retry_failed_repository_tasks(account.account_id)
         .await?;
-    Ok(TaskMaintenancePayload { affected_count })
+    let analysis_job_count = account
+        .db
+        .retry_failed_job_items(
+            JobKind::RepositoryAnalysis,
+            "analysis_pending",
+            "analysis_running_llm",
+            "Retrying repository analysis",
+        )
+        .await?;
+    let embedding_job_count = account
+        .db
+        .retry_failed_job_items(
+            JobKind::EmbeddingIndex,
+            JobStage::EmbeddingPreparing.as_str(),
+            JobStage::EmbeddingGenerating.as_str(),
+            "Retrying vector index",
+        )
+        .await?;
+    Ok(TaskMaintenancePayload {
+        affected_count: task_count + analysis_job_count + embedding_job_count,
+    })
 }
 
 async fn load_sync_center_payload_for_state(state: &AppState) -> AppResult<SyncCenterPayload> {
