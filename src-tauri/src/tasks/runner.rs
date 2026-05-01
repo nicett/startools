@@ -14,6 +14,7 @@ use crate::{
     domain::{TaskKind, TaskStatus},
     error::{AppError, AppResult},
     github::{GitHubClient, GitHubRepository},
+    job_events::{JobEventSink, NoopJobEventSink},
     search::{
         build_vector_store_from_settings,
         embedding_index_job::{
@@ -29,8 +30,8 @@ use crate::{
         RepositoryInput, StoredTask,
     },
     tasks::repository_analysis_job::{
-        mark_repository_analysis_job_item_failed, mark_repository_analysis_job_item_running,
-        mark_repository_analysis_job_item_succeeded,
+        emit_repository_analysis_job_event, mark_repository_analysis_job_item_failed,
+        mark_repository_analysis_job_item_running, mark_repository_analysis_job_item_succeeded,
     },
 };
 
@@ -91,12 +92,13 @@ pub async fn run_next_repository_task_with_refresher(
     vector_store: Option<&dyn VectorStore>,
     refresher: Option<&dyn RepositoryMetadataRefresher>,
 ) -> AppResult<Option<TaskRunOutcome>> {
-    run_next_repository_task_with_events(
+    run_next_repository_task_with_activity_and_job_events(
         db,
         analyzer,
         vector_store,
         refresher,
         Arc::new(NoopActivityEventSink),
+        Arc::new(NoopJobEventSink),
     )
     .await
 }
@@ -107,6 +109,25 @@ pub async fn run_next_repository_task_with_events(
     vector_store: Option<&dyn VectorStore>,
     refresher: Option<&dyn RepositoryMetadataRefresher>,
     event_sink: Arc<dyn ActivityEventSink>,
+) -> AppResult<Option<TaskRunOutcome>> {
+    run_next_repository_task_with_activity_and_job_events(
+        db,
+        analyzer,
+        vector_store,
+        refresher,
+        event_sink,
+        Arc::new(NoopJobEventSink),
+    )
+    .await
+}
+
+pub async fn run_next_repository_task_with_activity_and_job_events(
+    db: &Db,
+    analyzer: Option<&dyn RepoAnalyzer>,
+    vector_store: Option<&dyn VectorStore>,
+    refresher: Option<&dyn RepositoryMetadataRefresher>,
+    activity_event_sink: Arc<dyn ActivityEventSink>,
+    job_event_sink: Arc<dyn JobEventSink>,
 ) -> AppResult<Option<TaskRunOutcome>> {
     let supported_kinds =
         supported_repository_task_kinds(analyzer.is_some(), vector_store.is_some());
@@ -126,7 +147,8 @@ pub async fn run_next_repository_task_with_events(
         vector_store,
         refresher,
         task,
-        event_sink,
+        activity_event_sink,
+        job_event_sink,
     )
     .await
     .map(Some)
@@ -204,9 +226,11 @@ async fn run_repository_task_worker(state: AppState) -> AppResult<()> {
                     eprintln!("repository task claim batch failed after partial claim: {error}");
                 }
 
-                let event_sink = state.activity_event_sink();
+                let activity_event_sink = state.activity_event_sink();
+                let job_event_sink = state.job_event_sink();
                 for result in join_all(tasks.into_iter().map(|task| {
-                    let event_sink = event_sink.clone();
+                    let activity_event_sink = activity_event_sink.clone();
+                    let job_event_sink = job_event_sink.clone();
                     run_claimed_repository_task_with_settings_db(
                         &account.db,
                         &state.controller_db,
@@ -214,7 +238,8 @@ async fn run_repository_task_worker(state: AppState) -> AppResult<()> {
                         vector_store,
                         None,
                         task,
-                        event_sink,
+                        activity_event_sink,
+                        job_event_sink,
                     )
                 }))
                 .await
@@ -303,6 +328,7 @@ pub async fn run_claimed_repository_task(
         refresher,
         task,
         Arc::new(NoopActivityEventSink),
+        Arc::new(NoopJobEventSink),
     )
     .await
 }
@@ -315,6 +341,7 @@ async fn run_claimed_repository_task_with_settings_db(
     refresher: Option<&dyn RepositoryMetadataRefresher>,
     task: StoredTask,
     event_sink: Arc<dyn ActivityEventSink>,
+    job_event_sink: Arc<dyn JobEventSink>,
 ) -> AppResult<TaskRunOutcome> {
     let vector_index_key = match task.kind {
         TaskKind::BuildRepoVectorIndex => vector_index_key_from_task(&task),
@@ -328,6 +355,7 @@ async fn run_claimed_repository_task_with_settings_db(
         refresher,
         &task,
         event_sink.as_ref(),
+        job_event_sink.as_ref(),
     )
     .await;
 
@@ -340,6 +368,14 @@ async fn run_claimed_repository_task_with_settings_db(
                 {
                     mark_repository_analysis_job_item_succeeded(db, account_id, repository_id)
                         .await?;
+                    emit_repository_analysis_job_event(
+                        job_event_sink.as_ref(),
+                        db,
+                        account_id,
+                        repository_id,
+                        None,
+                    )
+                    .await?;
                 }
             }
             if let Some((embedding_provider, embedding_model)) = vector_index_key.as_ref() {
@@ -414,6 +450,14 @@ async fn run_claimed_repository_task_with_settings_db(
                         &message,
                     )
                     .await?;
+                    emit_repository_analysis_job_event(
+                        job_event_sink.as_ref(),
+                        db,
+                        account_id,
+                        repository_id,
+                        Some(message.clone()),
+                    )
+                    .await?;
                 }
             }
             if let Some((embedding_provider, embedding_model)) = vector_index_key.as_ref() {
@@ -472,6 +516,7 @@ async fn execute_repository_task(
     refresher: Option<&dyn RepositoryMetadataRefresher>,
     task: &StoredTask,
     event_sink: &dyn ActivityEventSink,
+    job_event_sink: &dyn JobEventSink,
 ) -> AppResult<()> {
     match task.kind {
         TaskKind::AnalyzeRepo => {
@@ -496,6 +541,14 @@ async fn execute_repository_task(
             if let Some(repository) = db.get_repository(repository_id).await? {
                 mark_repository_analysis_job_item_running(db, repository.account_id, repository_id)
                     .await?;
+                emit_repository_analysis_job_event(
+                    job_event_sink,
+                    db,
+                    repository.account_id,
+                    repository_id,
+                    None,
+                )
+                .await?;
             }
             let desired_embedding_key = desired_embedding_key_from_settings_db(settings_db).await?;
             emit_repository_task_event(

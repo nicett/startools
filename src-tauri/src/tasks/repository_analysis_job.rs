@@ -1,5 +1,7 @@
 use crate::{
+    activity_events::now_ts,
     error::AppResult,
+    job_events::{JobEventPayload, JobEventSink},
     storage::{Db, JobInput, JobItemInput, JobItemUpdateInput, JobKind, JobStatus, JobUpdateInput},
 };
 
@@ -112,6 +114,52 @@ pub async fn mark_repository_analysis_job_item_failed(
         Some(error_message.to_string()),
     )
     .await
+}
+
+pub async fn emit_repository_analysis_job_event(
+    event_sink: &dyn JobEventSink,
+    db: &Db,
+    account_id: i64,
+    repository_id: i64,
+    error: Option<String>,
+) -> AppResult<()> {
+    let job_id = repository_analysis_job_id(account_id);
+    let Some(job) = db.job_by_id(&job_id).await? else {
+        return Ok(());
+    };
+    let target_id = repository_id.to_string();
+    let item = db
+        .job_items_for_job(&job_id)
+        .await?
+        .into_iter()
+        .find(|item| item.target_id == target_id);
+
+    event_sink.emit_job_event(JobEventPayload {
+        job_id: job.id,
+        item_id: item.as_ref().map(|item| item.id.clone()),
+        kind: JobKind::RepositoryAnalysis.as_str().to_string(),
+        status: job.status.as_str().to_string(),
+        stage: item
+            .as_ref()
+            .map(|item| item.stage.clone())
+            .unwrap_or_else(|| job.stage.clone()),
+        title: job.title,
+        message: job
+            .message
+            .unwrap_or_else(|| "Analyzing repositories".to_string()),
+        current: Some(job.current_count),
+        total: Some(job.total_count),
+        failed: Some(job.failed_count),
+        target_type: item.as_ref().map(|item| item.target_type.clone()),
+        target_id: Some(target_id),
+        target_label: item.and_then(|item| item.target_label),
+        embedding_provider: None,
+        embedding_model: None,
+        error: error.or(job.error_message),
+        updated_at_ts: job.updated_at_ts.max(now_ts()),
+    });
+
+    Ok(())
 }
 
 async fn update_repository_analysis_job_item(

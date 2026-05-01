@@ -9,6 +9,7 @@ use startools_lib::app_state::AppState;
 use startools_lib::domain::{TaskKind, TaskStatus, UsageRecord};
 use startools_lib::error::{AppError, AppResult};
 use startools_lib::github::{GitHubLicense, GitHubOwner, GitHubRepository};
+use startools_lib::job_events::{JobEventPayload, JobEventSink};
 use startools_lib::search::embedding_index_job::start_or_resume_unified_embedding_index_job;
 use startools_lib::search::{VectorDocumentKind, VectorSearchHit, VectorStore, VectorUpsert};
 use startools_lib::storage::search::{
@@ -19,8 +20,9 @@ use startools_lib::storage::{
     Db, JobInput, JobItemInput, JobKind, JobStatus, NewTask, RepositoryInput, SettingsInput,
 };
 use startools_lib::tasks::runner::{
-    run_next_repository_task, run_next_repository_task_with_events,
-    run_next_repository_task_with_refresher, RepositoryMetadataRefresher,
+    run_next_repository_task, run_next_repository_task_with_activity_and_job_events,
+    run_next_repository_task_with_events, run_next_repository_task_with_refresher,
+    RepositoryMetadataRefresher,
 };
 use std::sync::{Arc, Mutex};
 
@@ -133,6 +135,26 @@ impl ActivityEventSink for RecordingActivitySink {
         self.events
             .lock()
             .expect("activity event lock poisoned")
+            .push(payload);
+    }
+}
+
+#[derive(Clone, Default)]
+struct RecordingJobSink {
+    events: Arc<Mutex<Vec<JobEventPayload>>>,
+}
+
+impl RecordingJobSink {
+    fn events(&self) -> Vec<JobEventPayload> {
+        self.events.lock().expect("job event lock poisoned").clone()
+    }
+}
+
+impl JobEventSink for RecordingJobSink {
+    fn emit_job_event(&self, payload: JobEventPayload) {
+        self.events
+            .lock()
+            .expect("job event lock poisoned")
             .push(payload);
     }
 }
@@ -454,6 +476,82 @@ async fn run_next_repository_task_updates_repository_analysis_job_item() {
     assert_eq!(job.status, JobStatus::Succeeded);
     assert_eq!(job.current_count, 1);
     assert_eq!(job.total_count, 1);
+}
+
+#[tokio::test]
+async fn run_next_repository_task_emits_repository_analysis_job_events() {
+    let db = Db::in_memory().await.unwrap();
+    let repository_id = seed_repo(&db, 243).await;
+    let job_id = "repository-analysis:1";
+    let item_id = format!("{job_id}:repo:{repository_id}");
+    db.upsert_job(JobInput {
+        id: job_id.to_string(),
+        account_id: Some(1),
+        kind: JobKind::RepositoryAnalysis,
+        status: JobStatus::Running,
+        stage: "analysis_pending".to_string(),
+        title: "Repository analysis".to_string(),
+        message: Some("Analyzing repositories".to_string()),
+        current_count: 0,
+        total_count: 1,
+        failed_count: 0,
+        payload_json: json!({ "account_id": 1 }),
+        result_json: None,
+        error_message: None,
+    })
+    .await
+    .unwrap();
+    db.upsert_job_item(JobItemInput {
+        id: item_id.clone(),
+        job_id: job_id.to_string(),
+        account_id: Some(1),
+        kind: JobKind::RepositoryAnalysis,
+        target_type: "repository".to_string(),
+        target_id: repository_id.to_string(),
+        target_label: Some("tauri-apps/tauri".to_string()),
+        status: JobStatus::Pending,
+        stage: "analysis_pending".to_string(),
+        payload_json: json!({ "repository_id": repository_id }),
+        result_json: None,
+        error_message: None,
+    })
+    .await
+    .unwrap();
+    db.enqueue_task(NewTask {
+        kind: TaskKind::AnalyzeRepo,
+        payload: json!({ "repository_id": repository_id }),
+    })
+    .await
+    .unwrap();
+
+    let job_sink = Arc::new(RecordingJobSink::default());
+    let outcome = run_next_repository_task_with_activity_and_job_events(
+        &db,
+        Some(&MockAnalyzer),
+        None,
+        None,
+        Arc::new(RecordingActivitySink::default()),
+        job_sink.clone(),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+
+    assert_eq!(outcome.status, TaskStatus::Succeeded);
+    let events = job_sink.events();
+    assert_eq!(events.len(), 2);
+    assert_eq!(events[0].job_id, job_id);
+    assert_eq!(events[0].item_id.as_deref(), Some(item_id.as_str()));
+    assert_eq!(events[0].kind, "repository_analysis");
+    assert_eq!(events[0].status, "running");
+    assert_eq!(events[0].stage, "analysis_running_llm");
+    assert_eq!(events[0].target_label.as_deref(), Some("tauri-apps/tauri"));
+    assert_eq!(events[1].job_id, job_id);
+    assert_eq!(events[1].item_id.as_deref(), Some(item_id.as_str()));
+    assert_eq!(events[1].status, "succeeded");
+    assert_eq!(events[1].stage, "analysis_ready");
+    assert_eq!(events[1].current, Some(1));
+    assert_eq!(events[1].total, Some(1));
 }
 
 #[tokio::test]
