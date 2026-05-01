@@ -11,11 +11,12 @@ import { useTranslation } from "react-i18next";
 
 import type { AppLocale } from "../i18n/locale";
 import { formatUnixTimestamp } from "../lib/formatters";
-import type { ActivityCenterPayload } from "../types";
+import type { ActivityCenterPayload, JobCenterPayload } from "../types";
 import { ActivityIndicator } from "./ActivityIndicator";
 
 interface WorkspaceToolbarStatusProps {
   activityPayload: ActivityCenterPayload | null;
+  jobCenterPayload: JobCenterPayload | null;
   currentLocale: AppLocale;
   currentStage: string | null;
   failedRepositoriesCount: number;
@@ -43,6 +44,7 @@ const secondaryActionButtonClassName =
 
 export function WorkspaceToolbarStatus({
   activityPayload,
+  jobCenterPayload,
   currentLocale,
   currentStage,
   failedRepositoriesCount,
@@ -141,6 +143,7 @@ export function WorkspaceToolbarStatus({
 
         <div className="flex flex-wrap items-center gap-2">
           <ActivityIndicator
+            jobPayload={jobCenterPayload}
             payload={activityPayload}
             onOpenActivityCenter={onOpenActivityCenter}
           />

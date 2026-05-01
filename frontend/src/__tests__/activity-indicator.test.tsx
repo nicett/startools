@@ -4,7 +4,7 @@ import { afterEach, beforeEach, expect, test, vi } from "vitest";
 
 import { ActivityIndicator } from "../components/ActivityIndicator";
 import i18n from "../i18n";
-import type { ActivityCenterPayload } from "../types";
+import type { ActivityCenterPayload, JobCenterPayload } from "../types";
 
 const payload: ActivityCenterPayload = {
   summary: {
@@ -31,6 +31,28 @@ const payload: ActivityCenterPayload = {
   updated_at_ts: 1_745_411_700,
 };
 
+const jobPayload: JobCenterPayload = {
+  overview: {
+    running_count: 1,
+    failed_count: 0,
+    completed_recent_count: 0,
+  },
+  items: [
+    {
+      job_id: "embedding-index:1:local-fastembed:intfloat__multilingual-e5-base",
+      kind: "embedding_index",
+      status: "running",
+      stage: "embedding_generating",
+      title: "Vector index",
+      message: "Generating embedding for tauri-apps/tauri",
+      progress: { completed: 3, total: 10, label: "3 / 10" },
+      failed_count: 0,
+      error: null,
+      updated_at_ts: 1_745_411_701,
+    },
+  ],
+};
+
 beforeEach(async () => {
   await i18n.changeLanguage("en");
 });
@@ -45,6 +67,50 @@ test("renders active and failed counts with primary progress", () => {
   expect(screen.getByText("1 failed")).toBeInTheDocument();
   expect(screen.getByText("Vector index")).toBeInTheDocument();
   expect(screen.getByText("0 / 706")).toBeInTheDocument();
+});
+
+test("prefers job center progress over legacy activity payload", () => {
+  render(
+    <ActivityIndicator
+      jobPayload={jobPayload}
+      payload={payload}
+      onOpenActivityCenter={vi.fn()}
+    />,
+  );
+
+  expect(screen.getByText("Vector index")).toBeInTheDocument();
+  expect(screen.getByText("1 active")).toBeInTheDocument();
+  expect(screen.queryByText("1 failed")).not.toBeInTheDocument();
+  expect(screen.getByText("3 / 10")).toBeInTheDocument();
+  expect(screen.queryByText("0 / 706")).not.toBeInTheDocument();
+});
+
+test("renders failed job state without showing completed progress", () => {
+  render(
+    <ActivityIndicator
+      jobPayload={{
+        overview: {
+          running_count: 0,
+          failed_count: 1,
+          completed_recent_count: 5,
+        },
+        items: [
+          {
+            ...jobPayload.items[0],
+            status: "failed",
+            progress: { completed: 10, total: 10, label: "10 / 10" },
+            failed_count: 1,
+            error: "vector write failed",
+          },
+        ],
+      }}
+      payload={null}
+      onOpenActivityCenter={vi.fn()}
+    />,
+  );
+
+  expect(screen.getByText("1 failed")).toBeInTheDocument();
+  expect(screen.queryByText("10 / 10")).not.toBeInTheDocument();
 });
 
 test("opens activity drawer from indicator", async () => {

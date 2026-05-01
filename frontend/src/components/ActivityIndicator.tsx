@@ -1,23 +1,40 @@
 import { Activity, AlertTriangle } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
-import type { ActivityCenterPayload } from "../types";
+import type {
+  ActivityCenterPayload,
+  ActivityProgress,
+  JobCenterItem,
+  JobCenterPayload,
+} from "../types";
 
 interface ActivityIndicatorProps {
+  jobPayload?: JobCenterPayload | null;
   payload: ActivityCenterPayload | null;
   onOpenActivityCenter: () => void;
 }
 
-export function ActivityIndicator({ payload, onOpenActivityCenter }: ActivityIndicatorProps) {
+interface IndicatorState {
+  activeCount: number;
+  failedCount: number;
+  primaryLabel: string | null;
+  primaryProgress: ActivityProgress | null;
+}
+
+export function ActivityIndicator({
+  jobPayload,
+  payload,
+  onOpenActivityCenter,
+}: ActivityIndicatorProps) {
   const { t } = useTranslation();
-  const activeCount = payload?.summary.active_count ?? 0;
-  const failedCount = payload?.summary.failed_count ?? 0;
-  if (!payload || (activeCount === 0 && failedCount === 0)) {
+  const indicator = indicatorStateFromJobCenter(jobPayload) ?? indicatorStateFromActivity(payload);
+  if (!indicator || (indicator.activeCount === 0 && indicator.failedCount === 0)) {
     return null;
   }
 
-  const primaryLabel = payload?.summary.primary_label ?? t("activity.idle");
-  const primaryProgress = activeCount > 0 ? payload?.summary.primary_progress : null;
+  const { activeCount, failedCount } = indicator;
+  const primaryLabel = indicator.primaryLabel ?? t("activity.idle");
+  const primaryProgress = activeCount > 0 ? indicator.primaryProgress : null;
   const hasAttention = activeCount > 0 || failedCount > 0;
   const toneClassName =
     failedCount > 0 && activeCount === 0
@@ -72,5 +89,41 @@ export function ActivityIndicator({ payload, onOpenActivityCenter }: ActivityInd
         </span>
       ) : null}
     </button>
+  );
+}
+
+function indicatorStateFromJobCenter(payload?: JobCenterPayload | null): IndicatorState | null {
+  if (!payload || (payload.overview.running_count === 0 && payload.overview.failed_count === 0)) {
+    return null;
+  }
+
+  const primaryJob = primaryJobItem(payload.items);
+  return {
+    activeCount: payload.overview.running_count,
+    failedCount: payload.overview.failed_count,
+    primaryLabel: primaryJob?.title ?? null,
+    primaryProgress: primaryJob?.progress ?? null,
+  };
+}
+
+function indicatorStateFromActivity(payload: ActivityCenterPayload | null): IndicatorState | null {
+  if (!payload) {
+    return null;
+  }
+
+  return {
+    activeCount: payload.summary.active_count,
+    failedCount: payload.summary.failed_count,
+    primaryLabel: payload.summary.primary_label,
+    primaryProgress: payload.summary.primary_progress,
+  };
+}
+
+function primaryJobItem(items: JobCenterItem[]): JobCenterItem | null {
+  return (
+    items.find((item) => item.status === "running") ??
+    items.find((item) => item.status === "pending" || item.status === "waiting") ??
+    items.find((item) => item.status === "failed") ??
+    null
   );
 }

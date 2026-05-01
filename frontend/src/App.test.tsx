@@ -1234,6 +1234,49 @@ describe("App home shell", () => {
     expect(screen.getByText(/Waiting for repository analysis/i)).toBeInTheDocument();
   });
 
+  it("shows job center progress in the toolbar activity indicator", async () => {
+    apiMocks.hasTauriRuntime.mockReturnValue(true);
+    apiMocks.getSettings.mockResolvedValue(connectedSettings);
+    apiMocks.getDashboard.mockResolvedValue(connectedDashboard);
+    apiMocks.getActivityCenter.mockResolvedValue({
+      ...emptyActivityCenterPayload,
+      summary: {
+        active_count: 1,
+        failed_count: 1,
+        primary_label: "Repository analysis",
+        primary_progress: { completed: 0, total: 706, label: "0 / 706" },
+      },
+    });
+    apiMocks.getJobCenter.mockResolvedValue({
+      overview: {
+        running_count: 1,
+        failed_count: 0,
+        completed_recent_count: 12,
+      },
+      items: [
+        {
+          job_id: "embedding-index:1:local-fastembed:intfloat__multilingual-e5-base",
+          kind: "embedding_index",
+          status: "running",
+          stage: "embedding_generating",
+          title: "Vector index",
+          message: "Generating embedding for tauri-apps/tauri",
+          progress: { completed: 3, total: 10, label: "3 / 10" },
+          failed_count: 0,
+          error: null,
+          updated_at_ts: 1_776_852_000,
+        },
+      ],
+    } satisfies JobCenterPayload);
+
+    render(<App />);
+
+    expect(await screen.findByText("Vector index")).toBeInTheDocument();
+    expect(screen.getByText("1 active")).toBeInTheDocument();
+    expect(screen.getByText("3 / 10")).toBeInTheDocument();
+    expect(screen.queryByText("0 / 706")).not.toBeInTheDocument();
+  });
+
   it("refreshes activity center when an activity event arrives", async () => {
     const activityListener: {
       handler: ((payload: ActivityEventPayload) => void) | null;

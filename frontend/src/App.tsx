@@ -165,7 +165,7 @@ export function App() {
   const [taskCenterFilter, setTaskCenterFilter] = useState<TaskCenterFilter>("all");
   const [taskCenterPayload, setTaskCenterPayload] = useState<TaskCenterPayload | null>(null);
   const [activityPayload, setActivityPayload] = useState<ActivityCenterPayload | null>(null);
-  const [, setJobCenterPayload] = useState<JobCenterPayload | null>(null);
+  const [jobCenterPayload, setJobCenterPayload] = useState<JobCenterPayload | null>(null);
   const [isActivityDrawerOpen, setIsActivityDrawerOpen] = useState(false);
   const [isTaskCenterLoading, setIsTaskCenterLoading] = useState(false);
   const [isTaskCenterActionPending, setIsTaskCenterActionPending] = useState(false);
@@ -1142,6 +1142,7 @@ export function App() {
               <div className="min-w-0">
                 <WorkspaceToolbarStatus
                   activityPayload={activityPayload}
+                  jobCenterPayload={jobCenterPayload}
                   currentLocale={currentLocale}
                   currentStage={toolbarCurrentStage}
                   failedRepositoriesCount={dashboard.failed_repositories_count}
