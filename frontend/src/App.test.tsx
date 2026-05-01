@@ -1,4 +1,4 @@
-import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -1203,6 +1203,28 @@ describe("App home shell", () => {
     apiMocks.hasTauriRuntime.mockReturnValue(true);
     apiMocks.getSettings.mockResolvedValue(connectedSettings);
     apiMocks.getDashboard.mockResolvedValue(connectedDashboard);
+    apiMocks.getJobCenter.mockResolvedValue({
+      overview: {
+        running_count: 1,
+        failed_count: 0,
+        completed_recent_count: 0,
+      },
+      items: [
+        {
+          job_id: "embedding-index:1:local-fastembed:intfloat__multilingual-e5-base",
+          kind: "embedding_index",
+          status: "waiting",
+          stage: "embedding_preparing",
+          title: "Vector index",
+          message:
+            "Waiting for repository analysis. 706 repositories will be indexed automatically as analysis finishes.",
+          progress: { completed: 0, total: 706, label: "0 / 706" },
+          failed_count: 0,
+          error: null,
+          updated_at_ts: 1_745_411_700,
+        },
+      ],
+    } satisfies JobCenterPayload);
     apiMocks.getActivityCenter.mockResolvedValue({
       summary: {
         active_count: 1,
@@ -1357,6 +1379,47 @@ describe("App home shell", () => {
     });
 
     await waitFor(() => expect(apiMocks.getJobCenter).toHaveBeenCalledTimes(2));
+  });
+
+  it("does not refresh legacy activity center when a job event arrives", async () => {
+    let handler: ((payload: JobEventPayload) => void) | null;
+    apiMocks.hasTauriRuntime.mockReturnValue(true);
+    apiMocks.getSettings.mockResolvedValue(connectedSettings);
+    apiMocks.getDashboard.mockResolvedValue(connectedDashboard);
+    jobEventMocks.listenToJobEvents.mockImplementation((nextHandler) => {
+      handler = nextHandler;
+      return Promise.resolve(vi.fn());
+    });
+
+    render(<App />);
+
+    await waitFor(() => expect(jobEventMocks.listenToJobEvents).toHaveBeenCalledTimes(1));
+    const activityCallsBeforeEvent = apiMocks.getActivityCenter.mock.calls.length;
+
+    act(() => {
+      handler?.({
+        job_id: "sync:1",
+        item_id: null,
+        kind: "sync_stars",
+        status: "running",
+        stage: "sync_discovering",
+        title: "Star sync",
+        message: "Syncing starred repositories",
+        current: 0,
+        total: 0,
+        failed: 0,
+        target_type: null,
+        target_id: null,
+        target_label: null,
+        embedding_provider: null,
+        embedding_model: null,
+        error: null,
+        updated_at_ts: 1_745_411_703,
+      });
+    });
+
+    await waitFor(() => expect(apiMocks.getJobCenter).toHaveBeenCalledTimes(2));
+    expect(apiMocks.getActivityCenter).toHaveBeenCalledTimes(activityCallsBeforeEvent);
   });
 
   it("still allows locale switching while settings is a standalone view", async () => {

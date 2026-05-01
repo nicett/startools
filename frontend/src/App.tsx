@@ -626,7 +626,7 @@ export function App() {
 
       refreshTimer = window.setTimeout(() => {
         refreshTimer = null;
-        void Promise.all([refreshJobCenter(), refreshActivityCenter()]).catch(() => {
+        void refreshJobCenter().catch(() => {
           // Job Center is durable; the next event or poll can recover failed refreshes.
         });
       }, 150);
@@ -653,7 +653,7 @@ export function App() {
       }
       unlisten?.();
     };
-  }, [refreshActivityCenter, refreshJobCenter, tauriRuntime]);
+  }, [refreshJobCenter, tauriRuntime]);
 
   const refreshTaskCenter = useCallback(async () => {
     if (!tauriRuntime) {
