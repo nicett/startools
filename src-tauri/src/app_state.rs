@@ -59,6 +59,11 @@ impl MountedAccountState {
         self.sync_supervisor = self.sync_supervisor.with_event_sink(sink);
         self
     }
+
+    pub fn with_job_event_sink(mut self, sink: Arc<dyn JobEventSink>) -> Self {
+        self.sync_supervisor = self.sync_supervisor.with_job_event_sink(sink);
+        self
+    }
 }
 
 #[derive(Clone)]
@@ -115,8 +120,13 @@ impl AppState {
     }
 
     pub fn replace_mounted_account(&self, mounted_account: Option<MountedAccountState>) {
-        let sink = self.activity_event_sink();
-        let mounted_account = mounted_account.map(|account| account.with_activity_event_sink(sink));
+        let activity_sink = self.activity_event_sink();
+        let job_sink = self.job_event_sink();
+        let mounted_account = mounted_account.map(|account| {
+            account
+                .with_activity_event_sink(activity_sink)
+                .with_job_event_sink(job_sink)
+        });
         *self
             .mounted_account
             .write()
@@ -154,6 +164,14 @@ impl AppState {
             .job_event_sink
             .write()
             .expect("job event sink write lock poisoned") = sink;
+        let sink = self.job_event_sink();
+        let mut mounted_account = self
+            .mounted_account
+            .write()
+            .expect("mounted account write lock poisoned");
+        if let Some(account) = mounted_account.take() {
+            *mounted_account = Some(account.with_job_event_sink(sink));
+        }
     }
 
     pub fn job_event_sink(&self) -> Arc<dyn JobEventSink> {
