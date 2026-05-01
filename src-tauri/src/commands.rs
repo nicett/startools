@@ -1883,7 +1883,16 @@ pub async fn get_job_center_payload_for_state(
         Some("failed") => JobCenterFilter::Failed,
         _ => JobCenterFilter::All,
     };
-    let rows = state.controller_db.job_center_rows(filter).await?;
+    let mut rows = state.controller_db.job_center_rows(filter).await?;
+    if let Some(account) = state.mounted_account() {
+        rows.extend(account.db.job_center_rows(filter).await?);
+    }
+    rows.sort_by(|left, right| {
+        job_status_sort_rank(left.status)
+            .cmp(&job_status_sort_rank(right.status))
+            .then_with(|| right.updated_at_ts.cmp(&left.updated_at_ts))
+    });
+    rows.truncate(100);
     let running_count = rows
         .iter()
         .filter(|row| {
@@ -1928,6 +1937,16 @@ pub async fn get_job_center_payload_for_state(
             })
             .collect(),
     })
+}
+
+fn job_status_sort_rank(status: JobStatus) -> i32 {
+    match status {
+        JobStatus::Running => 0,
+        JobStatus::Pending => 1,
+        JobStatus::Waiting => 2,
+        JobStatus::Failed => 3,
+        _ => 4,
+    }
 }
 
 async fn clear_failed_repository_tasks_payload_for_state(

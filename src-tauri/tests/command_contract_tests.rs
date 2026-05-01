@@ -290,6 +290,72 @@ async fn job_center_payload_serializes_expected_keys() {
 }
 
 #[tokio::test]
+async fn job_center_payload_includes_mounted_account_jobs() {
+    let controller_db = Db::in_memory().await.unwrap();
+    let account_db = Db::in_memory().await.unwrap();
+    controller_db
+        .upsert_job(JobInput {
+            id: "model-download:intfloat__multilingual-e5-small".to_string(),
+            account_id: None,
+            kind: JobKind::ModelDownload,
+            status: JobStatus::Running,
+            stage: JobStage::ModelDownloadDownloading.as_str().to_string(),
+            title: "Model download".to_string(),
+            message: Some("Downloading model".to_string()),
+            current_count: 50,
+            total_count: 100,
+            failed_count: 0,
+            payload_json: serde_json::json!({"model_id":"intfloat/multilingual-e5-small"}),
+            result_json: None,
+            error_message: None,
+        })
+        .await
+        .unwrap();
+    account_db
+        .upsert_job(JobInput {
+            id: "repository-analysis:1".to_string(),
+            account_id: Some(1),
+            kind: JobKind::RepositoryAnalysis,
+            status: JobStatus::Running,
+            stage: "analysis_running_llm".to_string(),
+            title: "Repository analysis".to_string(),
+            message: Some("Analyzing repositories".to_string()),
+            current_count: 2,
+            total_count: 10,
+            failed_count: 0,
+            payload_json: serde_json::json!({"account_id":1}),
+            result_json: None,
+            error_message: None,
+        })
+        .await
+        .unwrap();
+    let state = AppState::with_mounted_account(
+        controller_db,
+        "controller.sqlite".to_string(),
+        MountedAccountState::new(
+            account_db.clone(),
+            1,
+            account_db,
+            "account.sqlite".to_string(),
+            "vectors".to_string(),
+        ),
+    );
+
+    let payload = get_job_center_payload_for_state(&state, JobCenterInput { filter: None })
+        .await
+        .unwrap();
+
+    assert_eq!(payload.overview.running_count, 2);
+    let job_ids = payload
+        .items
+        .iter()
+        .map(|item| item.job_id.as_str())
+        .collect::<Vec<_>>();
+    assert!(job_ids.contains(&"model-download:intfloat__multilingual-e5-small"));
+    assert!(job_ids.contains(&"repository-analysis:1"));
+}
+
+#[tokio::test]
 async fn start_model_download_returns_job_before_installer_finishes() {
     let root = unique_temp_path("start-model-download-job");
     let state = AppState::controller_only(
