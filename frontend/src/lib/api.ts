@@ -18,7 +18,6 @@ import type {
   SettingsPayload,
   SyncCenterPayload,
   SyncRequestPayload,
-  SyncStarsResult,
   TaskCenterFilter,
   TaskMaintenancePayload,
   TaskCenterPayload,
@@ -91,10 +90,6 @@ export function signOutCurrentAccount(): Promise<SettingsPayload> {
 
 export function purgeCurrentAccountAndSignOut(): Promise<SettingsPayload> {
   return invoke<SettingsPayload>("purge_current_account_and_sign_out");
-}
-
-export function syncGitHubStars(): Promise<SyncStarsResult> {
-  return invoke<SyncStarsResult>("sync_github_stars");
 }
 
 export function getSyncCenter(): Promise<SyncCenterPayload> {
