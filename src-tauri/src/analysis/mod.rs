@@ -2,9 +2,7 @@ pub mod collections;
 
 use crate::ai::{RepoAnalysisInput, RepoAnalyzer};
 use crate::error::{AppError, AppResult};
-use crate::search::repository_indexer::{
-    enqueue_repository_vector_index, enqueue_repository_vector_index_for_model,
-};
+use crate::search::embedding_index_job::start_or_resume_unified_embedding_index_job;
 use crate::storage::{Db, UsageInput};
 
 pub use collections::{upsert_collection_draft, CollectionDraft, CollectionItemDraft};
@@ -38,7 +36,7 @@ pub async fn analyze_repository_with_embedding_index_options<A: RepoAnalyzer + ?
     db: &Db,
     analyzer: &A,
     repository_id: i64,
-    force_vector_reindex: bool,
+    _force_vector_reindex: bool,
     embedding_provider: Option<&str>,
     embedding_model: Option<&str>,
 ) -> AppResult<()> {
@@ -46,6 +44,7 @@ pub async fn analyze_repository_with_embedding_index_options<A: RepoAnalyzer + ?
         .get_repository(repository_id)
         .await?
         .ok_or_else(|| AppError::Storage(format!("repository {repository_id} not found")))?;
+    let account_id = repo.account_id;
 
     let input = RepoAnalysisInput {
         owner: repo.owner_login,
@@ -83,18 +82,12 @@ pub async fn analyze_repository_with_embedding_index_options<A: RepoAnalyzer + ?
             .filter(|value| !value.is_empty()),
     ) {
         (Some(provider), Some(model)) => {
-            enqueue_repository_vector_index_for_model(
-                db,
-                repository_id,
-                provider,
-                model,
-                force_vector_reindex,
+            start_or_resume_unified_embedding_index_job(
+                db, account_id, provider, model, None, None,
             )
             .await?;
         }
-        _ => {
-            enqueue_repository_vector_index(db, repository_id, force_vector_reindex).await?;
-        }
+        _ => {}
     }
 
     Ok(())

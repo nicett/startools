@@ -843,6 +843,7 @@ impl Db {
         })?;
 
         upsert_repo_analysis_with_connection(&mut *tx, repository_id, output).await?;
+        mark_repo_embeddings_stale_with_connection(&mut *tx, repository_id).await?;
 
         if let Some(usage) = usage {
             insert_usage_with_connection(&mut *tx, usage).await.map_err(|err| match err {
@@ -1133,6 +1134,29 @@ async fn upsert_repo_analysis_with_connection(
     .map_err(|err| {
         AppError::Storage(format!(
             "upsert repo analysis for repository {repository_id}: {err}"
+        ))
+    })?;
+
+    Ok(())
+}
+
+async fn mark_repo_embeddings_stale_with_connection(
+    conn: &mut sqlx::SqliteConnection,
+    repository_id: i64,
+) -> AppResult<()> {
+    sqlx::query(
+        r#"UPDATE repo_embedding_status
+        SET status = 'stale',
+            error_message = NULL
+        WHERE repo_id = ?1
+          AND status = 'embedded'"#,
+    )
+    .bind(repository_id)
+    .execute(conn)
+    .await
+    .map_err(|err| {
+        AppError::Storage(format!(
+            "mark repo embeddings stale for repository {repository_id}: {err}"
         ))
     })?;
 

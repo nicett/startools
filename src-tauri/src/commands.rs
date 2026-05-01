@@ -46,8 +46,7 @@ use crate::search::{
     },
     build_vector_store_from_embedding_model_with_local_embedding_data_dir,
     embedding_index_job::{
-        start_or_resume_embedding_index_job, start_or_resume_unified_embedding_index_job,
-        unified_embedding_index_job_id,
+        start_or_resume_unified_embedding_index_job, unified_embedding_index_job_id,
     },
     embedding_index_readiness::{
         embedding_index_readiness, promote_active_embedding_model_if_strictly_ready,
@@ -1542,40 +1541,6 @@ pub async fn purge_current_account_and_sign_out_payload(
         .delete_account_by_id(current_account.id)
         .await?;
     state.controller_db.clear_github_session().await?;
-    load_settings_payload_for_state(state).await
-}
-
-pub async fn start_embedding_index_build_payload(state: &AppState) -> AppResult<SettingsPayload> {
-    let _ = current_account_required_from_controller(state).await?;
-    let account_db = account_db_required(state)?;
-    let settings = state
-        .controller_db
-        .get_settings()
-        .await?
-        .ok_or_else(|| AppError::Config("Embedding model is not configured".to_string()))?;
-    let Some((provider, model)) = embedding_key_from_settings(Some(&settings)) else {
-        return Err(AppError::Config(
-            "Embedding model is not configured".to_string(),
-        ));
-    };
-
-    let completed = start_or_resume_embedding_index_job(
-        &account_db,
-        &provider,
-        &model,
-        None,
-        Some(state.activity_event_sink()),
-    )
-    .await?;
-    if completed {
-        promote_active_embedding_model_if_strictly_ready(
-            &state.controller_db,
-            &account_db,
-            &provider,
-            &model,
-        )
-        .await?;
-    }
     load_settings_payload_for_state(state).await
 }
 

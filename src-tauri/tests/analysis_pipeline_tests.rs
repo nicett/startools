@@ -1,10 +1,13 @@
 use async_trait::async_trait;
 use serde_json::json;
 use startools_lib::ai::{AiResponse, RepoAnalysisInput, RepoAnalysisOutput, RepoAnalyzer};
-use startools_lib::analysis::analyze_repository;
+use startools_lib::analysis::{
+    analyze_repository, analyze_repository_with_embedding_index_options,
+};
 use startools_lib::domain::{TaskKind, TaskStatus, UsageRecord};
 use startools_lib::error::AppError;
-use startools_lib::storage::{Db, RepositoryInput};
+use startools_lib::storage::search::{RepoEmbeddingStatusInput, RepoEmbeddingStatusKind};
+use startools_lib::storage::{Db, JobKind, JobStatus, RepositoryInput};
 use startools_lib::tasks::runner::{
     claim_repository_tasks_up_to_limit, RepositoryTaskClaimBatch, REPOSITORY_TASK_CONCURRENCY,
 };
@@ -382,11 +385,11 @@ async fn repository_analysis_records_provider_and_model_from_analyzer() {
 }
 
 #[tokio::test]
-async fn repository_analysis_enqueues_build_repo_vector_index_after_success() {
+async fn repository_analysis_creates_embedding_index_job_item_after_success() {
     let db = Db::in_memory().await.unwrap();
     let repo_id = seed_repo(&db).await;
 
-    analyze_repository(
+    analyze_repository_with_embedding_index_options(
         &db,
         &MockAnalyzer {
             output: sample_output("Desktop app framework", 92),
@@ -395,13 +398,76 @@ async fn repository_analysis_enqueues_build_repo_vector_index_after_success() {
             model: "mock",
         },
         repo_id,
+        false,
+        Some("local-fastembed"),
+        Some("intfloat/multilingual-e5-base"),
     )
     .await
     .unwrap();
 
-    let task = db.claim_next_task().await.unwrap().unwrap();
-    assert_eq!(task.kind, TaskKind::BuildRepoVectorIndex);
-    assert_eq!(task.payload["repository_id"], repo_id);
+    let old_task_count: (i64,) =
+        sqlx::query_as("SELECT COUNT(*) FROM tasks WHERE kind = 'build_repo_vector_index'")
+            .fetch_one(db.pool())
+            .await
+            .unwrap();
+    assert_eq!(old_task_count.0, 0);
+
+    let job_id = "embedding-index:1:local-fastembed:intfloat__multilingual-e5-base";
+    let job = db.job_by_id(job_id).await.unwrap().unwrap();
+    assert_eq!(job.kind, JobKind::EmbeddingIndex);
+    assert_eq!(job.status, JobStatus::Running);
+
+    let items = db.job_items_for_job(job_id).await.unwrap();
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0].target_id, repo_id.to_string());
+    assert_eq!(items[0].status, JobStatus::Pending);
+}
+
+#[tokio::test]
+async fn repository_analysis_marks_existing_embedding_stale_before_creating_job_item() {
+    let db = Db::in_memory().await.unwrap();
+    let repo_id = seed_repo(&db).await;
+    db.upsert_repo_embedding_status(RepoEmbeddingStatusInput {
+        repo_id,
+        embedding_provider: "local-fastembed".to_string(),
+        embedding_model: "intfloat/multilingual-e5-base".to_string(),
+        embedding_dim: Some(768),
+        embedding_text_hash: "previous-hash".to_string(),
+        status: RepoEmbeddingStatusKind::Embedded,
+        error_message: None,
+    })
+    .await
+    .unwrap();
+
+    analyze_repository_with_embedding_index_options(
+        &db,
+        &MockAnalyzer {
+            output: sample_output("Updated desktop app framework", 94),
+            usage: Some(sample_usage()),
+            provider: "mock",
+            model: "mock",
+        },
+        repo_id,
+        false,
+        Some("local-fastembed"),
+        Some("intfloat/multilingual-e5-base"),
+    )
+    .await
+    .unwrap();
+
+    let status = db
+        .repo_embedding_status(repo_id, "local-fastembed", "intfloat/multilingual-e5-base")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(status.status, RepoEmbeddingStatusKind::Stale);
+
+    let items = db
+        .job_items_for_job("embedding-index:1:local-fastembed:intfloat__multilingual-e5-base")
+        .await
+        .unwrap();
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0].target_id, repo_id.to_string());
 }
 
 #[tokio::test]

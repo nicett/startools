@@ -364,7 +364,8 @@ async fn no_active_account_leaves_account_storage_unmounted() {
 }
 
 #[tokio::test]
-async fn run_next_repository_task_processes_analysis_and_enqueues_vector_index() {
+async fn run_next_repository_task_processes_analysis_without_legacy_vector_task_when_model_missing()
+{
     let db = Db::in_memory().await.unwrap();
     let repository_id = seed_repo(&db, 42).await;
     let task_id = db
@@ -384,7 +385,7 @@ async fn run_next_repository_task_processes_analysis_and_enqueues_vector_index()
     assert_eq!(outcome.status, TaskStatus::Succeeded);
     assert!(outcome.error.is_none());
     assert!(db.get_repo_analysis(repository_id).await.unwrap().is_some());
-    assert!(db
+    assert!(!db
         .has_active_repository_task(TaskKind::BuildRepoVectorIndex, repository_id)
         .await
         .unwrap());
@@ -430,20 +431,22 @@ async fn run_next_repository_task_enqueues_desired_embedding_index_model_after_a
         .unwrap();
 
     assert_eq!(outcome.status, TaskStatus::Succeeded);
-    let (payload_json,): (String,) = sqlx::query_as(
-        r#"SELECT payload_json
-        FROM tasks
-        WHERE kind = 'build_repo_vector_index'
-          AND status = 'pending'
-        LIMIT 1"#,
-    )
-    .fetch_one(db.pool())
-    .await
-    .unwrap();
-    let payload: serde_json::Value = serde_json::from_str(&payload_json).unwrap();
-    assert_eq!(payload["repository_id"], repository_id);
-    assert_eq!(payload["embedding_provider"], "local-fastembed");
-    assert_eq!(payload["embedding_model"], "intfloat/multilingual-e5-base");
+    let old_task_count: (i64,) =
+        sqlx::query_as("SELECT COUNT(*) FROM tasks WHERE kind = 'build_repo_vector_index'")
+            .fetch_one(db.pool())
+            .await
+            .unwrap();
+    assert_eq!(old_task_count.0, 0);
+
+    let job_id = "embedding-index:1:local-fastembed:intfloat__multilingual-e5-base";
+    let job = db.job_by_id(job_id).await.unwrap().unwrap();
+    assert_eq!(job.status, JobStatus::Running);
+    assert_eq!(job.total_count, 1);
+
+    let items = db.job_items_for_job(job_id).await.unwrap();
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0].target_id, repository_id.to_string());
+    assert_eq!(items[0].status, JobStatus::Pending);
 }
 
 #[tokio::test]
