@@ -1,5 +1,4 @@
 import { cleanup, render, screen } from "@testing-library/react";
-import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 
 import { ActivityDrawer } from "../components/ActivityDrawer";
@@ -78,9 +77,7 @@ beforeEach(async () => {
 
 afterEach(() => cleanup());
 
-test("renders waiting explanation and action buttons", async () => {
-  const user = userEvent.setup();
-  const onNavigate = vi.fn();
+test("renders embedding summary without legacy activity action cards", () => {
   const onClose = vi.fn();
 
   render(
@@ -88,19 +85,16 @@ test("renders waiting explanation and action buttons", async () => {
       open
       payload={payload}
       onClose={onClose}
-      onNavigate={onNavigate}
     />,
   );
 
   expect(screen.getByRole("dialog", { name: /background activity/i })).toBeInTheDocument();
-  expect(screen.getAllByText("Vector index").length).toBeGreaterThan(0);
   expect(screen.getByText(/Current search index/i)).toBeInTheDocument();
   expect(screen.getByText(/intfloat\/multilingual-e5-small/i)).toBeInTheDocument();
-  expect(screen.getByText(/Waiting for repository analysis/i)).toBeInTheDocument();
-  expect(screen.getAllByText("0 / 706").length).toBeGreaterThan(0);
-
-  await user.click(screen.getByRole("button", { name: "Open task center" }));
-  expect(onNavigate).toHaveBeenCalledWith("task_center", "running");
+  expect(screen.getByText("0 / 706")).toBeInTheDocument();
+  expect(screen.queryByText(/Waiting for repository analysis/i)).not.toBeInTheDocument();
+  expect(screen.queryByText("Repository analysis")).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Open task center" })).not.toBeInTheDocument();
 });
 
 test("prefers job center items over legacy activity items", () => {
@@ -110,7 +104,6 @@ test("prefers job center items over legacy activity items", () => {
       jobPayload={jobPayload}
       payload={payload}
       onClose={vi.fn()}
-      onNavigate={vi.fn()}
     />,
   );
 
@@ -135,7 +128,6 @@ test("does not show legacy task items when loaded job center is idle", () => {
       }}
       payload={payload}
       onClose={vi.fn()}
-      onNavigate={vi.fn()}
     />,
   );
 
@@ -170,7 +162,6 @@ test("renders sync star jobs with localized kind label", () => {
       }}
       payload={null}
       onClose={vi.fn()}
-      onNavigate={vi.fn()}
     />,
   );
 
@@ -202,7 +193,6 @@ test("renders failed job details from job center", () => {
       }}
       payload={null}
       onClose={vi.fn()}
-      onNavigate={vi.fn()}
     />,
   );
 
@@ -216,7 +206,6 @@ test("does not render when closed", () => {
       open={false}
       payload={payload}
       onClose={vi.fn()}
-      onNavigate={vi.fn()}
     />,
   );
   expect(screen.queryByRole("dialog")).not.toBeInTheDocument();

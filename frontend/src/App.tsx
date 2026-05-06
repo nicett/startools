@@ -40,7 +40,6 @@ import {
 import { listenToActivityEvents } from "./lib/activityEvents";
 import { listenToJobEvents } from "./lib/jobEvents";
 import type {
-  ActivityActionTarget,
   ActivityCenterPayload,
   DashboardPayload,
   JobCenterPayload,
@@ -734,22 +733,6 @@ export function App() {
     }
   }
 
-  function handleActivityNavigate(target: ActivityActionTarget, filter: string | null) {
-    setIsActivityDrawerOpen(false);
-    if (target === "sync_center") {
-      setActiveView("sync");
-      return;
-    }
-    if (target === "task_center") {
-      setTaskCenterFilter(filter === "running" || filter === "failed" ? filter : "all");
-      setActiveView("tasks");
-      return;
-    }
-    if (target === "settings") {
-      setActiveView("settings");
-    }
-  }
-
   function clearSignedInViewState() {
     setBrowseRepositories([]);
     setBrowseTotal(0);
@@ -1277,7 +1260,6 @@ export function App() {
         jobPayload={jobCenterPayload}
         payload={activityPayload}
         onClose={() => setIsActivityDrawerOpen(false)}
-        onNavigate={handleActivityNavigate}
       />
     </main>
   );
