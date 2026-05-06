@@ -249,7 +249,7 @@ pub struct JobCenterItemPayload {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct TaskMaintenancePayload {
+pub struct JobMaintenancePayload {
     pub affected_count: u64,
 }
 
@@ -1845,9 +1845,9 @@ fn job_status_sort_rank(status: JobStatus) -> i32 {
     }
 }
 
-pub async fn clear_failed_repository_tasks_payload_for_state(
+pub async fn clear_failed_jobs_payload_for_state(
     state: &AppState,
-) -> AppResult<TaskMaintenancePayload> {
+) -> AppResult<JobMaintenancePayload> {
     let account = mounted_account(state)
         .ok_or_else(|| AppError::Config("GitHub account is not configured".to_string()))?;
     let task_count = account
@@ -1858,14 +1858,14 @@ pub async fn clear_failed_repository_tasks_payload_for_state(
         .db
         .cancel_failed_jobs("cleared_failed", "Cleared failed background job")
         .await?;
-    Ok(TaskMaintenancePayload {
+    Ok(JobMaintenancePayload {
         affected_count: task_count + job_count,
     })
 }
 
-pub async fn retry_failed_repository_tasks_payload_for_state(
+pub async fn retry_failed_jobs_payload_for_state(
     state: &AppState,
-) -> AppResult<TaskMaintenancePayload> {
+) -> AppResult<JobMaintenancePayload> {
     let account = mounted_account(state)
         .ok_or_else(|| AppError::Config("GitHub account is not configured".to_string()))?;
     let task_count = account
@@ -1890,7 +1890,7 @@ pub async fn retry_failed_repository_tasks_payload_for_state(
             "Retrying vector index",
         )
         .await?;
-    Ok(TaskMaintenancePayload {
+    Ok(JobMaintenancePayload {
         affected_count: task_count + analysis_job_count + embedding_job_count,
     })
 }

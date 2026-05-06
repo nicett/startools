@@ -1,10 +1,10 @@
 use startools_lib::app_state::{resolve_account_storage_paths, AppState, MountedAccountState};
 use startools_lib::commands::{
-    analyze_repository_payload, clear_failed_repository_tasks_payload_for_state,
+    analyze_repository_payload, clear_failed_jobs_payload_for_state,
     get_job_center_payload_for_state, get_repository_detail_payload, list_repositories_payload,
     load_dashboard_payload, load_settings_payload, load_settings_payload_with_storage_paths,
     load_settings_payload_with_storage_paths_and_local_embedding_data_dir,
-    retry_failed_repository_tasks_payload_for_state, run_ai_finder_command_payload_for_state,
+    retry_failed_jobs_payload_for_state, run_ai_finder_command_payload_for_state,
     save_settings_payload_for_state,
     save_settings_payload_with_storage_paths_and_local_embedding_data_dir,
     start_embedding_index_build_job_payload_for_state,
@@ -324,9 +324,7 @@ async fn clear_failed_repository_tasks_also_clears_failed_account_jobs() {
         ),
     );
 
-    let payload = clear_failed_repository_tasks_payload_for_state(&state)
-        .await
-        .unwrap();
+    let payload = clear_failed_jobs_payload_for_state(&state).await.unwrap();
 
     assert_eq!(payload.affected_count, 1);
     let job = account_db
@@ -389,9 +387,7 @@ async fn retry_failed_repository_tasks_also_requeues_failed_job_items() {
         ),
     );
 
-    let payload = retry_failed_repository_tasks_payload_for_state(&state)
-        .await
-        .unwrap();
+    let payload = retry_failed_jobs_payload_for_state(&state).await.unwrap();
 
     assert_eq!(payload.affected_count, 1);
     let job = account_db.job_by_id(job_id).await.unwrap().unwrap();
