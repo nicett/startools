@@ -1,5 +1,6 @@
 use async_trait::async_trait;
 use futures::future::join_all;
+use serde_json::Value;
 use std::sync::Arc;
 use tokio::time::{sleep, Duration};
 
@@ -18,7 +19,8 @@ use crate::{
     search::{
         build_vector_store_from_settings,
         embedding_index_job::{
-            run_next_unified_embedding_index_item, unified_embedding_index_job_id,
+            run_next_unified_embedding_index_item, start_or_resume_unified_embedding_index_job,
+            unified_embedding_index_job_id,
         },
         embedding_index_readiness::promote_active_embedding_model_if_strictly_ready,
         repository_indexer::build_repository_vector_index_for_model,
@@ -86,6 +88,75 @@ pub async fn recover_repository_job_items(db: &Db) -> AppResult<u64> {
         .recover_interrupted_job_items(JobKind::RepositoryAnalysis)
         .await?;
     Ok(embedding + repository_analysis)
+}
+
+pub async fn convert_legacy_repository_tasks_to_job_items(db: &Db) -> AppResult<u64> {
+    let rows = sqlx::query_as::<_, (i64, String, String)>(
+        r#"SELECT id, kind, payload_json
+        FROM tasks
+        WHERE status IN ('pending', 'running', 'failed')
+          AND kind IN ('analyze_repo', 'build_repo_vector_index')
+        ORDER BY id ASC"#,
+    )
+    .fetch_all(db.pool())
+    .await
+    .map_err(|err| AppError::Storage(format!("load legacy repository tasks: {err}")))?;
+
+    let mut converted_count = 0_u64;
+    for (task_id, kind, payload_json) in rows {
+        let payload: Value = serde_json::from_str(&payload_json).map_err(|err| {
+            AppError::Storage(format!("parse legacy task {task_id} payload: {err}"))
+        })?;
+        let Some(repository_id) = payload.get("repository_id").and_then(Value::as_i64) else {
+            db.mark_legacy_task_converted(task_id).await?;
+            continue;
+        };
+        let Some(repository) = db.get_repository(repository_id).await? else {
+            db.mark_legacy_task_converted(task_id).await?;
+            continue;
+        };
+
+        match kind.as_str() {
+            "analyze_repo" => {
+                crate::tasks::repository_analysis_job::ensure_repository_analysis_job_item(
+                    db,
+                    repository.account_id,
+                    repository_id,
+                )
+                .await?;
+                converted_count += 1;
+            }
+            "build_repo_vector_index" => {
+                let provider = payload
+                    .get("embedding_provider")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|value| !value.is_empty());
+                let model = payload
+                    .get("embedding_model")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|value| !value.is_empty());
+                if let (Some(provider), Some(model)) = (provider, model) {
+                    start_or_resume_unified_embedding_index_job(
+                        db,
+                        repository.account_id,
+                        provider,
+                        model,
+                        None,
+                        None,
+                    )
+                    .await?;
+                    converted_count += 1;
+                }
+            }
+            _ => {}
+        }
+
+        db.mark_legacy_task_converted(task_id).await?;
+    }
+
+    Ok(converted_count)
 }
 
 pub async fn run_next_repository_task(

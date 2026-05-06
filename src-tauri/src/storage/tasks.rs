@@ -672,6 +672,25 @@ impl Db {
         }
         Ok(())
     }
+
+    pub async fn mark_legacy_task_converted(&self, id: i64) -> AppResult<()> {
+        sqlx::query(
+            r#"UPDATE tasks
+            SET status = 'succeeded',
+                completed_at = CURRENT_TIMESTAMP,
+                last_error = NULL,
+                updated_at = CURRENT_TIMESTAMP,
+                updated_at_ts = unixepoch()
+            WHERE id = ?1
+              AND status IN ('pending', 'running', 'failed')"#,
+        )
+        .bind(id)
+        .execute(self.pool())
+        .await
+        .map_err(|err| AppError::Storage(format!("mark legacy task {id} converted: {err}")))?;
+
+        Ok(())
+    }
 }
 
 fn stored_task_from_row(

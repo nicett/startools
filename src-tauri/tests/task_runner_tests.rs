@@ -20,7 +20,8 @@ use startools_lib::storage::{
     Db, JobInput, JobItemInput, JobKind, JobStatus, NewTask, RepositoryInput, SettingsInput,
 };
 use startools_lib::tasks::runner::{
-    recover_repository_job_items, run_next_repository_analysis_job_item, run_next_repository_task,
+    convert_legacy_repository_tasks_to_job_items, recover_repository_job_items,
+    run_next_repository_analysis_job_item, run_next_repository_task,
     run_next_repository_task_with_activity_and_job_events, run_next_repository_task_with_events,
     run_next_repository_task_with_refresher, RepositoryMetadataRefresher,
 };
@@ -457,6 +458,63 @@ async fn repository_analysis_job_item_executes_without_legacy_task() {
     let job = db.job_by_id(job_id).await.unwrap().unwrap();
     assert_eq!(job.status, JobStatus::Succeeded);
     assert_eq!(job.current_count, 1);
+}
+
+#[tokio::test]
+async fn legacy_tasks_are_converted_to_job_items_idempotently() {
+    let db = Db::in_memory().await.unwrap();
+    let analysis_repo_id = seed_repo(&db, 245).await;
+    let embedding_repo_id = seed_repo_with_analysis(&db, 246).await;
+
+    let analysis_task_id = db
+        .enqueue_task(NewTask {
+            kind: TaskKind::AnalyzeRepo,
+            payload: json!({ "repository_id": analysis_repo_id }),
+        })
+        .await
+        .unwrap();
+    db.claim_task(analysis_task_id).await.unwrap();
+
+    let embedding_task_id = db
+        .enqueue_task(NewTask {
+            kind: TaskKind::BuildRepoVectorIndex,
+            payload: json!({
+                "repository_id": embedding_repo_id,
+                "embedding_provider": "local-fastembed",
+                "embedding_model": "intfloat/multilingual-e5-small"
+            }),
+        })
+        .await
+        .unwrap();
+
+    let first_count = convert_legacy_repository_tasks_to_job_items(&db)
+        .await
+        .unwrap();
+    let second_count = convert_legacy_repository_tasks_to_job_items(&db)
+        .await
+        .unwrap();
+
+    assert_eq!(first_count, 2);
+    assert_eq!(second_count, 0);
+
+    let analysis_job_id = "repository-analysis:1";
+    let analysis_items = db.job_items_for_job(analysis_job_id).await.unwrap();
+    assert_eq!(analysis_items.len(), 1);
+    assert_eq!(analysis_items[0].kind, JobKind::RepositoryAnalysis);
+    assert_eq!(analysis_items[0].target_id, analysis_repo_id.to_string());
+    assert_eq!(analysis_items[0].status, JobStatus::Pending);
+
+    let embedding_job_id = "embedding-index:1:local-fastembed:intfloat__multilingual-e5-small";
+    let embedding_items = db.job_items_for_job(embedding_job_id).await.unwrap();
+    assert_eq!(embedding_items.len(), 1);
+    assert_eq!(embedding_items[0].kind, JobKind::EmbeddingIndex);
+    assert_eq!(embedding_items[0].target_id, embedding_repo_id.to_string());
+    assert_eq!(embedding_items[0].status, JobStatus::Pending);
+
+    let analysis_task = db.get_task(analysis_task_id).await.unwrap().unwrap();
+    let embedding_task = db.get_task(embedding_task_id).await.unwrap().unwrap();
+    assert_eq!(analysis_task.status, TaskStatus::Succeeded);
+    assert_eq!(embedding_task.status, TaskStatus::Succeeded);
 }
 
 #[tokio::test]
