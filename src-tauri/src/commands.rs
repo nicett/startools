@@ -266,13 +266,6 @@ pub struct TaskMaintenancePayload {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct SyncCenterPayload {
-    pub current: Option<crate::storage::sync_runs::SyncRunPayload>,
-    pub latest: Option<crate::storage::sync_runs::SyncRunPayload>,
-    pub history: Vec<crate::storage::sync_runs::SyncRunPayload>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SyncRequestPayload {
     pub accepted: bool,
     pub current_run_id: Option<i64>,
@@ -2710,22 +2703,6 @@ pub async fn get_task_center_payload(
                 },
             )
             .collect(),
-    })
-}
-
-pub async fn load_sync_center_payload(db: &Db) -> AppResult<SyncCenterPayload> {
-    let snapshot = match db.current_account().await? {
-        Some(account) => db.sync_center_snapshot_for_account(account.id).await?,
-        None => crate::storage::sync_runs::SyncCenterSnapshot {
-            current: None,
-            latest: None,
-            history: Vec::new(),
-        },
-    };
-    Ok(SyncCenterPayload {
-        current: snapshot.current,
-        latest: snapshot.latest,
-        history: snapshot.history,
     })
 }
 

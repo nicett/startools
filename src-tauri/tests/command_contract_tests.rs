@@ -14,8 +14,8 @@ use startools_lib::commands::{
     DashboardPayload, JobCenterInput, LocalEmbeddingModelInstallProgressPayload,
     LocalEmbeddingModelPayload, LocalEmbeddingModelsPayload, RepositoryDetailPayload,
     RepositoryListInput, RepositoryListItemPayload, RepositoryListPayload, SettingsPayload,
-    SyncCenterPayload, SyncRequestPayload, TaskCenterInput, TaskCenterItemPayload,
-    TaskCenterOverviewPayload, TaskCenterPayload,
+    SyncRequestPayload, TaskCenterInput, TaskCenterItemPayload, TaskCenterOverviewPayload,
+    TaskCenterPayload,
 };
 use startools_lib::domain::TaskKind;
 use startools_lib::search::ai_finder::run_ai_finder_payload;
@@ -26,7 +26,7 @@ use startools_lib::storage::search::{
     RepoEmbeddingStatusKind, VectorIndexStateInput, VectorIndexStatus,
 };
 use startools_lib::storage::{
-    sync_runs::{NewSyncRun, SyncRunChangePayload, SyncRunPayload, SyncTriggerSource},
+    sync_runs::{NewSyncRun, SyncTriggerSource},
     Db, JobInput, JobItemInput, JobKind, JobStage, JobStatus, NewTask, RepositoryInput,
     SettingsInput, UsageInput,
 };
@@ -681,74 +681,6 @@ async fn task_center_excludes_sync_tasks_and_includes_details() {
     assert!(json["updated_at_ts"]
         .as_i64()
         .is_some_and(|value| value > 0));
-}
-
-#[test]
-fn sync_center_payload_serializes_expected_keys() {
-    let payload = SyncCenterPayload {
-        current: Some(SyncRunPayload {
-            id: 42,
-            trigger_source: "manual".to_string(),
-            status: "succeeded".to_string(),
-            stage: "completed".to_string(),
-            pages_fetched: 2,
-            starred_seen: 100,
-            repositories_upserted: 90,
-            repositories_unstarred: 1,
-            repositories_metadata_updated: 3,
-            analysis_tasks_enqueued: 8,
-            starred_added: 5,
-            error_message: None,
-            started_at_ts: 1_776_796_200,
-            finished_at_ts: Some(1_776_797_100),
-            changes: vec![SyncRunChangePayload {
-                repository_id: Some(7),
-                github_id: 101,
-                repository_full_name: "octo/startools".to_string(),
-                change_kind: "starred_added".to_string(),
-                change_summary: "Newly starred repository".to_string(),
-            }],
-        }),
-        latest: None,
-        history: vec![],
-    };
-
-    let json = serde_json::to_value(payload).unwrap();
-    let keys: std::collections::BTreeSet<_> = json
-        .as_object()
-        .unwrap()
-        .keys()
-        .map(String::as_str)
-        .collect();
-
-    assert_eq!(
-        keys,
-        std::collections::BTreeSet::from(["current", "history", "latest"])
-    );
-    let current = json["current"].as_object().unwrap();
-    let current_keys: std::collections::BTreeSet<_> = current.keys().map(String::as_str).collect();
-    assert_eq!(
-        current_keys,
-        std::collections::BTreeSet::from([
-            "analysis_tasks_enqueued",
-            "changes",
-            "error_message",
-            "finished_at_ts",
-            "id",
-            "pages_fetched",
-            "repositories_metadata_updated",
-            "repositories_unstarred",
-            "repositories_upserted",
-            "stage",
-            "starred_added",
-            "starred_seen",
-            "started_at_ts",
-            "status",
-            "trigger_source",
-        ])
-    );
-    assert_eq!(json["current"]["started_at_ts"], 1_776_796_200);
-    assert_eq!(json["current"]["finished_at_ts"], 1_776_797_100);
 }
 
 #[test]
