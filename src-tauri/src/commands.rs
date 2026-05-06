@@ -1811,70 +1811,6 @@ async fn analyze_repository_payload_for_state(
     })
 }
 
-async fn get_task_center_payload_for_state(
-    state: &AppState,
-    input: TaskCenterInput,
-) -> AppResult<TaskCenterPayload> {
-    let filter = parse_task_center_filter(&input.filter)?;
-    let current_account = state.controller_db.current_account().await?;
-    let Some(account_db) = mounted_account(state).map(|account| account.db) else {
-        return Ok(TaskCenterPayload {
-            overview: TaskCenterOverviewPayload {
-                running_count: 0,
-                pending_count: 0,
-                failed_count: 0,
-                completed_recent_count: 0,
-                active_stage_label: active_stage_label(&TaskCenterOverviewCounts {
-                    running_count: 0,
-                    pending_count: 0,
-                    failed_count: 0,
-                    completed_recent_count: 0,
-                }),
-            },
-            items: vec![],
-        });
-    };
-    let account_id = current_account.as_ref().map(|account| account.id);
-    let overview = account_db.task_center_overview_counts(account_id).await?;
-    let items = account_db.task_center_rows(account_id, filter).await?;
-
-    Ok(TaskCenterPayload {
-        overview: TaskCenterOverviewPayload {
-            running_count: overview.running_count,
-            pending_count: overview.pending_count,
-            failed_count: overview.failed_count,
-            completed_recent_count: overview.completed_recent_count,
-            active_stage_label: active_stage_label(&overview),
-        },
-        items: items
-            .into_iter()
-            .map(
-                |TaskCenterRow {
-                     task_id,
-                     task_kind,
-                     task_label,
-                     task_detail,
-                     repository_id,
-                     repository_full_name,
-                     status,
-                     updated_at_ts,
-                     last_error,
-                 }| TaskCenterItemPayload {
-                    task_id,
-                    task_kind,
-                    task_label,
-                    task_detail,
-                    repository_id,
-                    repository_full_name,
-                    status,
-                    updated_at_ts,
-                    last_error,
-                },
-            )
-            .collect(),
-    })
-}
-
 pub async fn get_job_center_payload_for_state(
     state: &AppState,
     input: JobCenterInput,
@@ -1997,34 +1933,6 @@ pub async fn retry_failed_repository_tasks_payload_for_state(
         .await?;
     Ok(TaskMaintenancePayload {
         affected_count: task_count + analysis_job_count + embedding_job_count,
-    })
-}
-
-async fn load_sync_center_payload_for_state(state: &AppState) -> AppResult<SyncCenterPayload> {
-    let Some(account_db) = mounted_account(state).map(|account| account.db) else {
-        return Ok(SyncCenterPayload {
-            current: None,
-            latest: None,
-            history: Vec::new(),
-        });
-    };
-
-    let snapshot = match state.controller_db.current_account().await? {
-        Some(account) => {
-            account_db
-                .sync_center_snapshot_for_account(account.id)
-                .await?
-        }
-        None => crate::storage::sync_runs::SyncCenterSnapshot {
-            current: None,
-            latest: None,
-            history: Vec::new(),
-        },
-    };
-    Ok(SyncCenterPayload {
-        current: snapshot.current,
-        latest: snapshot.latest,
-        history: snapshot.history,
     })
 }
 
@@ -2829,16 +2737,6 @@ pub async fn get_dashboard(state: State<'_, AppState>) -> Result<DashboardPayloa
 }
 
 #[tauri::command]
-pub async fn get_task_center(
-    state: State<'_, AppState>,
-    input: TaskCenterInput,
-) -> Result<TaskCenterPayload, CommandError> {
-    get_task_center_payload_for_state(&state, input)
-        .await
-        .map_err(|error| sanitize_command_error(error, "Failed to load task center"))
-}
-
-#[tauri::command]
 pub async fn get_job_center(
     state: State<'_, AppState>,
     input: JobCenterInput,
@@ -2846,33 +2744,6 @@ pub async fn get_job_center(
     get_job_center_payload_for_state(&state, input)
         .await
         .map_err(|error| sanitize_command_error(error, "Failed to load job center"))
-}
-
-#[tauri::command]
-pub async fn clear_failed_repository_tasks(
-    state: State<'_, AppState>,
-) -> Result<TaskMaintenancePayload, CommandError> {
-    clear_failed_repository_tasks_payload_for_state(&state)
-        .await
-        .map_err(|error| sanitize_command_error(error, "Failed to clear failed tasks"))
-}
-
-#[tauri::command]
-pub async fn retry_failed_repository_tasks(
-    state: State<'_, AppState>,
-) -> Result<TaskMaintenancePayload, CommandError> {
-    retry_failed_repository_tasks_payload_for_state(&state)
-        .await
-        .map_err(|error| sanitize_command_error(error, "Failed to retry failed tasks"))
-}
-
-#[tauri::command]
-pub async fn get_sync_center(
-    state: State<'_, AppState>,
-) -> Result<SyncCenterPayload, CommandError> {
-    load_sync_center_payload_for_state(&state)
-        .await
-        .map_err(|error| sanitize_command_error(error, "Failed to load sync center"))
 }
 
 #[tauri::command]
