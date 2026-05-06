@@ -1,9 +1,8 @@
 use startools_lib::app_state::{resolve_account_storage_paths, AppState, MountedAccountState};
 use startools_lib::commands::{
     analyze_repository_payload, clear_failed_repository_tasks_payload_for_state,
-    get_job_center_payload_for_state, get_repository_detail_payload, get_task_center_payload,
-    list_repositories_payload, load_dashboard_payload, load_settings_payload,
-    load_settings_payload_with_storage_paths,
+    get_job_center_payload_for_state, get_repository_detail_payload, list_repositories_payload,
+    load_dashboard_payload, load_settings_payload, load_settings_payload_with_storage_paths,
     load_settings_payload_with_storage_paths_and_local_embedding_data_dir,
     retry_failed_repository_tasks_payload_for_state, run_ai_finder_command_payload_for_state,
     save_settings_payload_for_state,
@@ -14,8 +13,7 @@ use startools_lib::commands::{
     DashboardPayload, JobCenterInput, LocalEmbeddingModelInstallProgressPayload,
     LocalEmbeddingModelPayload, LocalEmbeddingModelsPayload, RepositoryDetailPayload,
     RepositoryListInput, RepositoryListItemPayload, RepositoryListPayload, SettingsPayload,
-    SyncRequestPayload, TaskCenterInput, TaskCenterItemPayload, TaskCenterOverviewPayload,
-    TaskCenterPayload,
+    SyncRequestPayload,
 };
 use startools_lib::domain::TaskKind;
 use startools_lib::search::ai_finder::run_ai_finder_payload;
@@ -186,71 +184,6 @@ fn dashboard_payload_serializes_with_all_frontend_keys() {
     assert_eq!(json["estimated_cost_usd"], 0.006);
     assert_eq!(json["github_login"], "octo");
     assert_eq!(json["last_synced_at_ts"], 1_776_506_400);
-}
-
-#[test]
-fn task_center_payload_serializes_expected_keys() {
-    let payload = TaskCenterPayload {
-        overview: TaskCenterOverviewPayload {
-            running_count: 1,
-            pending_count: 2,
-            failed_count: 3,
-            completed_recent_count: 4,
-            active_stage_label: "Running".to_string(),
-        },
-        items: vec![TaskCenterItemPayload {
-            task_id: 99,
-            task_kind: "analyze_repo".to_string(),
-            task_label: "Analyze Repository".to_string(),
-            task_detail: "octo/startools".to_string(),
-            repository_id: Some(7),
-            repository_full_name: Some("octo/startools".to_string()),
-            status: "failed".to_string(),
-            updated_at_ts: 1_776_679_200,
-            last_error: Some("boom".to_string()),
-        }],
-    };
-
-    let json = serde_json::to_value(payload).unwrap();
-    let object = json.as_object().unwrap();
-    let keys: std::collections::BTreeSet<_> = object.keys().map(String::as_str).collect();
-    let overview = json["overview"].as_object().unwrap();
-    let overview_keys: std::collections::BTreeSet<_> =
-        overview.keys().map(String::as_str).collect();
-    let item = json["items"][0].as_object().unwrap();
-    let item_keys: std::collections::BTreeSet<_> = item.keys().map(String::as_str).collect();
-
-    assert_eq!(
-        keys,
-        std::collections::BTreeSet::from(["items", "overview"])
-    );
-    assert_eq!(
-        overview_keys,
-        std::collections::BTreeSet::from([
-            "active_stage_label",
-            "completed_recent_count",
-            "failed_count",
-            "pending_count",
-            "running_count",
-        ])
-    );
-    assert_eq!(
-        item_keys,
-        std::collections::BTreeSet::from([
-            "last_error",
-            "repository_full_name",
-            "repository_id",
-            "status",
-            "task_detail",
-            "task_id",
-            "task_kind",
-            "task_label",
-            "updated_at_ts",
-        ])
-    );
-    assert_eq!(json["overview"]["active_stage_label"], "Running");
-    assert_eq!(json["items"][0]["task_label"], "Analyze Repository");
-    assert_eq!(json["items"][0]["updated_at_ts"], 1_776_679_200);
 }
 
 #[tokio::test]
@@ -582,105 +515,6 @@ async fn start_embedding_index_build_returns_job_start_payload() {
     assert_eq!(pending_vector_task_count(&account_db).await, 0);
 
     let _ = std::fs::remove_dir_all(root);
-}
-
-#[tokio::test]
-async fn task_center_excludes_sync_tasks_and_includes_details() {
-    let db = Db::in_memory().await.unwrap();
-    let account_id = db.upsert_account("octo", "token").await.unwrap();
-    db.upsert_settings(SettingsInput {
-        github_client_id: None,
-        github_client_secret: None,
-        github_token: Some("token".to_string()),
-        active_account_id: Some(account_id),
-        chat_provider: None,
-        chat_base_url: None,
-        chat_api_key: None,
-        chat_model: None,
-        embedding_provider: None,
-        embedding_base_url: None,
-        embedding_api_key: None,
-        embedding_model: None,
-        active_embedding_provider: None,
-        active_embedding_model: None,
-        input_price_per_million: None,
-        output_price_per_million: None,
-    })
-    .await
-    .unwrap();
-    let repository_id = db
-        .upsert_repository(sample_repository_input(
-            account_id,
-            101,
-            "octo",
-            "startools",
-        ))
-        .await
-        .unwrap();
-
-    db.enqueue_task(NewTask {
-        kind: TaskKind::SyncStars,
-        payload: serde_json::json!({}),
-    })
-    .await
-    .unwrap();
-
-    let analyze_task_id = db
-        .enqueue_task(NewTask {
-            kind: TaskKind::AnalyzeRepo,
-            payload: serde_json::json!({ "repository_id": repository_id }),
-        })
-        .await
-        .unwrap();
-
-    let payload = get_task_center_payload(
-        &db,
-        TaskCenterInput {
-            filter: "all".to_string(),
-        },
-    )
-    .await
-    .unwrap();
-
-    assert_eq!(payload.overview.running_count, 0);
-    assert_eq!(payload.overview.pending_count, 1);
-    assert_eq!(payload.overview.failed_count, 0);
-    assert_eq!(payload.items.len(), 1);
-
-    let item = payload
-        .items
-        .iter()
-        .find(|item| item.task_id == analyze_task_id)
-        .unwrap();
-    assert_eq!(item.task_kind, "analyze_repo");
-    assert_eq!(item.task_detail, "Analyze repository: octo/startools");
-
-    let json = serde_json::to_value(item).unwrap();
-    let item_keys: std::collections::BTreeSet<_> = json
-        .as_object()
-        .unwrap()
-        .keys()
-        .map(String::as_str)
-        .collect();
-
-    assert_eq!(
-        item_keys,
-        std::collections::BTreeSet::from([
-            "last_error",
-            "repository_full_name",
-            "repository_id",
-            "status",
-            "task_detail",
-            "task_id",
-            "task_kind",
-            "task_label",
-            "updated_at_ts",
-        ])
-    );
-    assert_eq!(json["task_detail"], "Analyze repository: octo/startools");
-    assert!(json["updated_at_ts"]
-        .as_i64()
-        .is_some_and(|value| value > 0));
 }
 
 #[test]
@@ -1830,7 +1664,7 @@ async fn dashboard_uses_explicit_active_account_not_latest_updated_account() {
 }
 
 #[tokio::test]
-async fn dashboard_and_task_center_are_empty_without_active_account() {
+async fn dashboard_is_empty_without_active_account() {
     let db = Db::in_memory().await.unwrap();
     let account_id = db.upsert_account("alpha", "token-alpha").await.unwrap();
     db.upsert_settings(SettingsInput {
@@ -1897,14 +1731,6 @@ async fn dashboard_and_task_center_are_empty_without_active_account() {
         .unwrap();
 
     let dashboard = load_dashboard_payload(&db).await.unwrap();
-    let task_center = get_task_center_payload(
-        &db,
-        TaskCenterInput {
-            filter: "all".to_string(),
-        },
-    )
-    .await
-    .unwrap();
 
     assert_eq!(dashboard.github_login, None);
     assert_eq!(dashboard.repositories_count, 0);
@@ -1913,12 +1739,6 @@ async fn dashboard_and_task_center_are_empty_without_active_account() {
     assert_eq!(dashboard.failed_repositories_count, 0);
     assert_eq!(dashboard.failed_tasks_count, 0);
     assert_eq!(dashboard.recent_completed_tasks_count, 0);
-
-    assert_eq!(task_center.overview.running_count, 0);
-    assert_eq!(task_center.overview.pending_count, 0);
-    assert_eq!(task_center.overview.failed_count, 0);
-    assert_eq!(task_center.overview.completed_recent_count, 0);
-    assert!(task_center.items.is_empty());
 }
 
 #[tokio::test]
@@ -2150,17 +1970,13 @@ async fn analyze_repository_helper_enqueues_analysis_without_running_ai_inline()
     assert_eq!(payload.message, "Repository analysis queued.");
     assert!(db.get_repo_analysis(repository_id).await.unwrap().is_none());
 
-    let task_center = get_task_center_payload(
-        &db,
-        TaskCenterInput {
-            filter: "all".to_string(),
-        },
+    let pending_analysis_count: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM tasks WHERE kind = 'analyze_repo' AND status = 'pending'",
     )
+    .fetch_one(db.pool())
     .await
     .unwrap();
-    assert_eq!(task_center.overview.pending_count, 1);
-    assert_eq!(task_center.items[0].task_kind, "analyze_repo");
-    assert_eq!(task_center.items[0].repository_id, Some(repository_id));
+    assert_eq!(pending_analysis_count, 1);
 
     let task = db
         .claim_next_task_of_kinds(&[TaskKind::AnalyzeRepo])

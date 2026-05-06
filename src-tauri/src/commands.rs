@@ -57,7 +57,6 @@ use crate::storage::repositories::AccountRow;
 pub use crate::storage::repositories::RepositoryListInput;
 use crate::storage::repositories::{ensure_account_storage_initialized, RepositoryBrowseRow};
 use crate::storage::search::{VectorIndexStatus, VectorIndexStatusRow};
-use crate::storage::tasks::{TaskCenterFilter, TaskCenterOverviewCounts, TaskCenterRow};
 use crate::storage::{
     AppSettings, Db, JobCenterFilter, JobInput, JobKind, JobStage, JobStatus, JobUpdateInput,
     NewTask, SettingsInput,
@@ -218,11 +217,6 @@ pub struct AnalyzeRepositoryPayload {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct TaskCenterInput {
-    pub filter: String,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct JobCenterInput {
     pub filter: Option<String>,
 }
@@ -255,12 +249,6 @@ pub struct JobCenterItemPayload {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct TaskCenterPayload {
-    pub overview: TaskCenterOverviewPayload,
-    pub items: Vec<TaskCenterItemPayload>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TaskMaintenancePayload {
     pub affected_count: u64,
 }
@@ -271,28 +259,6 @@ pub struct SyncRequestPayload {
     pub current_run_id: Option<i64>,
     pub job_id: Option<String>,
     pub message: String,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct TaskCenterOverviewPayload {
-    pub running_count: i64,
-    pub pending_count: i64,
-    pub failed_count: i64,
-    pub completed_recent_count: i64,
-    pub active_stage_label: String,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct TaskCenterItemPayload {
-    pub task_id: i64,
-    pub task_kind: String,
-    pub task_label: String,
-    pub task_detail: String,
-    pub repository_id: Option<i64>,
-    pub repository_full_name: Option<String>,
-    pub status: String,
-    pub updated_at_ts: i64,
-    pub last_error: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -2632,78 +2598,6 @@ fn merge_settings(existing: Option<AppSettings>, patch: SettingsInput) -> Settin
 
 fn non_empty(value: Option<&str>) -> Option<&str> {
     value.map(str::trim).filter(|value| !value.is_empty())
-}
-
-fn parse_task_center_filter(filter: &str) -> AppResult<TaskCenterFilter> {
-    match filter.trim().to_ascii_lowercase().as_str() {
-        "all" => Ok(TaskCenterFilter::All),
-        "running" => Ok(TaskCenterFilter::Running),
-        "failed" => Ok(TaskCenterFilter::Failed),
-        other => Err(AppError::Storage(format!(
-            "invalid task center filter: {other}"
-        ))),
-    }
-}
-
-fn active_stage_label(overview: &TaskCenterOverviewCounts) -> String {
-    if overview.running_count > 0 {
-        "Running".to_string()
-    } else if overview.pending_count > 0 {
-        "Pending".to_string()
-    } else if overview.failed_count > 0 {
-        "Failed".to_string()
-    } else if overview.completed_recent_count > 0 {
-        "Recent Completed".to_string()
-    } else {
-        "Idle".to_string()
-    }
-}
-
-pub async fn get_task_center_payload(
-    db: &Db,
-    input: TaskCenterInput,
-) -> AppResult<TaskCenterPayload> {
-    let filter = parse_task_center_filter(&input.filter)?;
-    let current_account = db.current_account().await?;
-    let account_id = current_account.as_ref().map(|account| account.id);
-    let overview = db.task_center_overview_counts(account_id).await?;
-    let items = db.task_center_rows(account_id, filter).await?;
-
-    Ok(TaskCenterPayload {
-        overview: TaskCenterOverviewPayload {
-            running_count: overview.running_count,
-            pending_count: overview.pending_count,
-            failed_count: overview.failed_count,
-            completed_recent_count: overview.completed_recent_count,
-            active_stage_label: active_stage_label(&overview),
-        },
-        items: items
-            .into_iter()
-            .map(
-                |TaskCenterRow {
-                     task_id,
-                     task_kind,
-                     task_label,
-                     task_detail,
-                     repository_id,
-                     repository_full_name,
-                     status,
-                     updated_at_ts,
-                     last_error,
-                 }| TaskCenterItemPayload {
-                    task_id,
-                    task_kind,
-                    task_label,
-                    task_detail,
-                    repository_id,
-                    repository_full_name,
-                    status,
-                    updated_at_ts,
-                    last_error,
-                },
-            )
-            .collect(),
-    })
 }
 
 #[tauri::command]

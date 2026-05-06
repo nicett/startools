@@ -1,6 +1,7 @@
 use serde_json::json;
-use startools_lib::commands::{get_task_center_payload, load_dashboard_payload, TaskCenterInput};
+use startools_lib::commands::load_dashboard_payload;
 use startools_lib::domain::{TaskKind, TaskStatus};
+use startools_lib::storage::tasks::TaskCenterFilter;
 use startools_lib::storage::{Db, NewTask, RepositoryInput, SettingsInput};
 
 fn sample_repository_input(
@@ -255,24 +256,22 @@ async fn task_center_failed_filter_returns_failed_items_and_labels() {
         .await
         .unwrap();
 
-    let payload = get_task_center_payload(
-        &db,
-        TaskCenterInput {
-            filter: "failed".to_string(),
-        },
-    )
-    .await
-    .unwrap();
+    let overview = db
+        .task_center_overview_counts(Some(account_id))
+        .await
+        .unwrap();
+    let items = db
+        .task_center_rows(Some(account_id), TaskCenterFilter::Failed)
+        .await
+        .unwrap();
 
-    assert_eq!(payload.overview.running_count, 1);
-    assert_eq!(payload.overview.pending_count, 1);
-    assert_eq!(payload.overview.failed_count, 1);
-    assert_eq!(payload.overview.completed_recent_count, 1);
-    assert!(!payload.overview.active_stage_label.is_empty());
-    assert_eq!(payload.items.len(), 1);
+    assert_eq!(overview.running_count, 1);
+    assert_eq!(overview.pending_count, 1);
+    assert_eq!(overview.failed_count, 1);
+    assert_eq!(overview.completed_recent_count, 1);
+    assert_eq!(items.len(), 1);
 
-    let repo_item = payload
-        .items
+    let repo_item = items
         .iter()
         .find(|item| item.task_id == failed_repo_task_id)
         .unwrap();
@@ -290,10 +289,7 @@ async fn task_center_failed_filter_returns_failed_items_and_labels() {
     );
     assert!(repo_item.updated_at_ts > 0);
 
-    assert!(payload
-        .items
-        .iter()
-        .all(|item| item.task_kind != "sync_stars"));
+    assert!(items.iter().all(|item| item.task_kind != "sync_stars"));
 }
 
 #[tokio::test]
@@ -450,20 +446,12 @@ async fn task_center_labels_non_core_task_kinds_without_leaking_internal_names()
         .await
         .unwrap();
 
-    let payload = get_task_center_payload(
-        &db,
-        TaskCenterInput {
-            filter: "all".to_string(),
-        },
-    )
-    .await
-    .unwrap();
-
-    let item = payload
-        .items
-        .iter()
-        .find(|item| item.task_id == task_id)
+    let items = db
+        .task_center_rows(Some(account_id), TaskCenterFilter::All)
+        .await
         .unwrap();
+
+    let item = items.iter().find(|item| item.task_id == task_id).unwrap();
 
     assert_eq!(item.task_kind, "build_repo_vector_index");
     assert_eq!(item.task_label, "Build Index");
@@ -552,22 +540,15 @@ async fn task_center_only_returns_tasks_for_active_account_repositories() {
         .await
         .unwrap();
 
-    let payload = get_task_center_payload(
-        &db,
-        TaskCenterInput {
-            filter: "all".to_string(),
-        },
-    )
-    .await
-    .unwrap();
+    let items = db
+        .task_center_rows(Some(alpha_id), TaskCenterFilter::All)
+        .await
+        .unwrap();
 
-    assert_eq!(payload.items.len(), 1);
-    assert_eq!(payload.items[0].task_id, alpha_task_id);
-    assert_eq!(payload.items[0].repository_id, Some(alpha_repository_id));
-    assert!(payload
-        .items
-        .iter()
-        .all(|item| item.task_id != beta_task_id));
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0].task_id, alpha_task_id);
+    assert_eq!(items[0].repository_id, Some(alpha_repository_id));
+    assert!(items.iter().all(|item| item.task_id != beta_task_id));
 }
 
 #[tokio::test]
@@ -639,27 +620,26 @@ async fn dashboard_and_task_center_recent_counts_scope_to_active_account() {
     .unwrap();
 
     let dashboard = load_dashboard_payload(&db).await.unwrap();
-    let task_center = get_task_center_payload(
-        &db,
-        TaskCenterInput {
-            filter: "all".to_string(),
-        },
-    )
-    .await
-    .unwrap();
+    let overview = db
+        .task_center_overview_counts(Some(alpha_id))
+        .await
+        .unwrap();
+    let items = db
+        .task_center_rows(Some(alpha_id), TaskCenterFilter::All)
+        .await
+        .unwrap();
 
     assert_eq!(dashboard.running_repositories_count, 1);
     assert_eq!(dashboard.pending_repositories_count, 0);
     assert_eq!(dashboard.failed_repositories_count, 0);
     assert_eq!(dashboard.recent_completed_tasks_count, 1);
 
-    assert_eq!(task_center.overview.running_count, 1);
-    assert_eq!(task_center.overview.pending_count, 0);
-    assert_eq!(task_center.overview.failed_count, 0);
-    assert_eq!(task_center.overview.completed_recent_count, 1);
-    assert_eq!(task_center.items.len(), 2);
-    assert!(task_center
-        .items
+    assert_eq!(overview.running_count, 1);
+    assert_eq!(overview.pending_count, 0);
+    assert_eq!(overview.failed_count, 0);
+    assert_eq!(overview.completed_recent_count, 1);
+    assert_eq!(items.len(), 2);
+    assert!(items
         .iter()
         .all(|item| item.repository_id == Some(alpha_repository_id)));
 }
@@ -698,15 +678,11 @@ async fn malformed_payload_json_is_skipped_by_dashboard_and_excluded_from_task_c
     let dashboard = load_dashboard_payload(&db).await.unwrap();
     assert_eq!(dashboard.running_repositories_count, 1);
 
-    let task_center = get_task_center_payload(
-        &db,
-        TaskCenterInput {
-            filter: "all".to_string(),
-        },
-    )
-    .await
-    .unwrap();
+    let items = db
+        .task_center_rows(Some(account_id), TaskCenterFilter::All)
+        .await
+        .unwrap();
 
-    assert_eq!(task_center.items.len(), 1);
-    assert_eq!(task_center.items[0].task_id, valid_task_id);
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0].task_id, valid_task_id);
 }
