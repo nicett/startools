@@ -433,8 +433,7 @@ pub async fn load_dashboard_payload(db: &Db) -> AppResult<DashboardPayload> {
         .map_err(|err| AppError::Storage(format!("count collections: {err}")))?;
     let current_account = db.current_account().await?;
     let account_id = current_account.as_ref().map(|account| account.id);
-    let progress_counts = db.dashboard_progress_counts(account_id).await?;
-    let failed_tasks_count = db.task_center_overview_counts(account_id).await?;
+    let progress_counts = db.dashboard_job_progress_counts(account_id).await?;
     let (github_login, repositories_count, last_synced_at_ts) = match current_account {
         Some(account) => {
             let repositories_count = sqlx::query_scalar::<_, i64>(
@@ -462,7 +461,7 @@ pub async fn load_dashboard_payload(db: &Db) -> AppResult<DashboardPayload> {
     Ok(DashboardPayload {
         collections_count,
         repositories_count,
-        failed_tasks_count: failed_tasks_count.failed_count,
+        failed_tasks_count: progress_counts.failed_repositories_count,
         running_repositories_count: progress_counts.running_repositories_count,
         pending_repositories_count: progress_counts.pending_repositories_count,
         failed_repositories_count: progress_counts.failed_repositories_count,
@@ -900,8 +899,7 @@ async fn load_dashboard_payload_for_state(state: &AppState) -> AppResult<Dashboa
         .await
         .map_err(|err| AppError::Storage(format!("count collections: {err}")))?;
     let account_id = current_account.as_ref().map(|account| account.id);
-    let progress_counts = account_db.dashboard_progress_counts(account_id).await?;
-    let failed_tasks_count = account_db.task_center_overview_counts(account_id).await?;
+    let progress_counts = account_db.dashboard_job_progress_counts(account_id).await?;
     let (github_login, repositories_count, last_synced_at_ts) = match current_account {
         Some(account) => {
             let repositories_count = sqlx::query_scalar::<_, i64>(
@@ -929,7 +927,7 @@ async fn load_dashboard_payload_for_state(state: &AppState) -> AppResult<Dashboa
     Ok(DashboardPayload {
         collections_count,
         repositories_count,
-        failed_tasks_count: failed_tasks_count.failed_count,
+        failed_tasks_count: progress_counts.failed_repositories_count,
         running_repositories_count: progress_counts.running_repositories_count,
         pending_repositories_count: progress_counts.pending_repositories_count,
         failed_repositories_count: progress_counts.failed_repositories_count,

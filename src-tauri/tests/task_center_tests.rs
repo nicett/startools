@@ -2,7 +2,9 @@ use serde_json::json;
 use startools_lib::commands::load_dashboard_payload;
 use startools_lib::domain::{TaskKind, TaskStatus};
 use startools_lib::storage::tasks::TaskCenterFilter;
-use startools_lib::storage::{Db, NewTask, RepositoryInput, SettingsInput};
+use startools_lib::storage::{
+    Db, JobInput, JobItemInput, JobKind, JobStatus, NewTask, RepositoryInput, SettingsInput,
+};
 
 fn sample_repository_input(
     account_id: i64,
@@ -68,6 +70,57 @@ async fn set_active_account(db: &Db, account_id: i64, token: &str) {
     .unwrap();
 }
 
+async fn upsert_repository_job_item(
+    db: &Db,
+    account_id: i64,
+    repository_id: i64,
+    job_suffix: &str,
+    status: JobStatus,
+) {
+    let job_id = format!("repository-analysis:{account_id}:{job_suffix}");
+    db.upsert_job(JobInput {
+        id: job_id.clone(),
+        account_id: Some(account_id),
+        kind: JobKind::RepositoryAnalysis,
+        status,
+        stage: "analysis_pending".to_string(),
+        title: "Repository analysis".to_string(),
+        message: Some("Analyzing repositories".to_string()),
+        current_count: if status == JobStatus::Succeeded { 1 } else { 0 },
+        total_count: 1,
+        failed_count: if status == JobStatus::Failed { 1 } else { 0 },
+        payload_json: json!({ "account_id": account_id }),
+        result_json: None,
+        error_message: if status == JobStatus::Failed {
+            Some("repo analysis failed".to_string())
+        } else {
+            None
+        },
+    })
+    .await
+    .unwrap();
+    db.upsert_job_item(JobItemInput {
+        id: format!("{job_id}:repo:{repository_id}"),
+        job_id,
+        account_id: Some(account_id),
+        kind: JobKind::RepositoryAnalysis,
+        target_type: "repository".to_string(),
+        target_id: repository_id.to_string(),
+        target_label: Some("octo/startools".to_string()),
+        status,
+        stage: "analysis_pending".to_string(),
+        payload_json: json!({ "repository_id": repository_id }),
+        result_json: None,
+        error_message: if status == JobStatus::Failed {
+            Some("repo analysis failed".to_string())
+        } else {
+            None
+        },
+    })
+    .await
+    .unwrap();
+}
+
 #[tokio::test]
 async fn dashboard_repository_counts_use_repository_scoped_tasks() {
     let db = Db::in_memory().await.unwrap();
@@ -80,6 +133,14 @@ async fn dashboard_repository_counts_use_repository_scoped_tasks() {
             "octo",
             "startools",
         ))
+        .await
+        .unwrap();
+    let pending_repository_id = db
+        .upsert_repository(sample_repository_input(account_id, 102, "octo", "pending"))
+        .await
+        .unwrap();
+    let failed_repository_id = db
+        .upsert_repository(sample_repository_input(account_id, 103, "octo", "failed"))
         .await
         .unwrap();
 
@@ -122,6 +183,30 @@ async fn dashboard_repository_counts_use_repository_scoped_tasks() {
     db.mark_task_failed(failed_sync_task_id, "sync failed")
         .await
         .unwrap();
+    upsert_repository_job_item(
+        &db,
+        account_id,
+        repository_id,
+        "running",
+        JobStatus::Running,
+    )
+    .await;
+    upsert_repository_job_item(
+        &db,
+        account_id,
+        pending_repository_id,
+        "pending",
+        JobStatus::Pending,
+    )
+    .await;
+    upsert_repository_job_item(
+        &db,
+        account_id,
+        failed_repository_id,
+        "failed",
+        JobStatus::Failed,
+    )
+    .await;
 
     let payload = load_dashboard_payload(&db).await.unwrap();
 
@@ -167,6 +252,22 @@ async fn dashboard_repository_counts_deduplicate_multiple_active_tasks_for_same_
         .await
         .unwrap();
     db.claim_task(second_task_id).await.unwrap();
+    upsert_repository_job_item(
+        &db,
+        account_id,
+        repository_id,
+        "running",
+        JobStatus::Running,
+    )
+    .await;
+    upsert_repository_job_item(
+        &db,
+        account_id,
+        repository_id,
+        "pending",
+        JobStatus::Pending,
+    )
+    .await;
 
     let payload = load_dashboard_payload(&db).await.unwrap();
 
@@ -503,6 +604,14 @@ async fn dashboard_recent_completed_tasks_counts_successes_within_24_hours() {
         .execute(db.pool())
         .await
         .unwrap();
+    upsert_repository_job_item(
+        &db,
+        account_id,
+        repository_id,
+        "recent",
+        JobStatus::Succeeded,
+    )
+    .await;
 
     let payload = load_dashboard_payload(&db).await.unwrap();
 
@@ -618,6 +727,38 @@ async fn dashboard_and_task_center_recent_counts_scope_to_active_account() {
     .execute(db.pool())
     .await
     .unwrap();
+    upsert_repository_job_item(
+        &db,
+        alpha_id,
+        alpha_repository_id,
+        "running",
+        JobStatus::Running,
+    )
+    .await;
+    upsert_repository_job_item(
+        &db,
+        alpha_id,
+        alpha_repository_id,
+        "recent",
+        JobStatus::Succeeded,
+    )
+    .await;
+    upsert_repository_job_item(
+        &db,
+        beta_id,
+        beta_repository_id,
+        "running",
+        JobStatus::Running,
+    )
+    .await;
+    upsert_repository_job_item(
+        &db,
+        beta_id,
+        beta_repository_id,
+        "recent",
+        JobStatus::Succeeded,
+    )
+    .await;
 
     let dashboard = load_dashboard_payload(&db).await.unwrap();
     let overview = db
@@ -674,6 +815,14 @@ async fn malformed_payload_json_is_skipped_by_dashboard_and_excluded_from_task_c
     .execute(db.pool())
     .await
     .unwrap();
+    upsert_repository_job_item(
+        &db,
+        account_id,
+        repository_id,
+        "running",
+        JobStatus::Running,
+    )
+    .await;
 
     let dashboard = load_dashboard_payload(&db).await.unwrap();
     assert_eq!(dashboard.running_repositories_count, 1);

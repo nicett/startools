@@ -1373,17 +1373,39 @@ async fn dashboard_helper_returns_usage_totals_from_storage() {
         ))
         .await
         .unwrap();
-    let task_id = db
-        .enqueue_task(NewTask {
-            kind: TaskKind::AnalyzeRepo,
-            payload: serde_json::json!({ "repository_id": repository_id }),
-        })
-        .await
-        .unwrap();
-    db.claim_task(task_id).await.unwrap();
-    db.mark_task_failed(task_id, "analysis failed")
-        .await
-        .unwrap();
+    db.upsert_job(JobInput {
+        id: format!("repository-analysis:{account_id}"),
+        account_id: Some(account_id),
+        kind: JobKind::RepositoryAnalysis,
+        status: JobStatus::Failed,
+        stage: "analysis_failed".to_string(),
+        title: "Repository analysis".to_string(),
+        message: Some("Analyzing repositories".to_string()),
+        current_count: 0,
+        total_count: 1,
+        failed_count: 1,
+        payload_json: serde_json::json!({ "account_id": account_id }),
+        result_json: None,
+        error_message: Some("analysis failed".to_string()),
+    })
+    .await
+    .unwrap();
+    db.upsert_job_item(JobItemInput {
+        id: format!("repository-analysis:{account_id}:repo:{repository_id}"),
+        job_id: format!("repository-analysis:{account_id}"),
+        account_id: Some(account_id),
+        kind: JobKind::RepositoryAnalysis,
+        target_type: "repository".to_string(),
+        target_id: repository_id.to_string(),
+        target_label: Some("octo/startools".to_string()),
+        status: JobStatus::Failed,
+        stage: "analysis_failed".to_string(),
+        payload_json: serde_json::json!({ "repository_id": repository_id }),
+        result_json: None,
+        error_message: Some("analysis failed".to_string()),
+    })
+    .await
+    .unwrap();
     db.insert_usage(UsageInput {
         task_id: None,
         provider: "openai-compatible".to_string(),
@@ -1571,6 +1593,111 @@ async fn dashboard_failed_tasks_exclude_other_accounts_failed_repository_tasks()
 
     assert_eq!(payload.github_login.as_deref(), Some("alpha"));
     assert_eq!(payload.failed_tasks_count, 0);
+}
+
+#[tokio::test]
+async fn dashboard_counts_repository_job_items_and_ignores_legacy_tasks() {
+    let db = Db::in_memory().await.unwrap();
+    let account_id = db.upsert_account("alpha", "token-alpha").await.unwrap();
+    db.upsert_settings(SettingsInput {
+        github_client_id: None,
+        github_client_secret: None,
+        github_token: Some("token-alpha".to_string()),
+        active_account_id: Some(account_id),
+        chat_provider: None,
+        chat_base_url: None,
+        chat_api_key: None,
+        chat_model: None,
+        embedding_provider: None,
+        embedding_base_url: None,
+        embedding_api_key: None,
+        embedding_model: None,
+        active_embedding_provider: None,
+        active_embedding_model: None,
+        input_price_per_million: None,
+        output_price_per_million: None,
+    })
+    .await
+    .unwrap();
+    let running_repo_id = db
+        .upsert_repository(sample_repository_input(account_id, 301, "alpha", "running"))
+        .await
+        .unwrap();
+    let pending_repo_id = db
+        .upsert_repository(sample_repository_input(account_id, 302, "alpha", "pending"))
+        .await
+        .unwrap();
+    let failed_repo_id = db
+        .upsert_repository(sample_repository_input(account_id, 303, "alpha", "failed"))
+        .await
+        .unwrap();
+    let completed_repo_id = db
+        .upsert_repository(sample_repository_input(
+            account_id,
+            304,
+            "alpha",
+            "completed",
+        ))
+        .await
+        .unwrap();
+
+    db.upsert_job(JobInput {
+        id: "repository-analysis:alpha".to_string(),
+        account_id: Some(account_id),
+        kind: JobKind::RepositoryAnalysis,
+        status: JobStatus::Running,
+        stage: "analysis_running_llm".to_string(),
+        title: "Repository analysis".to_string(),
+        message: Some("Analyzing repositories".to_string()),
+        current_count: 1,
+        total_count: 4,
+        failed_count: 1,
+        payload_json: serde_json::json!({ "account_id": account_id }),
+        result_json: None,
+        error_message: None,
+    })
+    .await
+    .unwrap();
+    for (repo_id, status) in [
+        (running_repo_id, JobStatus::Running),
+        (pending_repo_id, JobStatus::Pending),
+        (failed_repo_id, JobStatus::Failed),
+        (completed_repo_id, JobStatus::Succeeded),
+    ] {
+        db.upsert_job_item(JobItemInput {
+            id: format!("repository-analysis:alpha:repo:{repo_id}"),
+            job_id: "repository-analysis:alpha".to_string(),
+            account_id: Some(account_id),
+            kind: JobKind::RepositoryAnalysis,
+            target_type: "repository".to_string(),
+            target_id: repo_id.to_string(),
+            target_label: Some(format!("alpha/{repo_id}")),
+            status,
+            stage: "analysis_pending".to_string(),
+            payload_json: serde_json::json!({ "repository_id": repo_id }),
+            result_json: None,
+            error_message: None,
+        })
+        .await
+        .unwrap();
+    }
+
+    let legacy_task_id = db
+        .enqueue_task(NewTask {
+            kind: TaskKind::AnalyzeRepo,
+            payload: serde_json::json!({ "repository_id": running_repo_id }),
+        })
+        .await
+        .unwrap();
+    db.claim_task(legacy_task_id).await.unwrap();
+
+    let payload = load_dashboard_payload(&db).await.unwrap();
+
+    assert_eq!(payload.running_repositories_count, 1);
+    assert_eq!(payload.pending_repositories_count, 1);
+    assert_eq!(payload.failed_repositories_count, 1);
+    assert_eq!(payload.failed_tasks_count, 1);
+    assert_eq!(payload.recent_completed_tasks_count, 1);
 }
 
 #[tokio::test]
