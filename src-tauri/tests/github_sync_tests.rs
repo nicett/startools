@@ -6,7 +6,6 @@ use std::{
 
 use serde_json::json;
 use startools_lib::{
-    domain::TaskKind,
     github::{sync_starred_repositories, GitHubClient},
     storage::{Db, JobKind, JobStatus, RepositoryInput, SettingsInput},
 };
@@ -131,13 +130,24 @@ async fn sync_starred_repositories_paginates_upserts_and_marks_missing_starred_s
     .unwrap();
     assert_eq!(stale.0, 1);
 
-    let analyze_tasks: (i64,) = sqlx::query_as(
-        "SELECT COUNT(*) FROM tasks WHERE kind = 'analyze_repo' AND json_extract(payload_json, '$.repository_id') = (SELECT id FROM repositories WHERE github_id = 101)",
-    )
-    .fetch_one(db.pool())
-    .await
-    .unwrap();
-    assert_eq!(analyze_tasks.0, 1);
+    let analyze_tasks: (i64,) =
+        sqlx::query_as("SELECT COUNT(*) FROM tasks WHERE kind = 'analyze_repo'")
+            .fetch_one(db.pool())
+            .await
+            .unwrap();
+    assert_eq!(analyze_tasks.0, 0);
+
+    let repository_id: i64 =
+        sqlx::query_scalar("SELECT id FROM repositories WHERE github_id = 101")
+            .fetch_one(db.pool())
+            .await
+            .unwrap();
+    let job_id = format!("repository-analysis:{account_id}");
+    let items = db.job_items_for_job(&job_id).await.unwrap();
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0].kind, JobKind::RepositoryAnalysis);
+    assert_eq!(items[0].target_id, repository_id.to_string());
+    assert_eq!(items[0].status, JobStatus::Pending);
 
     let synced_repo = db
         .get_repository(
@@ -305,7 +315,7 @@ async fn sync_starred_repositories_counts_watchers_count_changes_as_metadata_upd
 }
 
 #[tokio::test]
-async fn sync_starred_repositories_skips_duplicate_pending_analysis_tasks() {
+async fn sync_starred_repositories_skips_duplicate_pending_analysis_jobs() {
     let db = Db::in_memory().await.unwrap();
     let account_id = db.upsert_account("octo", "token-123").await.unwrap();
     let repository_id = db
@@ -317,10 +327,11 @@ async fn sync_starred_repositories_skips_duplicate_pending_analysis_tasks() {
         ))
         .await
         .unwrap();
-    db.enqueue_task(startools_lib::storage::NewTask {
-        kind: TaskKind::AnalyzeRepo,
-        payload: json!({ "repository_id": repository_id }),
-    })
+    startools_lib::tasks::repository_analysis_job::ensure_repository_analysis_job_item(
+        &db,
+        account_id,
+        repository_id,
+    )
     .await
     .unwrap();
 
@@ -383,14 +394,12 @@ async fn sync_starred_repositories_skips_duplicate_pending_analysis_tasks() {
     assert_eq!(items[0].target_id, repository_id.to_string());
     assert_eq!(items[0].status, JobStatus::Pending);
 
-    let analyze_tasks: (i64,) = sqlx::query_as(
-        "SELECT COUNT(*) FROM tasks WHERE kind = 'analyze_repo' AND json_extract(payload_json, '$.repository_id') = ?1",
-    )
-    .bind(repository_id)
-    .fetch_one(db.pool())
-    .await
-    .unwrap();
-    assert_eq!(analyze_tasks.0, 1);
+    let analyze_tasks: (i64,) =
+        sqlx::query_as("SELECT COUNT(*) FROM tasks WHERE kind = 'analyze_repo'")
+            .fetch_one(db.pool())
+            .await
+            .unwrap();
+    assert_eq!(analyze_tasks.0, 0);
 }
 
 #[tokio::test]

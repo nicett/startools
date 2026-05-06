@@ -67,6 +67,26 @@ pub async fn ensure_repository_analysis_job_item(
     refresh_repository_analysis_job_counts(db, &job_id, None).await
 }
 
+pub async fn has_active_repository_analysis_job_item(
+    db: &Db,
+    account_id: i64,
+    repository_id: i64,
+) -> AppResult<bool> {
+    let job_id = repository_analysis_job_id(account_id);
+    let target_id = repository_id.to_string();
+    let exists = db
+        .job_items_for_job(&job_id)
+        .await?
+        .into_iter()
+        .any(|item| {
+            item.target_type == "repository"
+                && item.target_id == target_id
+                && matches!(item.status, JobStatus::Pending | JobStatus::Running)
+        });
+
+    Ok(exists)
+}
+
 pub async fn mark_repository_analysis_job_item_running(
     db: &Db,
     account_id: i64,

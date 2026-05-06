@@ -22,7 +22,6 @@ use crate::activity_events::{
 };
 use crate::ai::{rig_chat_config_from_settings, RigChatConfig, RigRepoAnalyzer};
 use crate::app_state::{AppState, MountedAccountState};
-use crate::domain::TaskKind;
 use crate::error::{AppError, AppResult, CommandError};
 use crate::github::{
     create_login_session, GitHubClient, GitHubOAuthClient, SyncRequestResult, SyncSupervisor,
@@ -59,10 +58,12 @@ use crate::storage::repositories::{ensure_account_storage_initialized, Repositor
 use crate::storage::search::{VectorIndexStatus, VectorIndexStatusRow};
 use crate::storage::{
     AppSettings, Db, JobCenterFilter, JobInput, JobKind, JobStage, JobStatus, JobUpdateInput,
-    NewTask, SettingsInput,
+    SettingsInput,
 };
 use crate::system::storage_usage::{calculate_storage_usage, StorageUsageSnapshot};
-use crate::tasks::repository_analysis_job::ensure_repository_analysis_job_item;
+use crate::tasks::repository_analysis_job::{
+    ensure_repository_analysis_job_item, has_active_repository_analysis_job_item,
+};
 
 const GITHUB_CALLBACK_ADDR: &str = "127.0.0.1:38081";
 const GITHUB_CALLBACK_URL: &str = "http://127.0.0.1:38081/github/oauth/callback";
@@ -1737,23 +1738,12 @@ async fn analyze_repository_payload_for_state(
         .get_repository_for_account(account.id, repository_id)
         .await?
         .ok_or_else(|| AppError::Storage(format!("repository {repository_id} not found")))?;
-    let already_queued = repository_db
-        .has_active_repository_task(TaskKind::AnalyzeRepo, repository.id)
-        .await?;
+    let already_queued =
+        has_active_repository_analysis_job_item(&repository_db, account.id, repository.id).await?;
 
     let message = if already_queued {
         "Repository analysis already queued."
     } else {
-        repository_db
-            .enqueue_task(NewTask {
-                kind: TaskKind::AnalyzeRepo,
-                payload: serde_json::json!({
-                    "repository_id": repository.id,
-                    "refresh_repository_metadata": true,
-                    "force_vector_reindex": true,
-                }),
-            })
-            .await?;
         ensure_repository_analysis_job_item(&repository_db, account.id, repository.id).await?;
         "Repository analysis queued."
     };
@@ -2247,22 +2237,12 @@ pub async fn analyze_repository_payload(
         .get_repository_for_account(account.id, repository_id)
         .await?
         .ok_or_else(|| AppError::Storage(format!("repository {repository_id} not found")))?;
-    let already_queued = db
-        .has_active_repository_task(TaskKind::AnalyzeRepo, repository.id)
-        .await?;
+    let already_queued =
+        has_active_repository_analysis_job_item(db, repository.account_id, repository.id).await?;
 
     let message = if already_queued {
         "Repository analysis already queued."
     } else {
-        db.enqueue_task(NewTask {
-            kind: TaskKind::AnalyzeRepo,
-            payload: serde_json::json!({
-                "repository_id": repository.id,
-                "refresh_repository_metadata": true,
-                "force_vector_reindex": true,
-            }),
-        })
-        .await?;
         ensure_repository_analysis_job_item(db, repository.account_id, repository.id).await?;
         "Repository analysis queued."
     };

@@ -1,18 +1,17 @@
 use std::collections::{BTreeSet, HashSet};
 
-use serde_json::json;
-
 use crate::{
-    domain::TaskKind,
     error::{AppError, AppResult},
     storage::{
         repositories::{
             mark_account_repositories_unstarred_with_connection, upsert_repository_with_connection,
             RepositorySyncSnapshot,
         },
-        Db, NewTask, RepositoryInput,
+        Db, RepositoryInput,
     },
-    tasks::repository_analysis_job::ensure_repository_analysis_job_item,
+    tasks::repository_analysis_job::{
+        ensure_repository_analysis_job_item, has_active_repository_analysis_job_item,
+    },
 };
 
 use super::GitHubClient;
@@ -162,20 +161,10 @@ pub async fn sync_starred_repositories_with_controller(
             continue;
         }
 
-        if account_db
-            .has_active_repository_task(TaskKind::AnalyzeRepo, repository_id)
-            .await?
-        {
-            ensure_repository_analysis_job_item(account_db, account_id, repository_id).await?;
+        if has_active_repository_analysis_job_item(account_db, account_id, repository_id).await? {
             continue;
         }
 
-        account_db
-            .enqueue_task(NewTask {
-                kind: TaskKind::AnalyzeRepo,
-                payload: json!({ "repository_id": repository_id }),
-            })
-            .await?;
         ensure_repository_analysis_job_item(account_db, account_id, repository_id).await?;
         analysis_tasks_enqueued += 1;
     }

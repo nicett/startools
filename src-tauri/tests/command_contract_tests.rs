@@ -1966,22 +1966,12 @@ async fn analyze_repository_helper_enqueues_analysis_without_running_ai_inline()
     assert_eq!(payload.message, "Repository analysis queued.");
     assert!(db.get_repo_analysis(repository_id).await.unwrap().is_none());
 
-    let pending_analysis_count: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM tasks WHERE kind = 'analyze_repo' AND status = 'pending'",
-    )
-    .fetch_one(db.pool())
-    .await
-    .unwrap();
-    assert_eq!(pending_analysis_count, 1);
-
-    let task = db
-        .claim_next_task_of_kinds(&[TaskKind::AnalyzeRepo])
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(task.payload["repository_id"], repository_id);
-    assert_eq!(task.payload["refresh_repository_metadata"], true);
-    assert_eq!(task.payload["force_vector_reindex"], true);
+    let legacy_analysis_count: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM tasks WHERE kind = 'analyze_repo'")
+            .fetch_one(db.pool())
+            .await
+            .unwrap();
+    assert_eq!(legacy_analysis_count, 0);
 
     let job_id = format!("repository-analysis:{account_id}");
     let job = db.job_by_id(&job_id).await.unwrap().unwrap();
