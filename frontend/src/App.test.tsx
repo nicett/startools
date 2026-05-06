@@ -26,8 +26,6 @@ const apiMocks = vi.hoisted(() => ({
   getLocalEmbeddingModelInstallProgress: vi.fn(),
   getLocalEmbeddingModels: vi.fn(),
   getRepositoryDetail: vi.fn(),
-  getSyncCenter: vi.fn(),
-  getTaskCenter: vi.fn(),
   getSettings: vi.fn(),
   hasTauriRuntime: vi.fn(),
   listRepositories: vi.fn(),
@@ -387,12 +385,6 @@ const activeJobCenterPayload: JobCenterPayload = {
   ],
 };
 
-const syncCenterPayload = {
-  current: null,
-  latest: null,
-  history: [],
-};
-
 function expectedLocalTime(timestamp: number) {
   return new Intl.DateTimeFormat("en-US", {
     dateStyle: "medium",
@@ -415,7 +407,6 @@ describe("App home shell", () => {
     apiMocks.getJobCenter.mockResolvedValue(emptyJobCenterPayload);
     eventMocks.listenToActivityEvents.mockResolvedValue(vi.fn());
     jobEventMocks.listenToJobEvents.mockResolvedValue(vi.fn());
-    apiMocks.getSyncCenter.mockResolvedValue(syncCenterPayload);
     apiMocks.listRepositories.mockResolvedValue({ total: 0, repositories: [] });
     apiMocks.getRepositoryDetail.mockResolvedValue(repositoryDetail);
     apiMocks.runAiFinder.mockResolvedValue({
@@ -581,8 +572,6 @@ describe("App home shell", () => {
     await user.click(within(navigation).getByRole("button", { name: "Background Jobs" }));
 
     await waitFor(() => expect(apiMocks.getJobCenter).toHaveBeenCalled());
-    expect(apiMocks.getTaskCenter).not.toHaveBeenCalled();
-    expect(apiMocks.getSyncCenter).not.toHaveBeenCalled();
     const toolbar = screen.getByRole("banner", { name: "Workspace toolbar" });
     expect(within(toolbar).getByText("Background Jobs", { selector: "p" })).toBeInTheDocument();
     const workspace = screen.getByRole("region", { name: "Workspace content" });
@@ -640,8 +629,6 @@ describe("App home shell", () => {
     await user.click(within(status).getByRole("button", { name: /Open Background Jobs/i }));
 
     expect(within(toolbar).getByText("Background Jobs", { selector: "p" })).toBeInTheDocument();
-    expect(apiMocks.getTaskCenter).not.toHaveBeenCalled();
-    expect(apiMocks.getSyncCenter).not.toHaveBeenCalled();
   });
 
   it("switches to browse mode without calling Tauri in browser preview", async () => {
@@ -1159,7 +1146,6 @@ describe("App home shell", () => {
 
     await waitFor(() => expect(apiMocks.requestGitHubStarSync).toHaveBeenCalledTimes(1));
     await waitFor(() => expect(apiMocks.getJobCenter.mock.calls.length).toBeGreaterThanOrEqual(2));
-    expect(apiMocks.getSyncCenter).not.toHaveBeenCalled();
   });
 
   it("shows activity indicator and opens activity drawer", async () => {

@@ -25,8 +25,8 @@ interface WorkspaceToolbarStatusProps {
   isSigningIn: boolean;
   isSyncing: boolean;
   lastSyncedAt: number | null;
-  onOpenFailedTasks: () => void;
-  onOpenTaskCenter: () => void;
+  onOpenFailedJobs: () => void;
+  onOpenJobCenter: () => void;
   onConnectGitHub: () => void;
   onOpenActivityCenter: () => void;
   onSyncStars: () => void;
@@ -53,8 +53,8 @@ export function WorkspaceToolbarStatus({
   isSigningIn,
   isSyncing,
   lastSyncedAt,
-  onOpenFailedTasks,
-  onOpenTaskCenter,
+  onOpenFailedJobs,
+  onOpenJobCenter,
   onConnectGitHub,
   onOpenActivityCenter,
   onSyncStars,
@@ -74,8 +74,8 @@ export function WorkspaceToolbarStatus({
     : isSigningIn
       ? t("settings.waitingForBrowser")
       : t("settings.connectGitHub");
-  const openTaskCenterLabel = t("jobs.openCenter");
-  const openFailedTasksLabel = t("jobs.openFailed");
+  const openJobCenterLabel = t("jobs.openCenter");
+  const openFailedJobsLabel = t("jobs.openFailed");
   const hasStatusLine = Boolean(currentStage || statusMessage);
 
   return (
@@ -135,8 +135,8 @@ export function WorkspaceToolbarStatus({
               icon={<AlertTriangle className="h-3.5 w-3.5" />}
               label={t("tasks.overview.failed")}
               value={formatCompactNumber(failedRepositoriesCount, currentLocale)}
-              onClick={onOpenFailedTasks}
-              ariaLabel={openFailedTasksLabel}
+              onClick={onOpenFailedJobs}
+              ariaLabel={openFailedJobsLabel}
             />
           </dl>
         </div>
@@ -164,11 +164,11 @@ export function WorkspaceToolbarStatus({
 
           <button
             className={secondaryActionButtonClassName}
-            onClick={onOpenTaskCenter}
+            onClick={onOpenJobCenter}
             type="button"
           >
             <ListTodo className="h-4 w-4" />
-            <span>{openTaskCenterLabel}</span>
+            <span>{openJobCenterLabel}</span>
           </button>
         </div>
       </div>

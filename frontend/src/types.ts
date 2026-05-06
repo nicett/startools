@@ -37,7 +37,7 @@ export interface DashboardPayload {
 export type ActivityStatus = "idle" | "pending" | "running" | "waiting" | "completed" | "failed";
 export type ActivityKind = "sync" | "analysis" | "embedding_index" | "model_download";
 export type ActivitySeverity = "info" | "success" | "warning" | "error";
-export type ActivityActionTarget = "sync_center" | "task_center" | "settings";
+export type ActivityActionTarget = "settings";
 
 export interface ActivityProgress {
   completed: number;

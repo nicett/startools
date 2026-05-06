@@ -975,11 +975,11 @@ export function App() {
                   isSyncing={isSyncing}
                   lastSyncedAt={dashboard.last_synced_at_ts}
                   onConnectGitHub={handleGitHubLogin}
-                  onOpenFailedTasks={() => {
+                  onOpenFailedJobs={() => {
                     setJobCenterFilter("failed");
                     setActiveView("jobs");
                   }}
-                  onOpenTaskCenter={() => {
+                  onOpenJobCenter={() => {
                     setJobCenterFilter("all");
                     setActiveView("jobs");
                   }}

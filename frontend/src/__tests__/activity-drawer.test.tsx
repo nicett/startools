@@ -42,7 +42,7 @@ const payload: ActivityCenterPayload = {
       detail: "2 running, 34 pending",
       progress: null,
       severity: "info",
-      action: { label: "Open task center", target: "task_center", filter: "running" },
+      action: { label: "Open settings", target: "settings", filter: null },
       updated_at_ts: 1_745_411_700,
     },
   ],
@@ -94,7 +94,7 @@ test("renders embedding summary without legacy activity action cards", () => {
   expect(screen.getByText("0 / 706")).toBeInTheDocument();
   expect(screen.queryByText(/Waiting for repository analysis/i)).not.toBeInTheDocument();
   expect(screen.queryByText("Repository analysis")).not.toBeInTheDocument();
-  expect(screen.queryByRole("button", { name: "Open task center" })).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Open settings" })).not.toBeInTheDocument();
 });
 
 test("prefers job center items over legacy activity items", () => {
