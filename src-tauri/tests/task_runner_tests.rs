@@ -1,9 +1,6 @@
 use async_trait::async_trait;
 use serde_json::json;
-use startools_lib::activity_events::{
-    ActivityEventKind, ActivityEventPayload, ActivityEventSink, ActivityEventStage,
-    ActivityEventStatus, NoopActivityEventSink,
-};
+use startools_lib::activity_events::NoopActivityEventSink;
 use startools_lib::ai::{AiResponse, RepoAnalysisInput, RepoAnalysisOutput, RepoAnalyzer};
 use startools_lib::app_state::AppState;
 use startools_lib::domain::{TaskKind, TaskStatus, UsageRecord};
@@ -22,7 +19,6 @@ use startools_lib::storage::{
 use startools_lib::tasks::runner::{
     convert_legacy_repository_tasks_to_job_items, recover_repository_job_items,
     run_next_repository_analysis_job_item, run_next_repository_job, run_next_repository_task,
-    run_next_repository_task_with_activity_and_job_events, run_next_repository_task_with_events,
     run_next_repository_task_with_refresher, RepositoryMetadataRefresher,
 };
 use std::sync::{Arc, Mutex};
@@ -118,29 +114,6 @@ impl RepoAnalyzer for MockAnalyzer {
 }
 
 #[derive(Clone, Default)]
-struct RecordingActivitySink {
-    events: Arc<Mutex<Vec<ActivityEventPayload>>>,
-}
-
-impl RecordingActivitySink {
-    fn events(&self) -> Vec<ActivityEventPayload> {
-        self.events
-            .lock()
-            .expect("activity event lock poisoned")
-            .clone()
-    }
-}
-
-impl ActivityEventSink for RecordingActivitySink {
-    fn emit_activity_event(&self, payload: ActivityEventPayload) {
-        self.events
-            .lock()
-            .expect("activity event lock poisoned")
-            .push(payload);
-    }
-}
-
-#[derive(Clone, Default)]
 struct RecordingJobSink {
     events: Arc<Mutex<Vec<JobEventPayload>>>,
 }
@@ -200,15 +173,6 @@ struct FakeRepositoryRefresher {
 impl RepositoryMetadataRefresher for FakeRepositoryRefresher {
     async fn refresh_repository(&self, _full_name: &str) -> AppResult<GitHubRepository> {
         Ok(self.repository.clone())
-    }
-}
-
-struct FailingRepositoryRefresher;
-
-#[async_trait]
-impl RepositoryMetadataRefresher for FailingRepositoryRefresher {
-    async fn refresh_repository(&self, _full_name: &str) -> AppResult<GitHubRepository> {
-        Err(AppError::GitHub("forced refresh failure".to_string()))
     }
 }
 
@@ -297,90 +261,6 @@ fn refreshed_github_repository(github_id: i64) -> GitHubRepository {
 }
 
 #[tokio::test]
-async fn analysis_task_emits_activity_stage_events() {
-    let db = Db::in_memory().await.unwrap();
-    let repository_id = seed_repo(&db, 777).await;
-    db.enqueue_task(NewTask {
-        kind: TaskKind::AnalyzeRepo,
-        payload: json!({
-            "repository_id": repository_id,
-            "repository_full_name": "tauri-apps/tauri",
-            "force_vector_reindex": false
-        }),
-    })
-    .await
-    .unwrap();
-    let sink = Arc::new(RecordingActivitySink::default());
-
-    let outcome =
-        run_next_repository_task_with_events(&db, Some(&MockAnalyzer), None, None, sink.clone())
-            .await
-            .unwrap()
-            .unwrap();
-
-    assert_eq!(outcome.status, TaskStatus::Succeeded);
-    let events = sink.events();
-    assert_eq!(events.len(), 3);
-    assert_eq!(events[0].job_id, format!("repo-task:{}", outcome.task_id));
-    assert_eq!(events[0].kind, ActivityEventKind::RepositoryAnalysis);
-    assert_eq!(events[0].repository_id, Some(repository_id));
-    assert_eq!(
-        events[0].repository_full_name.as_deref(),
-        Some("tauri-apps/tauri")
-    );
-    assert_eq!(events[0].status, ActivityEventStatus::Running);
-    assert_eq!(events[0].stage, ActivityEventStage::AnalysisFetchingReadme);
-    assert_eq!(events[1].status, ActivityEventStatus::Running);
-    assert_eq!(events[1].stage, ActivityEventStage::AnalysisRunningLlm);
-    assert_eq!(events[2].status, ActivityEventStatus::Completed);
-    assert_eq!(events[2].stage, ActivityEventStage::AnalysisSavingResult);
-    assert!(events[2].message.contains("Repository analysis completed"));
-}
-
-#[tokio::test]
-async fn analysis_task_emits_failed_event_when_refresh_fails() {
-    let db = Db::in_memory().await.unwrap();
-    let repository_id = seed_repo(&db, 778).await;
-    db.enqueue_task(NewTask {
-        kind: TaskKind::AnalyzeRepo,
-        payload: json!({
-            "repository_id": repository_id,
-            "repository_full_name": "tauri-apps/tauri",
-            "refresh_repository_metadata": true
-        }),
-    })
-    .await
-    .unwrap();
-    let sink = Arc::new(RecordingActivitySink::default());
-
-    let outcome = run_next_repository_task_with_events(
-        &db,
-        Some(&MockAnalyzer),
-        None,
-        Some(&FailingRepositoryRefresher),
-        sink.clone(),
-    )
-    .await
-    .unwrap()
-    .unwrap();
-
-    assert_eq!(outcome.status, TaskStatus::Failed);
-    assert!(outcome
-        .error
-        .as_deref()
-        .is_some_and(|error| error.contains("forced refresh failure")));
-    let events = sink.events();
-    let failed = events.last().expect("failed event should be emitted");
-    assert_eq!(failed.status, ActivityEventStatus::Failed);
-    assert_eq!(failed.stage, ActivityEventStage::AnalysisRunningLlm);
-    assert_eq!(failed.message, "Repository task failed");
-    assert!(failed
-        .error
-        .as_deref()
-        .is_some_and(|error| error.contains("forced refresh failure")));
-}
-
-#[tokio::test]
 async fn no_active_account_leaves_account_storage_unmounted() {
     let controller_db = Db::controller_in_memory().await.unwrap();
     let state = AppState::controller_only(controller_db, "controller.sqlite");
@@ -389,34 +269,35 @@ async fn no_active_account_leaves_account_storage_unmounted() {
 }
 
 #[tokio::test]
-async fn run_next_repository_task_processes_analysis_without_legacy_vector_task_when_model_missing()
+async fn repository_analysis_job_item_processes_analysis_without_legacy_vector_task_when_model_missing()
 {
     let db = Db::in_memory().await.unwrap();
     let repository_id = seed_repo(&db, 42).await;
-    let task_id = db
-        .enqueue_task(NewTask {
-            kind: TaskKind::AnalyzeRepo,
-            payload: json!({ "repository_id": repository_id }),
-        })
-        .await
-        .unwrap();
+    startools_lib::tasks::repository_analysis_job::ensure_repository_analysis_job_item(
+        &db,
+        1,
+        repository_id,
+    )
+    .await
+    .unwrap();
 
-    let outcome = run_next_repository_task(&db, Some(&MockAnalyzer), None)
-        .await
-        .unwrap()
-        .unwrap();
+    let ran = run_next_repository_analysis_job_item(
+        &db,
+        &db,
+        Some(&MockAnalyzer),
+        None,
+        Arc::new(NoopActivityEventSink),
+        Arc::new(NoopJobEventSink),
+    )
+    .await
+    .unwrap();
 
-    assert_eq!(outcome.kind, TaskKind::AnalyzeRepo);
-    assert_eq!(outcome.status, TaskStatus::Succeeded);
-    assert!(outcome.error.is_none());
+    assert!(ran);
     assert!(db.get_repo_analysis(repository_id).await.unwrap().is_some());
     assert!(!db
         .has_active_repository_task(TaskKind::BuildRepoVectorIndex, repository_id)
         .await
         .unwrap());
-
-    let task = db.get_task(task_id).await.unwrap().unwrap();
-    assert_eq!(task.status, TaskStatus::Succeeded);
 }
 
 #[tokio::test]
@@ -552,7 +433,7 @@ async fn repository_job_runtime_tick_runs_analysis_job_item_without_legacy_task_
 }
 
 #[tokio::test]
-async fn run_next_repository_task_updates_repository_analysis_job_item() {
+async fn repository_analysis_job_item_updates_repository_analysis_job_item() {
     let db = Db::in_memory().await.unwrap();
     let repository_id = seed_repo(&db, 242).await;
     let job_id = "repository-analysis:1";
@@ -589,19 +470,18 @@ async fn run_next_repository_task_updates_repository_analysis_job_item() {
     })
     .await
     .unwrap();
-    db.enqueue_task(NewTask {
-        kind: TaskKind::AnalyzeRepo,
-        payload: json!({ "repository_id": repository_id }),
-    })
-    .await
-    .unwrap();
-
-    let outcome = run_next_repository_task(&db, Some(&MockAnalyzer), None)
+    let ran = run_next_repository_analysis_job_item(
+        &db,
+        &db,
+        Some(&MockAnalyzer),
+        None,
+        Arc::new(NoopActivityEventSink),
+        Arc::new(NoopJobEventSink),
+    )
         .await
-        .unwrap()
         .unwrap();
 
-    assert_eq!(outcome.status, TaskStatus::Succeeded);
+    assert!(ran);
     let items = db.job_items_for_job(job_id).await.unwrap();
     assert_eq!(items.len(), 1);
     assert_eq!(items[0].status, JobStatus::Succeeded);
@@ -612,7 +492,7 @@ async fn run_next_repository_task_updates_repository_analysis_job_item() {
 }
 
 #[tokio::test]
-async fn run_next_repository_task_emits_repository_analysis_job_events() {
+async fn repository_analysis_job_item_emits_repository_analysis_job_events() {
     let db = Db::in_memory().await.unwrap();
     let repository_id = seed_repo(&db, 243).await;
     let job_id = "repository-analysis:1";
@@ -650,27 +530,19 @@ async fn run_next_repository_task_emits_repository_analysis_job_events() {
     })
     .await
     .unwrap();
-    db.enqueue_task(NewTask {
-        kind: TaskKind::AnalyzeRepo,
-        payload: json!({ "repository_id": repository_id }),
-    })
-    .await
-    .unwrap();
-
     let job_sink = Arc::new(RecordingJobSink::default());
-    let outcome = run_next_repository_task_with_activity_and_job_events(
+    let ran = run_next_repository_analysis_job_item(
+        &db,
         &db,
         Some(&MockAnalyzer),
         None,
-        None,
-        Arc::new(RecordingActivitySink::default()),
+        Arc::new(NoopActivityEventSink),
         job_sink.clone(),
     )
     .await
-    .unwrap()
     .unwrap();
 
-    assert_eq!(outcome.status, TaskStatus::Succeeded);
+    assert!(ran);
     let events = job_sink.events();
     assert_eq!(events.len(), 2);
     assert_eq!(events[0].job_id, job_id);

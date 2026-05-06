@@ -15,7 +15,7 @@ use startools_lib::commands::{
     RepositoryListInput, RepositoryListItemPayload, RepositoryListPayload, SettingsPayload,
     SyncRequestPayload,
 };
-use startools_lib::domain::TaskKind;
+use startools_lib::domain::{TaskKind, TaskStatus};
 use startools_lib::search::ai_finder::run_ai_finder_payload;
 use startools_lib::search::local_embedding_runtime::local_embedding_cache_dir_from_data_dir;
 use startools_lib::storage::repositories::ensure_account_storage_initialized;
@@ -291,7 +291,7 @@ async fn job_center_payload_includes_mounted_account_jobs() {
 }
 
 #[tokio::test]
-async fn clear_failed_repository_tasks_also_clears_failed_account_jobs() {
+async fn clear_failed_jobs_ignores_legacy_repository_tasks() {
     let controller_db = Db::in_memory().await.unwrap();
     let account_db = Db::in_memory().await.unwrap();
     account_db
@@ -310,6 +310,22 @@ async fn clear_failed_repository_tasks_also_clears_failed_account_jobs() {
             result_json: None,
             error_message: Some("llm failed".to_string()),
         })
+        .await
+        .unwrap();
+    let repository_id = account_db
+        .upsert_repository(sample_repository_input(1, 701, "octo", "legacy-clear"))
+        .await
+        .unwrap();
+    let legacy_task_id = account_db
+        .enqueue_task(NewTask {
+            kind: TaskKind::AnalyzeRepo,
+            payload: serde_json::json!({ "repository_id": repository_id }),
+        })
+        .await
+        .unwrap();
+    account_db.claim_task(legacy_task_id).await.unwrap();
+    account_db
+        .mark_task_failed(legacy_task_id, "legacy task failed")
         .await
         .unwrap();
     let state = AppState::with_mounted_account(
@@ -333,10 +349,12 @@ async fn clear_failed_repository_tasks_also_clears_failed_account_jobs() {
         .unwrap()
         .unwrap();
     assert_eq!(job.status, JobStatus::Cancelled);
+    let legacy_task = account_db.get_task(legacy_task_id).await.unwrap().unwrap();
+    assert_eq!(legacy_task.status, TaskStatus::Failed);
 }
 
 #[tokio::test]
-async fn retry_failed_repository_tasks_also_requeues_failed_job_items() {
+async fn retry_failed_jobs_ignores_legacy_repository_tasks() {
     let controller_db = Db::in_memory().await.unwrap();
     let account_db = Db::in_memory().await.unwrap();
     let job_id = "repository-analysis:1";
@@ -375,6 +393,22 @@ async fn retry_failed_repository_tasks_also_requeues_failed_job_items() {
         })
         .await
         .unwrap();
+    let repository_id = account_db
+        .upsert_repository(sample_repository_input(1, 702, "octo", "legacy-retry"))
+        .await
+        .unwrap();
+    let legacy_task_id = account_db
+        .enqueue_task(NewTask {
+            kind: TaskKind::AnalyzeRepo,
+            payload: serde_json::json!({ "repository_id": repository_id }),
+        })
+        .await
+        .unwrap();
+    account_db.claim_task(legacy_task_id).await.unwrap();
+    account_db
+        .mark_task_failed(legacy_task_id, "legacy task failed")
+        .await
+        .unwrap();
     let state = AppState::with_mounted_account(
         controller_db,
         "controller.sqlite".to_string(),
@@ -395,6 +429,8 @@ async fn retry_failed_repository_tasks_also_requeues_failed_job_items() {
     assert_eq!(job.failed_count, 0);
     let items = account_db.job_items_for_job(job_id).await.unwrap();
     assert_eq!(items[0].status, JobStatus::Pending);
+    let legacy_task = account_db.get_task(legacy_task_id).await.unwrap().unwrap();
+    assert_eq!(legacy_task.status, TaskStatus::Failed);
 }
 
 #[tokio::test]
@@ -3926,7 +3962,7 @@ async fn purge_rejects_when_sync_is_running() {
 }
 
 #[tokio::test]
-async fn purge_rejects_when_repository_tasks_are_running() {
+async fn purge_rejects_when_repository_jobs_are_running() {
     let controller_db = Db::controller_in_memory().await.unwrap();
     let account_db = Db::in_memory().await.unwrap();
     let account_id = controller_db
@@ -3954,14 +3990,45 @@ async fn purge_rejects_when_repository_tasks_are_running() {
         })
         .await
         .unwrap();
-    let task_id = account_db
-        .enqueue_task(NewTask {
-            kind: TaskKind::AnalyzeRepo,
-            payload: serde_json::json!({ "repository_id": 1 }),
+    let repository_id = account_db
+        .upsert_repository(sample_repository_input(account_id, 801, "octo", "running-job"))
+        .await
+        .unwrap();
+    account_db
+        .upsert_job(JobInput {
+            id: "repository-analysis:purge".to_string(),
+            account_id: Some(account_id),
+            kind: JobKind::RepositoryAnalysis,
+            status: JobStatus::Running,
+            stage: "analysis_running_llm".to_string(),
+            title: "Repository analysis".to_string(),
+            message: Some("Analyzing repository".to_string()),
+            current_count: 0,
+            total_count: 1,
+            failed_count: 0,
+            payload_json: serde_json::json!({ "account_id": account_id }),
+            result_json: None,
+            error_message: None,
         })
         .await
         .unwrap();
-    account_db.claim_task(task_id).await.unwrap();
+    account_db
+        .upsert_job_item(JobItemInput {
+            id: format!("repository-analysis:purge:repo:{repository_id}"),
+            job_id: "repository-analysis:purge".to_string(),
+            account_id: Some(account_id),
+            kind: JobKind::RepositoryAnalysis,
+            target_type: "repository".to_string(),
+            target_id: repository_id.to_string(),
+            target_label: Some("octo/running-job".to_string()),
+            status: JobStatus::Running,
+            stage: "analysis_running_llm".to_string(),
+            payload_json: serde_json::json!({ "repository_id": repository_id }),
+            result_json: None,
+            error_message: None,
+        })
+        .await
+        .unwrap();
     let state = AppState::with_mounted_account(
         controller_db.clone(),
         "controller.sqlite",

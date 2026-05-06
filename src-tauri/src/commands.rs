@@ -1479,9 +1479,13 @@ pub async fn purge_current_account_and_sign_out_payload(
             "Cannot purge account while sync is still running".to_string(),
         ));
     }
-    if mounted.db.has_running_repository_tasks().await? {
+    if mounted
+        .db
+        .has_running_repository_jobs(current_account.id)
+        .await?
+    {
         return Err(AppError::Config(
-            "Cannot purge account while repository tasks are still running".to_string(),
+            "Cannot purge account while repository jobs are still running".to_string(),
         ));
     }
 
@@ -1838,16 +1842,12 @@ pub async fn clear_failed_jobs_payload_for_state(
 ) -> AppResult<JobMaintenancePayload> {
     let account = mounted_account(state)
         .ok_or_else(|| AppError::Config("GitHub account is not configured".to_string()))?;
-    let task_count = account
-        .db
-        .clear_failed_repository_tasks(account.account_id)
-        .await?;
     let job_count = account
         .db
         .cancel_failed_jobs("cleared_failed", "Cleared failed background job")
         .await?;
     Ok(JobMaintenancePayload {
-        affected_count: task_count + job_count,
+        affected_count: job_count,
     })
 }
 
@@ -1856,10 +1856,6 @@ pub async fn retry_failed_jobs_payload_for_state(
 ) -> AppResult<JobMaintenancePayload> {
     let account = mounted_account(state)
         .ok_or_else(|| AppError::Config("GitHub account is not configured".to_string()))?;
-    let task_count = account
-        .db
-        .retry_failed_repository_tasks(account.account_id)
-        .await?;
     let analysis_job_count = account
         .db
         .retry_failed_job_items(
@@ -1879,7 +1875,7 @@ pub async fn retry_failed_jobs_payload_for_state(
         )
         .await?;
     Ok(JobMaintenancePayload {
-        affected_count: task_count + analysis_job_count + embedding_job_count,
+        affected_count: analysis_job_count + embedding_job_count,
     })
 }
 

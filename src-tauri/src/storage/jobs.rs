@@ -674,6 +674,30 @@ impl Db {
         })
     }
 
+    pub async fn has_running_repository_jobs(&self, account_id: i64) -> AppResult<bool> {
+        let count = sqlx::query_scalar::<_, i64>(
+            r#"SELECT COUNT(*)
+            FROM job_items ji
+            INNER JOIN repositories r
+                ON r.id = CAST(ji.target_id AS INTEGER)
+            WHERE ji.account_id = ?1
+              AND ji.target_type = 'repository'
+              AND ji.kind IN ('repository_analysis', 'embedding_index')
+              AND ji.status = 'running'
+              AND r.account_id = ?1"#,
+        )
+        .bind(account_id)
+        .fetch_one(self.pool())
+        .await
+        .map_err(|err| {
+            AppError::Storage(format!(
+                "check running repository jobs for account {account_id}: {err}"
+            ))
+        })?;
+
+        Ok(count > 0)
+    }
+
     pub async fn recover_interrupted_job_items(&self, kind: JobKind) -> AppResult<u64> {
         let result = sqlx::query(
             r#"UPDATE job_items
