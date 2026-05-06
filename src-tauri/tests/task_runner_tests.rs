@@ -21,7 +21,7 @@ use startools_lib::storage::{
 };
 use startools_lib::tasks::runner::{
     convert_legacy_repository_tasks_to_job_items, recover_repository_job_items,
-    run_next_repository_analysis_job_item, run_next_repository_task,
+    run_next_repository_analysis_job_item, run_next_repository_job, run_next_repository_task,
     run_next_repository_task_with_activity_and_job_events, run_next_repository_task_with_events,
     run_next_repository_task_with_refresher, RepositoryMetadataRefresher,
 };
@@ -515,6 +515,40 @@ async fn legacy_tasks_are_converted_to_job_items_idempotently() {
     let embedding_task = db.get_task(embedding_task_id).await.unwrap().unwrap();
     assert_eq!(analysis_task.status, TaskStatus::Succeeded);
     assert_eq!(embedding_task.status, TaskStatus::Succeeded);
+}
+
+#[tokio::test]
+async fn repository_job_runtime_tick_runs_analysis_job_item_without_legacy_task_claim() {
+    let db = Db::in_memory().await.unwrap();
+    let repository_id = seed_repo(&db, 247).await;
+    startools_lib::tasks::repository_analysis_job::ensure_repository_analysis_job_item(
+        &db,
+        1,
+        repository_id,
+    )
+    .await
+    .unwrap();
+
+    let ran = run_next_repository_job(
+        &db,
+        &db,
+        1,
+        Some(&MockAnalyzer),
+        None,
+        None,
+        Arc::new(NoopActivityEventSink),
+        Arc::new(NoopJobEventSink),
+    )
+    .await
+    .unwrap();
+
+    assert!(ran);
+    assert!(db.get_repo_analysis(repository_id).await.unwrap().is_some());
+    let remaining_legacy_tasks: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM tasks")
+        .fetch_one(db.pool())
+        .await
+        .unwrap();
+    assert_eq!(remaining_legacy_tasks, 0);
 }
 
 #[tokio::test]

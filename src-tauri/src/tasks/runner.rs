@@ -1,5 +1,4 @@
 use async_trait::async_trait;
-use futures::future::join_all;
 use serde_json::Value;
 use std::sync::Arc;
 use tokio::time::{sleep, Duration};
@@ -245,7 +244,7 @@ pub fn spawn_repository_task_worker(state: AppState) {
 
 async fn run_repository_task_worker(state: AppState) -> AppResult<()> {
     if let Some(account) = state.mounted_account() {
-        recover_tasks(&account.db).await?;
+        convert_legacy_repository_tasks_to_job_items(&account.db).await?;
         recover_repository_job_items(&account.db).await?;
     }
 
@@ -259,97 +258,77 @@ async fn run_repository_task_worker(state: AppState) -> AppResult<()> {
         let analyzer = configured_analyzer(settings.as_ref())?;
         let vector_store =
             configured_vector_store(settings.as_ref(), &account.vector_db_path).await?;
-        if let (Some((embedding_provider, embedding_model)), Some(vector_store)) = (
-            embedding_key_from_settings(settings.as_ref()),
-            vector_store.as_ref(),
-        ) {
-            match run_next_unified_embedding_index_item(
-                &account.db,
-                vector_store.as_ref(),
-                account.account_id,
-                &embedding_provider,
-                &embedding_model,
-                Some(state.job_event_sink()),
-            )
-            .await
-            {
-                Ok(true) => continue,
-                Ok(false) => {}
-                Err(error) => {
-                    eprintln!("embedding index job item execution failed: {error}");
-                    sleep(TASK_WORKER_POLL_INTERVAL).await;
-                    continue;
-                }
-            }
-        }
-        let supported_kinds =
-            supported_repository_task_kinds(analyzer.is_some(), vector_store.is_some());
         let analyzer = analyzer.as_ref().map(|value| value as &dyn RepoAnalyzer);
         let vector_store = vector_store.as_ref().map(|value| value.as_ref());
-        let claimed_tasks = claim_repository_tasks_up_to_limit(
+
+        match run_next_repository_job(
             &account.db,
-            &supported_kinds,
-            REPOSITORY_TASK_CONCURRENCY,
+            &state.controller_db,
+            account.account_id,
+            analyzer,
+            vector_store,
+            None,
+            state.activity_event_sink(),
+            state.job_event_sink(),
         )
-        .await;
-
-        match claimed_tasks {
-            Ok(batch) if batch.tasks.is_empty() => {
-                sleep(TASK_WORKER_POLL_INTERVAL).await;
-            }
-            Ok(batch) => {
-                let RepositoryTaskClaimBatch { tasks, claim_error } = batch;
-                let mut should_backoff = claim_error.is_some();
-                if let Some(error) = claim_error {
-                    eprintln!("repository task claim batch failed after partial claim: {error}");
-                }
-
-                let activity_event_sink = state.activity_event_sink();
-                let job_event_sink = state.job_event_sink();
-                for result in join_all(tasks.into_iter().map(|task| {
-                    let activity_event_sink = activity_event_sink.clone();
-                    let job_event_sink = job_event_sink.clone();
-                    run_claimed_repository_task_with_settings_db(
-                        &account.db,
-                        &state.controller_db,
-                        analyzer,
-                        vector_store,
-                        None,
-                        task,
-                        activity_event_sink,
-                        job_event_sink,
-                    )
-                }))
-                .await
-                {
-                    match result {
-                        Ok(result) => {
-                            if let Some(error) = result.error {
-                                eprintln!(
-                                    "repository task {} ({:?}) failed: {}",
-                                    result.task_id, result.kind, error
-                                );
-                            }
-                        }
-                        Err(error) => {
-                            eprintln!("repository task execution failed: {error}");
-                            should_backoff = true;
-                        }
-                    }
-                }
-
-                if should_backoff {
-                    sleep(TASK_WORKER_POLL_INTERVAL).await;
-                }
-            }
+        .await
+        {
+            Ok(true) => {}
+            Ok(false) => sleep(TASK_WORKER_POLL_INTERVAL).await,
             Err(error) => {
                 if !is_transient_database_lock(&error) {
-                    eprintln!("repository task worker iteration failed: {error}");
+                    eprintln!("repository job worker iteration failed: {error}");
                 }
                 sleep(TASK_WORKER_POLL_INTERVAL).await;
             }
         }
     }
+}
+
+pub async fn run_next_repository_job(
+    db: &Db,
+    settings_db: &Db,
+    account_id: i64,
+    analyzer: Option<&dyn RepoAnalyzer>,
+    vector_store: Option<&dyn VectorStore>,
+    refresher: Option<&dyn RepositoryMetadataRefresher>,
+    activity_event_sink: Arc<dyn ActivityEventSink>,
+    job_event_sink: Arc<dyn JobEventSink>,
+) -> AppResult<bool> {
+    let settings = settings_db.get_settings().await?;
+    if let (Some((embedding_provider, embedding_model)), Some(vector_store)) =
+        (embedding_key_from_settings(settings.as_ref()), vector_store)
+    {
+        match run_next_unified_embedding_index_item(
+            db,
+            vector_store,
+            account_id,
+            &embedding_provider,
+            &embedding_model,
+            Some(job_event_sink.clone()),
+        )
+        .await
+        {
+            Ok(true) => return Ok(true),
+            Ok(false) => {}
+            Err(error) => {
+                if !is_transient_database_lock(&error) {
+                    eprintln!("embedding index job item execution failed: {error}");
+                }
+                return Err(error);
+            }
+        }
+    }
+
+    run_next_repository_analysis_job_item(
+        db,
+        settings_db,
+        analyzer,
+        refresher,
+        activity_event_sink,
+        job_event_sink,
+    )
+    .await
 }
 
 fn is_transient_database_lock(error: &AppError) -> bool {
