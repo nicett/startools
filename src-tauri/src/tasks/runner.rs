@@ -340,6 +340,104 @@ pub async fn run_claimed_repository_task(
     .await
 }
 
+pub async fn run_next_repository_analysis_job_item(
+    db: &Db,
+    settings_db: &Db,
+    analyzer: Option<&dyn RepoAnalyzer>,
+    refresher: Option<&dyn RepositoryMetadataRefresher>,
+    _activity_event_sink: Arc<dyn ActivityEventSink>,
+    job_event_sink: Arc<dyn JobEventSink>,
+) -> AppResult<bool> {
+    let Some(analyzer) = analyzer else {
+        return Ok(false);
+    };
+    let Some((account_id, job_id)) = next_repository_analysis_job(db).await? else {
+        return Ok(false);
+    };
+    let Some(item) = db.claim_next_job_item(&job_id).await? else {
+        return Ok(false);
+    };
+    let repository_id = item.target_id.parse::<i64>().map_err(|err| {
+        AppError::Storage(format!(
+            "repository analysis job item {} has invalid target_id '{}': {err}",
+            item.id, item.target_id
+        ))
+    })?;
+
+    mark_repository_analysis_job_item_running(db, account_id, repository_id).await?;
+    emit_repository_analysis_job_event(
+        job_event_sink.as_ref(),
+        db,
+        account_id,
+        repository_id,
+        None,
+    )
+    .await?;
+
+    let result = execute_repository_analysis_for_repository(
+        db,
+        settings_db,
+        analyzer,
+        refresher,
+        repository_id,
+        false,
+        false,
+    )
+    .await;
+
+    match result {
+        Ok(()) => {
+            mark_repository_analysis_job_item_succeeded(db, account_id, repository_id).await?;
+            emit_repository_analysis_job_event(
+                job_event_sink.as_ref(),
+                db,
+                account_id,
+                repository_id,
+                None,
+            )
+            .await?;
+        }
+        Err(error) => {
+            let message = error.to_string();
+            mark_repository_analysis_job_item_failed(db, account_id, repository_id, &message)
+                .await?;
+            emit_repository_analysis_job_event(
+                job_event_sink.as_ref(),
+                db,
+                account_id,
+                repository_id,
+                Some(message.clone()),
+            )
+            .await?;
+            return Err(AppError::Storage(message));
+        }
+    }
+
+    Ok(true)
+}
+
+async fn next_repository_analysis_job(db: &Db) -> AppResult<Option<(i64, String)>> {
+    let row = sqlx::query_as::<_, (i64, String)>(
+        r#"SELECT account_id, id
+        FROM jobs
+        WHERE kind = 'repository_analysis'
+          AND status IN ('pending', 'running', 'waiting')
+          AND account_id IS NOT NULL
+          AND EXISTS (
+            SELECT 1 FROM job_items
+            WHERE job_items.job_id = jobs.id
+              AND job_items.status = 'pending'
+          )
+        ORDER BY updated_at_ts ASC, id ASC
+        LIMIT 1"#,
+    )
+    .fetch_optional(db.pool())
+    .await
+    .map_err(|err| AppError::Storage(format!("find repository analysis job: {err}")))?;
+
+    Ok(row)
+}
+
 async fn run_claimed_repository_task_with_settings_db(
     db: &Db,
     settings_db: &Db,
@@ -541,10 +639,6 @@ async fn execute_repository_task(
                 None,
             );
             let repository_id = repository_id_from_task(task)?;
-            if bool_from_task(task, "refresh_repository_metadata") {
-                refresh_repository_metadata_for_analysis(db, settings_db, repository_id, refresher)
-                    .await?;
-            }
             if let Some(repository) = db.get_repository(repository_id).await? {
                 mark_repository_analysis_job_item_running(db, repository.account_id, repository_id)
                     .await?;
@@ -557,7 +651,6 @@ async fn execute_repository_task(
                 )
                 .await?;
             }
-            let desired_embedding_key = desired_embedding_key_from_settings_db(settings_db).await?;
             emit_repository_task_event(
                 event_sink,
                 task,
@@ -566,17 +659,14 @@ async fn execute_repository_task(
                 "Running repository analysis",
                 None,
             );
-            analyze_repository_with_embedding_index_options(
+            execute_repository_analysis_for_repository(
                 db,
+                settings_db,
                 analyzer,
+                refresher,
                 repository_id,
                 bool_from_task(task, "force_vector_reindex"),
-                desired_embedding_key
-                    .as_ref()
-                    .map(|(provider, _)| provider.as_str()),
-                desired_embedding_key
-                    .as_ref()
-                    .map(|(_, model)| model.as_str()),
+                bool_from_task(task, "refresh_repository_metadata"),
             )
             .await
         }
@@ -614,6 +704,34 @@ async fn execute_repository_task(
             other
         ))),
     }
+}
+
+async fn execute_repository_analysis_for_repository(
+    db: &Db,
+    settings_db: &Db,
+    analyzer: &dyn RepoAnalyzer,
+    refresher: Option<&dyn RepositoryMetadataRefresher>,
+    repository_id: i64,
+    force_vector_reindex: bool,
+    refresh_repository_metadata: bool,
+) -> AppResult<()> {
+    if refresh_repository_metadata {
+        refresh_repository_metadata_for_analysis(db, settings_db, repository_id, refresher).await?;
+    }
+    let desired_embedding_key = desired_embedding_key_from_settings_db(settings_db).await?;
+    analyze_repository_with_embedding_index_options(
+        db,
+        analyzer,
+        repository_id,
+        force_vector_reindex,
+        desired_embedding_key
+            .as_ref()
+            .map(|(provider, _)| provider.as_str()),
+        desired_embedding_key
+            .as_ref()
+            .map(|(_, model)| model.as_str()),
+    )
+    .await
 }
 
 async fn update_unified_embedding_job_after_task_success(

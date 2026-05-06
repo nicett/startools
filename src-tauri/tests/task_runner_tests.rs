@@ -2,14 +2,14 @@ use async_trait::async_trait;
 use serde_json::json;
 use startools_lib::activity_events::{
     ActivityEventKind, ActivityEventPayload, ActivityEventSink, ActivityEventStage,
-    ActivityEventStatus,
+    ActivityEventStatus, NoopActivityEventSink,
 };
 use startools_lib::ai::{AiResponse, RepoAnalysisInput, RepoAnalysisOutput, RepoAnalyzer};
 use startools_lib::app_state::AppState;
 use startools_lib::domain::{TaskKind, TaskStatus, UsageRecord};
 use startools_lib::error::{AppError, AppResult};
 use startools_lib::github::{GitHubLicense, GitHubOwner, GitHubRepository};
-use startools_lib::job_events::{JobEventPayload, JobEventSink};
+use startools_lib::job_events::{JobEventPayload, JobEventSink, NoopJobEventSink};
 use startools_lib::search::embedding_index_job::start_or_resume_unified_embedding_index_job;
 use startools_lib::search::{VectorDocumentKind, VectorSearchHit, VectorStore, VectorUpsert};
 use startools_lib::storage::search::{
@@ -20,7 +20,7 @@ use startools_lib::storage::{
     Db, JobInput, JobItemInput, JobKind, JobStatus, NewTask, RepositoryInput, SettingsInput,
 };
 use startools_lib::tasks::runner::{
-    recover_repository_job_items, run_next_repository_task,
+    recover_repository_job_items, run_next_repository_analysis_job_item, run_next_repository_task,
     run_next_repository_task_with_activity_and_job_events, run_next_repository_task_with_events,
     run_next_repository_task_with_refresher, RepositoryMetadataRefresher,
 };
@@ -416,6 +416,47 @@ async fn run_next_repository_task_processes_analysis_without_legacy_vector_task_
 
     let task = db.get_task(task_id).await.unwrap().unwrap();
     assert_eq!(task.status, TaskStatus::Succeeded);
+}
+
+#[tokio::test]
+async fn repository_analysis_job_item_executes_without_legacy_task() {
+    let db = Db::in_memory().await.unwrap();
+    let repository_id = seed_repo(&db, 241).await;
+    startools_lib::tasks::repository_analysis_job::ensure_repository_analysis_job_item(
+        &db,
+        1,
+        repository_id,
+    )
+    .await
+    .unwrap();
+
+    let legacy_task_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM tasks")
+        .fetch_one(db.pool())
+        .await
+        .unwrap();
+    assert_eq!(legacy_task_count, 0);
+
+    let ran = run_next_repository_analysis_job_item(
+        &db,
+        &db,
+        Some(&MockAnalyzer),
+        None,
+        Arc::new(NoopActivityEventSink),
+        Arc::new(NoopJobEventSink),
+    )
+    .await
+    .unwrap();
+
+    assert!(ran);
+    let analysis = db.get_repo_analysis(repository_id).await.unwrap().unwrap();
+    assert_eq!(analysis.summary, "Desktop app framework");
+    let job_id = "repository-analysis:1";
+    let items = db.job_items_for_job(job_id).await.unwrap();
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0].status, JobStatus::Succeeded);
+    let job = db.job_by_id(job_id).await.unwrap().unwrap();
+    assert_eq!(job.status, JobStatus::Succeeded);
+    assert_eq!(job.current_count, 1);
 }
 
 #[tokio::test]
