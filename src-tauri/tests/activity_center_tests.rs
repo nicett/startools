@@ -10,8 +10,8 @@ use startools_lib::{
             EmbeddingIndexJobInput, EmbeddingIndexJobStatus, RepoEmbeddingStatusInput,
             RepoEmbeddingStatusKind, VectorIndexStateInput, VectorIndexStatus,
         },
-        Db, JobInput, JobItemInput, JobKind, JobStage, JobStatus, NewTask, RepositoryInput,
-        SettingsInput,
+        Db, JobInput, JobItemInput, JobKind, JobStage, JobStatus, NewSyncRun, NewTask,
+        RepositoryInput, SettingsInput, SyncRunStage, SyncTriggerSource,
     },
 };
 use std::{fs, path::PathBuf};
@@ -217,7 +217,7 @@ fn seed_installed_local_model(app_data_dir: &std::path::Path, model_id: &str) {
 }
 
 #[tokio::test]
-async fn activity_center_keeps_repository_analysis_running_when_failures_are_not_blocking() {
+async fn activity_center_ignores_legacy_repository_analysis_tasks() {
     let controller_db = Db::controller_in_memory().await.unwrap();
     let account_db = Db::in_memory().await.unwrap();
     let account_id = account_db.upsert_account("octo", "token").await.unwrap();
@@ -253,14 +253,42 @@ async fn activity_center_keeps_repository_analysis_running_when_failures_are_not
         .await
         .unwrap();
 
-    let item = payload
+    assert!(payload
         .items
         .iter()
-        .find(|item| item.id == "repository-analysis")
+        .all(|item| item.id != "repository-analysis" && item.kind != "analysis"));
+    assert_eq!(payload.summary.active_count, 0);
+    assert_eq!(payload.summary.failed_count, 0);
+}
+
+#[tokio::test]
+async fn activity_center_ignores_legacy_sync_runs() {
+    let controller_db = Db::controller_in_memory().await.unwrap();
+    let account_db = Db::in_memory().await.unwrap();
+    let account_id = account_db.upsert_account("octo", "token").await.unwrap();
+    let run_id = account_db
+        .create_sync_run(NewSyncRun {
+            account_id,
+            trigger_source: SyncTriggerSource::Manual,
+        })
+        .await
         .unwrap();
-    assert_eq!(item.status, "running");
-    assert_eq!(item.severity, "warning");
-    assert_eq!(payload.summary.active_count, 1);
+    account_db
+        .update_sync_run_progress(run_id, SyncRunStage::FetchingStars, 1, 10, 7, 0, 0, 0)
+        .await
+        .unwrap();
+    account_db
+        .finish_sync_run_failed(run_id, "network failed")
+        .await
+        .unwrap();
+
+    let state = state_with_account(controller_db, account_db);
+    let payload = load_activity_center_payload_for_state(&state)
+        .await
+        .unwrap();
+
+    assert!(payload.items.iter().all(|item| item.kind != "sync"));
+    assert_eq!(payload.summary.active_count, 0);
     assert_eq!(payload.summary.failed_count, 0);
 }
 
@@ -463,7 +491,7 @@ async fn activity_center_keeps_vector_index_running_when_failed_repo_is_requeued
         .unwrap();
     assert_eq!(item.status, "running");
     assert_eq!(item.severity, "warning");
-    assert_eq!(payload.summary.active_count, 2);
+    assert_eq!(payload.summary.active_count, 1);
     assert_eq!(payload.summary.failed_count, 0);
 }
 
