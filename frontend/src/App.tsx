@@ -1,34 +1,29 @@
 import { type ComponentProps, type ReactNode, useCallback, useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { FolderKanban, ListTodo, RefreshCw, Settings2, Sparkles } from "lucide-react";
+import { FolderKanban, ListTodo, Settings2, Sparkles } from "lucide-react";
 
 import { AiFinderPanel } from "./components/AiFinderPanel";
 import { ActivityDrawer } from "./components/ActivityDrawer";
 import { RepositoryBrowser } from "./components/RepositoryBrowser";
 import { RepositoryDetailPage } from "./components/RepositoryDetailPage";
-import { TaskCenterPage } from "./components/TaskCenterPage";
+import { JobCenterPage, type JobCenterPageFilter } from "./components/JobCenterPage";
 import { SettingsPage } from "./components/SettingsPage";
-import { SyncCenter } from "./components/SyncCenter";
 import { WorkspaceToolbarStatus } from "./components/WorkspaceToolbarStatus";
 import { normalizeLocale, persistLocale, type AppLocale } from "./i18n/locale";
 import {
   analyzeRepository,
-  clearFailedRepositoryTasks,
   getActivityCenter,
   getDashboard,
   getJobCenter,
   getLocalEmbeddingModelInstallProgress,
   getLocalEmbeddingModels,
   getRepositoryDetail,
-  getSyncCenter,
-  getTaskCenter,
   getSettings,
   hasTauriRuntime,
   listRepositories,
   openExternalUrl,
   purgeCurrentAccountAndSignOut,
   requestGitHubStarSync,
-  retryFailedRepositoryTasks,
   runAiFinder,
   saveSettings,
   signOutCurrentAccount,
@@ -50,9 +45,6 @@ import type {
   RepositoryListItem,
   SaveSettingsInput,
   SettingsPayload,
-  SyncCenterPayload,
-  TaskCenterFilter,
-  TaskCenterPayload,
 } from "./types";
 
 type MessageDescriptor = {
@@ -61,7 +53,7 @@ type MessageDescriptor = {
 };
 
 type HomeMode = "ai" | "browse";
-type AppView = "home" | "settings" | "tasks" | "sync";
+type AppView = "home" | "settings" | "jobs";
 
 const emptyDashboard: DashboardPayload = {
   collections_count: 0,
@@ -161,18 +153,10 @@ export function App() {
   const [dashboard, setDashboard] = useState<DashboardPayload>(emptyDashboard);
   const [activeView, setActiveView] = useState<AppView>("home");
   const [homeMode, setHomeMode] = useState<HomeMode>("ai");
-  const [taskCenterFilter, setTaskCenterFilter] = useState<TaskCenterFilter>("all");
-  const [taskCenterPayload, setTaskCenterPayload] = useState<TaskCenterPayload | null>(null);
+  const [jobCenterFilter, setJobCenterFilter] = useState<JobCenterPageFilter>("all");
   const [activityPayload, setActivityPayload] = useState<ActivityCenterPayload | null>(null);
   const [jobCenterPayload, setJobCenterPayload] = useState<JobCenterPayload | null>(null);
   const [isActivityDrawerOpen, setIsActivityDrawerOpen] = useState(false);
-  const [isTaskCenterLoading, setIsTaskCenterLoading] = useState(false);
-  const [isTaskCenterActionPending, setIsTaskCenterActionPending] = useState(false);
-  const [taskCenterErrorMessage, setTaskCenterErrorMessage] = useState<string | null>(null);
-  const [syncCenterPayload, setSyncCenterPayload] = useState<SyncCenterPayload | null>(null);
-  const [isSyncCenterLoading, setIsSyncCenterLoading] = useState(false);
-  const [syncCenterErrorMessage, setSyncCenterErrorMessage] = useState<string | null>(null);
-  const [syncCenterReloadVersion, setSyncCenterReloadVersion] = useState(0);
   const [browseInput, setBrowseInput] = useState<RepositoryListInput>(defaultBrowseInput);
   const [browseRepositories, setBrowseRepositories] = useState<RepositoryListItem[]>([]);
   const [browseTotal, setBrowseTotal] = useState(0);
@@ -221,7 +205,12 @@ export function App() {
   const toolbarCurrentStage =
     shouldHideToolbarStage ? null : formattedCurrentStage;
   const toolbarStatusMessage = shouldHideToolbarStatusMessage ? null : formattedStatusMessage;
-  const isSyncing = syncCenterPayload?.current?.status === "running";
+  const isSyncing =
+    jobCenterPayload?.items.some(
+      (item) =>
+        item.kind === "sync_stars" &&
+        (item.status === "pending" || item.status === "running" || item.status === "waiting"),
+    ) ?? false;
 
   useEffect(() => {
     if (activeView !== "settings") {
@@ -420,95 +409,6 @@ export function App() {
     };
   }, [browseInput, browseReloadVersion, homeMode, tauriRuntime]);
 
-  useEffect(() => {
-    if (!tauriRuntime) {
-      setSyncCenterPayload(null);
-      setSyncCenterErrorMessage(null);
-      setIsSyncCenterLoading(false);
-      return;
-    }
-
-    let cancelled = false;
-    let timer: number | null = null;
-
-    setIsSyncCenterLoading(true);
-    setSyncCenterErrorMessage(null);
-
-    void (async () => {
-      try {
-        const payload = await getSyncCenter();
-        if (cancelled) {
-          return;
-        }
-        setSyncCenterPayload(payload);
-        if (payload.current?.status === "running") {
-          timer = window.setTimeout(() => {
-            setSyncCenterReloadVersion((version) => version + 1);
-          }, 2000);
-        }
-      } catch (error) {
-        if (cancelled) {
-          return;
-        }
-        setSyncCenterPayload(null);
-        setSyncCenterErrorMessage(getErrorMessage(error));
-      } finally {
-        if (!cancelled) {
-          setIsSyncCenterLoading(false);
-        }
-      }
-    })();
-
-    return () => {
-      cancelled = true;
-      if (timer) {
-        window.clearTimeout(timer);
-      }
-    };
-  }, [syncCenterReloadVersion, tauriRuntime]);
-
-  useEffect(() => {
-    if (activeView !== "tasks") {
-      return;
-    }
-
-    if (!tauriRuntime) {
-      setTaskCenterPayload(null);
-      setTaskCenterErrorMessage(t("tasks.runtimeUnavailable"));
-      setIsTaskCenterLoading(false);
-      return;
-    }
-
-    let cancelled = false;
-    setIsTaskCenterLoading(true);
-    setTaskCenterErrorMessage(null);
-    setTaskCenterPayload(null);
-
-    void (async () => {
-      try {
-        const payload = await getTaskCenter(taskCenterFilter === "all" ? undefined : taskCenterFilter);
-        if (cancelled) {
-          return;
-        }
-        setTaskCenterPayload(payload);
-      } catch (error) {
-        if (cancelled) {
-          return;
-        }
-        setTaskCenterPayload(null);
-        setTaskCenterErrorMessage(getErrorMessage(error));
-      } finally {
-        if (!cancelled) {
-          setIsTaskCenterLoading(false);
-        }
-      }
-    })();
-
-    return () => {
-      cancelled = true;
-    };
-  }, [activeView, taskCenterFilter, tauriRuntime]);
-
   async function refreshLocalState() {
     if (!tauriRuntime) {
       return;
@@ -521,17 +421,6 @@ export function App() {
     setSettings(nextSettings);
     setDashboard(nextDashboard);
   }
-
-  const refreshSyncCenter = useCallback(async () => {
-    if (!tauriRuntime) {
-      return null;
-    }
-
-    const payload = await getSyncCenter();
-    setSyncCenterPayload(payload);
-    setSyncCenterErrorMessage(null);
-    return payload;
-  }, [tauriRuntime]);
 
   const refreshActivityCenter = useCallback(async () => {
     if (!tauriRuntime) {
@@ -654,39 +543,6 @@ export function App() {
     };
   }, [refreshJobCenter, tauriRuntime]);
 
-  const refreshTaskCenter = useCallback(async () => {
-    if (!tauriRuntime) {
-      setTaskCenterPayload(null);
-      return null;
-    }
-
-    const payload = await getTaskCenter(taskCenterFilter === "all" ? undefined : taskCenterFilter);
-    setTaskCenterPayload(payload);
-    setTaskCenterErrorMessage(null);
-    return payload;
-  }, [taskCenterFilter, tauriRuntime]);
-
-  async function handleTaskCenterMaintenance(action: "clear" | "retry") {
-    if (!tauriRuntime || isTaskCenterActionPending) {
-      return;
-    }
-
-    setIsTaskCenterActionPending(true);
-    setTaskCenterErrorMessage(null);
-    try {
-      if (action === "clear") {
-        await clearFailedRepositoryTasks();
-      } else {
-        await retryFailedRepositoryTasks();
-      }
-      await Promise.all([refreshTaskCenter(), refreshLocalState(), refreshActivityCenter()]);
-    } catch (error) {
-      setTaskCenterErrorMessage(getErrorMessage(error));
-    } finally {
-      setIsTaskCenterActionPending(false);
-    }
-  }
-
   useEffect(() => {
     if (!tauriRuntime) {
       setActivityPayload(null);
@@ -737,14 +593,10 @@ export function App() {
     setBrowseRepositories([]);
     setBrowseTotal(0);
     setBrowseErrorMessage(null);
-    setTaskCenterPayload(null);
-    setTaskCenterErrorMessage(null);
     setJobCenterPayload(null);
     setDetailRepository(null);
     setDetailErrorMessage(null);
     setIsDetailOpen(false);
-    setSyncCenterPayload(null);
-    setSyncCenterErrorMessage(null);
   }
 
   function applySignedOutState(nextSettings: SettingsPayload, message: string) {
@@ -792,10 +644,7 @@ export function App() {
     setStatusMessage({ key: "app.openingGithubBrowser" });
     try {
       const result = await startGitHubLogin();
-      const [, syncPayload] = await Promise.all([refreshLocalState(), refreshSyncCenter()]);
-      if (syncPayload?.current?.status === "running") {
-        setSyncCenterReloadVersion((version) => version + 1);
-      }
+      await Promise.all([refreshLocalState(), refreshJobCenter()]);
       void refreshActivityCenter();
       setCurrentStage({ key: "app.githubStarsSynced", values: { login: result.github_login } });
       setStatusMessage({
@@ -824,10 +673,7 @@ export function App() {
     setStatusMessage(null);
     try {
       const result = await requestGitHubStarSync();
-      const [, syncPayload] = await Promise.all([refreshLocalState(), refreshSyncCenter()]);
-      if (syncPayload?.current?.status === "running") {
-        setSyncCenterReloadVersion((version) => version + 1);
-      }
+      await Promise.all([refreshLocalState(), refreshJobCenter()]);
       void refreshActivityCenter();
       setCurrentStage({ key: "app.syncingGithubStars" });
       setStatusMessage(result.message);
@@ -846,7 +692,7 @@ export function App() {
 
     try {
       const nextSettings = await signOutCurrentAccount();
-      await Promise.all([refreshLocalState(), refreshSyncCenter()]);
+      await Promise.all([refreshLocalState(), refreshJobCenter()]);
       applySignedOutState(
         nextSettings,
         currentLocale === "zh-CN" ? "\u5df2\u9000\u51fa\u767b\u5f55" : "Signed out",
@@ -864,7 +710,7 @@ export function App() {
 
     try {
       const nextSettings = await purgeCurrentAccountAndSignOut();
-      await Promise.all([refreshLocalState(), refreshSyncCenter()]);
+      await Promise.all([refreshLocalState(), refreshJobCenter()]);
       applySignedOutState(
         nextSettings,
         currentLocale === "zh-CN"
@@ -1043,12 +889,9 @@ export function App() {
   }
 
   const isSettingsOpen = activeView === "settings";
-  const isTaskCenterOpen = activeView === "tasks";
-  const isSyncCenterOpen = activeView === "sync";
-  const workspaceTitle = isTaskCenterOpen
-    ? t("tasks.title")
-    : isSyncCenterOpen
-    ? t("sync.navTitle")
+  const isJobCenterOpen = activeView === "jobs";
+  const workspaceTitle = isJobCenterOpen
+    ? t("jobs.title")
     : isSettingsOpen
     ? t("settings.title")
     : isDetailOpen && detailRepository
@@ -1090,16 +933,13 @@ export function App() {
               onClick={() => switchToHomeMode("browse")}
             />
             <ShellNavButton
-              active={isSyncCenterOpen}
-              icon={<RefreshCw className="h-4 w-4" />}
-              label={t("sync.navTitle")}
-              onClick={() => setActiveView("sync")}
-            />
-            <ShellNavButton
-              active={isTaskCenterOpen}
+              active={isJobCenterOpen}
               icon={<ListTodo className="h-4 w-4" />}
-              label={t("tasks.title")}
-              onClick={() => setActiveView("tasks")}
+              label={t("jobs.title")}
+              onClick={() => {
+                setJobCenterFilter("all");
+                setActiveView("jobs");
+              }}
             />
             <ShellNavButton
               active={isSettingsOpen}
@@ -1136,12 +976,12 @@ export function App() {
                   lastSyncedAt={dashboard.last_synced_at_ts}
                   onConnectGitHub={handleGitHubLogin}
                   onOpenFailedTasks={() => {
-                    setTaskCenterFilter("failed");
-                    setActiveView("tasks");
+                    setJobCenterFilter("failed");
+                    setActiveView("jobs");
                   }}
                   onOpenTaskCenter={() => {
-                    setTaskCenterFilter("all");
-                    setActiveView("tasks");
+                    setJobCenterFilter("all");
+                    setActiveView("jobs");
                   }}
                   onOpenActivityCenter={() => setIsActivityDrawerOpen(true)}
                   onSyncStars={handleSyncStars}
@@ -1188,26 +1028,12 @@ export function App() {
                     onTestChatConnection={handleTestChatConnection}
                   />
                 </section>
-              ) : isSyncCenterOpen ? (
+              ) : isJobCenterOpen ? (
                 <section className="min-h-[520px]">
-                  <SyncCenter
-                    errorMessage={syncCenterErrorMessage}
-                    isLoading={isSyncCenterLoading}
-                    onRequestSync={handleSyncStars}
-                    payload={syncCenterPayload}
-                  />
-                </section>
-              ) : isTaskCenterOpen ? (
-                <section className="min-h-[520px]">
-                  <TaskCenterPage
-                    filter={taskCenterFilter}
-                    isLoading={isTaskCenterLoading}
-                    isActionPending={isTaskCenterActionPending}
-                    errorMessage={taskCenterErrorMessage}
-                    payload={taskCenterPayload}
-                    onFilterChange={setTaskCenterFilter}
-                    onRetryFailedTasks={() => void handleTaskCenterMaintenance("retry")}
-                    onClearFailedTasks={() => void handleTaskCenterMaintenance("clear")}
+                  <JobCenterPage
+                    filter={jobCenterFilter}
+                    payload={jobCenterPayload}
+                    onFilterChange={setJobCenterFilter}
                   />
                 </section>
               ) : (

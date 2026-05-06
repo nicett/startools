@@ -16,11 +16,7 @@ import type {
   RepositoryListPayload,
   SaveSettingsInput,
   SettingsPayload,
-  SyncCenterPayload,
   SyncRequestPayload,
-  TaskCenterFilter,
-  TaskMaintenancePayload,
-  TaskCenterPayload,
 } from "../types";
 
 export function hasTauriRuntime(): boolean {
@@ -31,28 +27,12 @@ export function getDashboard(): Promise<DashboardPayload> {
   return invoke<DashboardPayload>("get_dashboard");
 }
 
-export function getTaskCenter(filter?: TaskCenterFilter): Promise<TaskCenterPayload> {
-  return invoke<TaskCenterPayload>("get_task_center", {
-    input: {
-      filter: filter ?? "all",
-    },
-  });
-}
-
 export function getJobCenter(filter?: string): Promise<JobCenterPayload> {
   return invoke<JobCenterPayload>("get_job_center", {
     input: {
       filter: filter ?? null,
     },
   });
-}
-
-export function clearFailedRepositoryTasks(): Promise<TaskMaintenancePayload> {
-  return invoke<TaskMaintenancePayload>("clear_failed_repository_tasks");
-}
-
-export function retryFailedRepositoryTasks(): Promise<TaskMaintenancePayload> {
-  return invoke<TaskMaintenancePayload>("retry_failed_repository_tasks");
 }
 
 export function getActivityCenter(): Promise<ActivityCenterPayload> {
@@ -90,10 +70,6 @@ export function signOutCurrentAccount(): Promise<SettingsPayload> {
 
 export function purgeCurrentAccountAndSignOut(): Promise<SettingsPayload> {
   return invoke<SettingsPayload>("purge_current_account_and_sign_out");
-}
-
-export function getSyncCenter(): Promise<SyncCenterPayload> {
-  return invoke<SyncCenterPayload>("get_sync_center");
 }
 
 export function requestGitHubStarSync(): Promise<SyncRequestPayload> {

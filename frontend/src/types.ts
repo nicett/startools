@@ -34,37 +34,6 @@ export interface DashboardPayload {
   last_synced_at_ts: number | null;
 }
 
-export type TaskCenterFilter = "all" | "running" | "failed";
-
-export interface TaskCenterOverview {
-  running_count: number;
-  pending_count: number;
-  failed_count: number;
-  completed_recent_count: number;
-  active_stage_label: string;
-}
-
-export interface TaskCenterItem {
-  task_id: number;
-  task_kind: string;
-  task_label: string;
-  task_detail: string;
-  repository_id: number | null;
-  repository_full_name: string | null;
-  status: "pending" | "running" | "failed" | "succeeded" | "paused";
-  updated_at_ts: number;
-  last_error: string | null;
-}
-
-export interface TaskCenterPayload {
-  overview: TaskCenterOverview;
-  items: TaskCenterItem[];
-}
-
-export interface TaskMaintenancePayload {
-  affected_count: number;
-}
-
 export type ActivityStatus = "idle" | "pending" | "running" | "waiting" | "completed" | "failed";
 export type ActivityKind = "sync" | "analysis" | "embedding_index" | "model_download";
 export type ActivitySeverity = "info" | "success" | "warning" | "error";
@@ -454,56 +423,6 @@ export interface SyncStarsResult {
 export interface GitHubLoginPayload {
   github_login: string;
   sync: SyncStarsResult;
-}
-
-export type SyncTriggerSource = "startup" | "manual";
-
-export type SyncRunStatus =
-  | "pending"
-  | "running"
-  | "succeeded"
-  | "failed"
-  | "interrupted";
-
-export type SyncRunStage =
-  | "preparing"
-  | "fetching_user"
-  | "fetching_stars"
-  | "reconciling"
-  | "queueing_analysis"
-  | "completed"
-  | "failed";
-
-export interface SyncRunChange {
-  repository_id: number | null;
-  github_id: number;
-  repository_full_name: string;
-  change_kind: "starred_added" | "starred_removed" | "metadata_updated";
-  change_summary: string;
-}
-
-export interface SyncRun {
-  id: number;
-  trigger_source: SyncTriggerSource;
-  status: SyncRunStatus;
-  stage: SyncRunStage;
-  pages_fetched: number;
-  starred_seen: number;
-  repositories_upserted: number;
-  repositories_unstarred: number;
-  repositories_metadata_updated: number;
-  analysis_tasks_enqueued: number;
-  starred_added: number;
-  error_message: string | null;
-  started_at_ts: number;
-  finished_at_ts: number | null;
-  changes: SyncRunChange[];
-}
-
-export interface SyncCenterPayload {
-  current: SyncRun | null;
-  latest: SyncRun | null;
-  history: SyncRun[];
 }
 
 export interface SyncRequestPayload {

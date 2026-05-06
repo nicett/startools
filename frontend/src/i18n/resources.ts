@@ -1290,3 +1290,62 @@ zhActivity["embedding"] = {
   current: "\u5f53\u524d\u641c\u7d22\u7d22\u5f15\uff1a{{model}}",
   switching: "\u6b63\u5728\u6784\u5efa\u5df2\u9009\u7d22\u5f15\uff1a{{model}}",
 };
+
+const enJobs = ((resources.en.translation as Record<string, unknown>)["jobs"] =
+  {}) as Record<string, unknown>;
+enJobs["title"] = "Background Jobs";
+enJobs["openCenter"] = "Open Background Jobs";
+enJobs["openFailed"] = "Open failed background jobs";
+enJobs["overview"] = {
+  running: "Running",
+  failed: "Failed",
+  completed: "Recent Completed",
+};
+enJobs["filters"] = {
+  all: "All",
+  running: "Running",
+  failed: "Failed",
+};
+enJobs["job"] = "Job";
+enJobs["kind"] = "Type";
+enJobs["status"] = "Status";
+enJobs["message"] = "Message";
+enJobs["progress"] = "Progress";
+enJobs["updatedAt"] = "Updated";
+enJobs["error"] = "Error";
+enJobs["noMessage"] = "No message";
+enJobs["noProgress"] = "No progress";
+enJobs["noError"] = "No error";
+enJobs["loading"] = "Loading background jobs...";
+enJobs["emptyTitle"] = "No background jobs";
+enJobs["emptyDescription"] = "Background work will appear here when sync, analysis, downloads, or indexing starts.";
+
+const zhJobs = ((resources["zh-CN"].translation as Record<string, unknown>)["jobs"] =
+  {}) as Record<string, unknown>;
+zhJobs["title"] = "\u540e\u53f0\u4efb\u52a1";
+zhJobs["openCenter"] = "\u6253\u5f00\u540e\u53f0\u4efb\u52a1";
+zhJobs["openFailed"] = "\u6253\u5f00\u5931\u8d25\u540e\u53f0\u4efb\u52a1";
+zhJobs["overview"] = {
+  running: "\u8fd0\u884c\u4e2d",
+  failed: "\u5931\u8d25",
+  completed: "\u6700\u8fd1\u5b8c\u6210",
+};
+zhJobs["filters"] = {
+  all: "\u5168\u90e8",
+  running: "\u8fd0\u884c\u4e2d",
+  failed: "\u5931\u8d25",
+};
+zhJobs["job"] = "\u4efb\u52a1";
+zhJobs["kind"] = "\u7c7b\u578b";
+zhJobs["status"] = "\u72b6\u6001";
+zhJobs["message"] = "\u6d88\u606f";
+zhJobs["progress"] = "\u8fdb\u5ea6";
+zhJobs["updatedAt"] = "\u66f4\u65b0\u65f6\u95f4";
+zhJobs["error"] = "\u9519\u8bef";
+zhJobs["noMessage"] = "\u65e0\u6d88\u606f";
+zhJobs["noProgress"] = "\u65e0\u8fdb\u5ea6";
+zhJobs["noError"] = "\u65e0\u9519\u8bef";
+zhJobs["loading"] = "\u6b63\u5728\u52a0\u8f7d\u540e\u53f0\u4efb\u52a1...";
+zhJobs["emptyTitle"] = "\u6682\u65e0\u540e\u53f0\u4efb\u52a1";
+zhJobs["emptyDescription"] =
+  "\u540c\u6b65\u3001\u5206\u6790\u3001\u4e0b\u8f7d\u6216\u7d22\u5f15\u5f00\u59cb\u540e\u4f1a\u663e\u793a\u5728\u8fd9\u91cc\u3002";

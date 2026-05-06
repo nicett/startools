@@ -74,8 +74,8 @@ export function WorkspaceToolbarStatus({
     : isSigningIn
       ? t("settings.waitingForBrowser")
       : t("settings.connectGitHub");
-  const openTaskCenterLabel = t("tasks.openCenter");
-  const openFailedTasksLabel = t("tasks.openFailed");
+  const openTaskCenterLabel = t("jobs.openCenter");
+  const openFailedTasksLabel = t("jobs.openFailed");
   const hasStatusLine = Boolean(currentStage || statusMessage);
 
   return (

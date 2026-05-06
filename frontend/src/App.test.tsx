@@ -16,7 +16,6 @@ import type {
   RepositoryListItem,
   SettingsPayload,
   SyncRequestPayload,
-  TaskCenterPayload,
 } from "./types";
 
 const apiMocks = vi.hoisted(() => ({
@@ -334,29 +333,6 @@ const repositoryDetail: RepositoryDetailPayload = {
   risk_level: "low",
 };
 
-const taskCenterPayload: TaskCenterPayload = {
-  overview: {
-    running_count: 2,
-    pending_count: 4,
-    failed_count: 1,
-    completed_recent_count: 6,
-    active_stage_label: "Running",
-  },
-  items: [
-    {
-      task_id: 11,
-      task_kind: "analyze_repo",
-      task_label: "Analyze Repository",
-      task_detail: "Analyze repository: tauri-apps/tauri",
-      repository_id: 42,
-      repository_full_name: "tauri-apps/tauri",
-      status: "running",
-      updated_at_ts: 1_776_648_600,
-      last_error: null,
-    },
-  ],
-};
-
 const emptyActivityCenterPayload: ActivityCenterPayload = {
   summary: {
     active_count: 0,
@@ -375,6 +351,40 @@ const emptyJobCenterPayload: JobCenterPayload = {
     completed_recent_count: 0,
   },
   items: [],
+};
+
+const activeJobCenterPayload: JobCenterPayload = {
+  overview: {
+    running_count: 1,
+    failed_count: 1,
+    completed_recent_count: 2,
+  },
+  items: [
+    {
+      job_id: "repository-analysis:1",
+      kind: "repository_analysis",
+      status: "running",
+      stage: "analysis_running",
+      title: "Repository analysis",
+      message: "Analyzing tauri-apps/tauri",
+      progress: { completed: 3, total: 10, label: "3 / 10" },
+      failed_count: 0,
+      error: null,
+      updated_at_ts: 1_776_648_600,
+    },
+    {
+      job_id: "sync:10",
+      kind: "sync_stars",
+      status: "failed",
+      stage: "sync_discovering",
+      title: "Star sync",
+      message: "Sync failed",
+      progress: { completed: 0, total: 0, label: "0 / 0" },
+      failed_count: 1,
+      error: "network failed",
+      updated_at_ts: 1_776_648_500,
+    },
+  ],
 };
 
 const syncCenterPayload = {
@@ -406,7 +416,6 @@ describe("App home shell", () => {
     eventMocks.listenToActivityEvents.mockResolvedValue(vi.fn());
     jobEventMocks.listenToJobEvents.mockResolvedValue(vi.fn());
     apiMocks.getSyncCenter.mockResolvedValue(syncCenterPayload);
-    apiMocks.getTaskCenter.mockResolvedValue(taskCenterPayload);
     apiMocks.listRepositories.mockResolvedValue({ total: 0, repositories: [] });
     apiMocks.getRepositoryDetail.mockResolvedValue(repositoryDetail);
     apiMocks.runAiFinder.mockResolvedValue({
@@ -480,7 +489,9 @@ describe("App home shell", () => {
       "true",
     );
     expect(within(navigation).getByRole("button", { name: "Browse" })).toBeInTheDocument();
-    expect(within(navigation).getByRole("button", { name: "Sync Tasks" })).toBeInTheDocument();
+    expect(within(navigation).getByRole("button", { name: "Background Jobs" })).toBeInTheDocument();
+    expect(within(navigation).queryByRole("button", { name: "Sync Tasks" })).not.toBeInTheDocument();
+    expect(within(navigation).queryByRole("button", { name: "Analysis Tasks" })).not.toBeInTheDocument();
     expect(within(navigation).getByRole("button", { name: "Settings" })).toBeInTheDocument();
 
     const contentRegion = screen.getByRole("region", { name: "Workspace content" });
@@ -500,26 +511,25 @@ describe("App home shell", () => {
     expect(within(status).queryByText(/Open settings when/)).not.toBeInTheDocument();
   });
 
-  it("keeps sync center off the home page and opens it from the primary navigation", async () => {
+  it("keeps old sync center off the shell and opens unified background jobs from navigation", async () => {
     const user = userEvent.setup();
     apiMocks.hasTauriRuntime.mockReturnValue(true);
     apiMocks.getSettings.mockResolvedValue(connectedSettings);
     apiMocks.getDashboard.mockResolvedValue(connectedDashboard);
-    apiMocks.getSyncCenter.mockResolvedValue(syncCenterPayload);
+    apiMocks.getJobCenter.mockResolvedValue(activeJobCenterPayload);
 
     render(<App />);
 
     expect(screen.queryByRole("heading", { name: "Sync center" })).not.toBeInTheDocument();
 
     const navigation = screen.getByRole("navigation", { name: "Primary" });
-    await user.click(within(navigation).getByRole("button", { name: "Sync Tasks" }));
-
-    await screen.findByRole("heading", { name: "Sync center" });
+    await user.click(within(navigation).getByRole("button", { name: "Background Jobs" }));
 
     const toolbar = screen.getByRole("banner", { name: "Workspace toolbar" });
-    expect(within(toolbar).getByText("Sync Tasks", { selector: "p" })).toBeInTheDocument();
+    expect(within(toolbar).getByText("Background Jobs", { selector: "p" })).toBeInTheDocument();
     const workspace = screen.getByRole("region", { name: "Workspace content" });
-    expect(within(workspace).getByRole("heading", { name: "Sync center" })).toBeInTheDocument();
+    expect(within(workspace).getByText("Repository analysis")).toBeInTheDocument();
+    expect(within(workspace).queryByRole("heading", { name: "Sync center" })).not.toBeInTheDocument();
   });
 
   it("opens settings as a standalone view and keeps navigation responsible for returning home", async () => {
@@ -560,26 +570,30 @@ describe("App home shell", () => {
     expect(screen.getByRole("searchbox", { name: "Search repositories" })).toBeInTheDocument();
   });
 
-  it("opens analysis tasks from the primary navigation and loads task data", async () => {
+  it("opens background jobs from the primary navigation using the job center", async () => {
     const user = userEvent.setup();
     apiMocks.hasTauriRuntime.mockReturnValue(true);
+    apiMocks.getJobCenter.mockResolvedValue(activeJobCenterPayload);
 
     render(<App />);
 
     const navigation = screen.getByRole("navigation", { name: "Primary" });
-    await user.click(within(navigation).getByRole("button", { name: "Analysis Tasks" }));
+    await user.click(within(navigation).getByRole("button", { name: "Background Jobs" }));
 
-    await waitFor(() => expect(apiMocks.getTaskCenter).toHaveBeenCalledWith(undefined));
+    await waitFor(() => expect(apiMocks.getJobCenter).toHaveBeenCalled());
+    expect(apiMocks.getTaskCenter).not.toHaveBeenCalled();
+    expect(apiMocks.getSyncCenter).not.toHaveBeenCalled();
     const toolbar = screen.getByRole("banner", { name: "Workspace toolbar" });
-    expect(within(toolbar).getByText("Analysis Tasks", { selector: "p" })).toBeInTheDocument();
-    expect(screen.queryByRole("heading", { name: "Analysis Tasks" })).not.toBeInTheDocument();
-    expect(screen.getByText("Analyze Repository")).toBeInTheDocument();
-    expect(screen.getByText("tauri-apps/tauri")).toBeInTheDocument();
+    expect(within(toolbar).getByText("Background Jobs", { selector: "p" })).toBeInTheDocument();
+    const workspace = screen.getByRole("region", { name: "Workspace content" });
+    expect(within(workspace).getByText("Repository analysis")).toBeInTheDocument();
+    expect(within(workspace).getByText("Analyzing tauri-apps/tauri")).toBeInTheDocument();
   });
 
-  it("opens task center failed filter from the toolbar metric", async () => {
+  it("opens failed background jobs from the toolbar metric", async () => {
     const user = userEvent.setup();
     apiMocks.hasTauriRuntime.mockReturnValue(true);
+    apiMocks.getJobCenter.mockResolvedValue(activeJobCenterPayload);
     apiMocks.getDashboard.mockResolvedValue({
       ...connectedDashboard,
       failed_repositories_count: 5,
@@ -589,42 +603,45 @@ describe("App home shell", () => {
 
     const toolbar = await screen.findByRole("banner", { name: "Workspace toolbar" });
     const status = within(toolbar).getByRole("region", { name: "Workspace status" });
-    await user.click(within(status).getByRole("button", { name: /Open failed tasks/i }));
+    await user.click(within(status).getByRole("button", { name: /Open failed background jobs/i }));
 
-    await waitFor(() => expect(apiMocks.getTaskCenter).toHaveBeenCalledWith("failed"));
-    expect(within(toolbar).getByText("Analysis Tasks", { selector: "p" })).toBeInTheDocument();
-    expect(screen.queryByRole("heading", { name: "Analysis Tasks" })).not.toBeInTheDocument();
+    expect(within(toolbar).getByText("Background Jobs", { selector: "p" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Failed" })).toHaveAttribute("aria-pressed", "true");
+    const workspace = screen.getByRole("region", { name: "Workspace content" });
+    expect(within(workspace).getByText("Star sync")).toBeInTheDocument();
+    expect(within(workspace).queryByText("Repository analysis")).not.toBeInTheDocument();
   });
 
-  it("opens analysis tasks all filter from the toolbar metric", async () => {
+  it("opens all background jobs from the toolbar metric", async () => {
     const user = userEvent.setup();
     apiMocks.hasTauriRuntime.mockReturnValue(true);
+    apiMocks.getJobCenter.mockResolvedValue(activeJobCenterPayload);
 
     render(<App />);
 
     const toolbar = await screen.findByRole("banner", { name: "Workspace toolbar" });
     const status = within(toolbar).getByRole("region", { name: "Workspace status" });
-    await user.click(within(status).getByRole("button", { name: /Open Analysis Tasks/i }));
+    await user.click(within(status).getByRole("button", { name: /Open Background Jobs/i }));
 
-    await waitFor(() => expect(apiMocks.getTaskCenter).toHaveBeenCalledWith(undefined));
-    expect(within(toolbar).getByText("Analysis Tasks", { selector: "p" })).toBeInTheDocument();
-    expect(screen.queryByRole("heading", { name: "Analysis Tasks" })).not.toBeInTheDocument();
+    expect(within(toolbar).getByText("Background Jobs", { selector: "p" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "All" })).toHaveAttribute("aria-pressed", "true");
+    const workspace = screen.getByRole("region", { name: "Workspace content" });
+    expect(within(workspace).getByText("Repository analysis")).toBeInTheDocument();
+    expect(within(workspace).getByText("Star sync")).toBeInTheDocument();
   });
 
-  it("shows a desktop runtime unavailable message for analysis tasks in browser preview", async () => {
+  it("opens background jobs in browser preview without calling old task center", async () => {
     const user = userEvent.setup();
 
     render(<App />);
 
     const toolbar = screen.getByRole("banner", { name: "Workspace toolbar" });
     const status = within(toolbar).getByRole("region", { name: "Workspace status" });
-    await user.click(within(status).getByRole("button", { name: /Open Analysis Tasks/i }));
+    await user.click(within(status).getByRole("button", { name: /Open Background Jobs/i }));
 
-    expect(
-      await screen.findByText("Analysis tasks are available in the Tauri desktop app."),
-    ).toBeInTheDocument();
+    expect(within(toolbar).getByText("Background Jobs", { selector: "p" })).toBeInTheDocument();
     expect(apiMocks.getTaskCenter).not.toHaveBeenCalled();
-    expect(screen.queryByText("No task data available yet.")).not.toBeInTheDocument();
+    expect(apiMocks.getSyncCenter).not.toHaveBeenCalled();
   });
 
   it("switches to browse mode without calling Tauri in browser preview", async () => {
@@ -961,9 +978,6 @@ describe("App home shell", () => {
     apiMocks.getDashboard
       .mockResolvedValueOnce(connectedDashboard)
       .mockResolvedValueOnce(emptyDashboard);
-    apiMocks.getSyncCenter
-      .mockResolvedValueOnce(syncCenterPayload)
-      .mockResolvedValueOnce(syncCenterPayload);
     apiMocks.signOutCurrentAccount.mockResolvedValue(disconnectedSettings);
 
     render(<App />);
@@ -991,9 +1005,6 @@ describe("App home shell", () => {
     apiMocks.getDashboard
       .mockResolvedValueOnce(connectedDashboard)
       .mockResolvedValueOnce(emptyDashboard);
-    apiMocks.getSyncCenter
-      .mockResolvedValueOnce(syncCenterPayload)
-      .mockResolvedValueOnce(syncCenterPayload);
     apiMocks.listRepositories.mockResolvedValue({
       total: 1,
       repositories: [browseRepository],
@@ -1011,7 +1022,6 @@ describe("App home shell", () => {
 
     await waitFor(() => expect(apiMocks.signOutCurrentAccount).toHaveBeenCalledTimes(1));
     await waitFor(() => expect(apiMocks.getDashboard).toHaveBeenCalledTimes(2));
-    await waitFor(() => expect(apiMocks.getSyncCenter).toHaveBeenCalledTimes(2));
     await waitFor(() =>
       expect(screen.queryByText("tauri-apps/tauri")).not.toBeInTheDocument(),
     );
@@ -1060,9 +1070,9 @@ describe("App home shell", () => {
     expect(within(status).getByText("3")).toBeInTheDocument();
     expect(within(status).getByText("Pending")).toBeInTheDocument();
     expect(within(status).getByText("7")).toBeInTheDocument();
-    expect(within(status).getByRole("button", { name: /Open failed tasks/i })).toBeInTheDocument();
+    expect(within(status).getByRole("button", { name: /Open failed background jobs/i })).toBeInTheDocument();
     expect(within(status).getByText("2")).toBeInTheDocument();
-    expect(within(status).getByRole("button", { name: /Open Analysis Tasks/i })).toBeInTheDocument();
+    expect(within(status).getByRole("button", { name: /Open Background Jobs/i })).toBeInTheDocument();
     expect(within(status).queryByText("Tokens")).not.toBeInTheDocument();
     expect(within(status).queryByText("Cost")).not.toBeInTheDocument();
     expect(within(status).queryByText("Failures")).not.toBeInTheDocument();
@@ -1100,8 +1110,8 @@ describe("App home shell", () => {
     expect(within(status).getByText("\u5df2\u6807\u661f")).toBeInTheDocument();
     expect(within(status).getByText("\u8fd0\u884c\u4e2d")).toBeInTheDocument();
     expect(within(status).getByText("\u5f85\u5904\u7406")).toBeInTheDocument();
-    expect(within(status).getByRole("button", { name: /\u6253\u5f00\u5931\u8d25\u4efb\u52a1/ })).toBeInTheDocument();
-    expect(within(status).getByRole("button", { name: /\u6253\u5f00\u5206\u6790\u4efb\u52a1/ })).toBeInTheDocument();
+    expect(within(status).getByRole("button", { name: /\u6253\u5f00\u5931\u8d25\u540e\u53f0\u4efb\u52a1/ })).toBeInTheDocument();
+    expect(within(status).getByRole("button", { name: /\u6253\u5f00\u540e\u53f0\u4efb\u52a1/ })).toBeInTheDocument();
     expect(within(status).queryByText("Tokens")).not.toBeInTheDocument();
     expect(within(status).queryByText("\u9884\u4f30\u8d39\u7528")).not.toBeInTheDocument();
     expect(within(status).queryByText("\u5931\u8d25\u4efb\u52a1")).not.toBeInTheDocument();
@@ -1112,29 +1122,6 @@ describe("App home shell", () => {
     apiMocks.hasTauriRuntime.mockReturnValue(true);
     apiMocks.getSettings.mockResolvedValue(connectedSettings);
     apiMocks.getDashboard.mockResolvedValue(connectedDashboard);
-    apiMocks.getSyncCenter
-      .mockResolvedValueOnce(syncCenterPayload)
-      .mockResolvedValueOnce({
-        current: {
-          id: 10,
-          trigger_source: "manual",
-          status: "running",
-          stage: "fetching_stars",
-          pages_fetched: 1,
-          starred_seen: 12,
-          repositories_upserted: 12,
-          repositories_unstarred: 0,
-          repositories_metadata_updated: 0,
-          analysis_tasks_enqueued: 3,
-          starred_added: 1,
-          error_message: null,
-          started_at_ts: 1_776_852_000,
-          finished_at_ts: null,
-          changes: [],
-        },
-        latest: null,
-        history: [],
-      });
     apiMocks.listRepositories
       .mockResolvedValueOnce({ total: 1, repositories: [browseRepository] })
       .mockResolvedValueOnce({ total: 1, repositories: [syncedBrowseRepository] });
@@ -1154,34 +1141,11 @@ describe("App home shell", () => {
     expect(await screen.findByText("vitejs/vite")).toBeInTheDocument();
   });
 
-  it("requests manual sync through sync supervisor and refreshes sync center", async () => {
+  it("requests manual sync through the toolbar and refreshes background jobs", async () => {
     const user = userEvent.setup();
     apiMocks.hasTauriRuntime.mockReturnValue(true);
     apiMocks.getSettings.mockResolvedValue(connectedSettings);
     apiMocks.getDashboard.mockResolvedValue(connectedDashboard);
-    apiMocks.getSyncCenter
-      .mockResolvedValueOnce(syncCenterPayload)
-      .mockResolvedValueOnce({
-        current: {
-          id: 10,
-          trigger_source: "manual",
-          status: "running",
-          stage: "fetching_stars",
-          pages_fetched: 1,
-          starred_seen: 12,
-          repositories_upserted: 12,
-          repositories_unstarred: 0,
-          repositories_metadata_updated: 0,
-          analysis_tasks_enqueued: 3,
-          starred_added: 1,
-          error_message: null,
-          started_at_ts: 1_776_852_000,
-          finished_at_ts: null,
-          changes: [],
-        },
-        latest: null,
-        history: [],
-      });
     apiMocks.requestGitHubStarSync.mockResolvedValue({
       accepted: true,
       current_run_id: 10,
@@ -1191,11 +1155,11 @@ describe("App home shell", () => {
 
     render(<App />);
 
-    await user.click(screen.getByRole("button", { name: "Sync Tasks" }));
-    await user.click(await screen.findByRole("button", { name: "Sync now" }));
+    await user.click(await screen.findByRole("button", { name: "Sync Stars" }));
 
     await waitFor(() => expect(apiMocks.requestGitHubStarSync).toHaveBeenCalledTimes(1));
-    await waitFor(() => expect(apiMocks.getSyncCenter.mock.calls.length).toBeGreaterThanOrEqual(2));
+    await waitFor(() => expect(apiMocks.getJobCenter.mock.calls.length).toBeGreaterThanOrEqual(2));
+    expect(apiMocks.getSyncCenter).not.toHaveBeenCalled();
   });
 
   it("shows activity indicator and opens activity drawer", async () => {
