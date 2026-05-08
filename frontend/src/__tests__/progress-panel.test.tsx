@@ -24,7 +24,7 @@ test("renders token and cost progress", () => {
   expect(screen.getByText("已标星仓库")).toBeInTheDocument();
   expect(screen.getByText("Tokens")).toBeInTheDocument();
   expect(screen.getByText("预估费用")).toBeInTheDocument();
-  expect(screen.getByText("失败任务")).toBeInTheDocument();
+  expect(screen.getByText("失败作业")).toBeInTheDocument();
   expect(screen.getByText("699")).toBeInTheDocument();
   expect(screen.getByText("1,500")).toBeInTheDocument();
   expect(screen.getByText("$0.0060")).toBeInTheDocument();

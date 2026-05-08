@@ -323,6 +323,7 @@ pub async fn run(pool: &SqlitePool) -> AppResult<()> {
             payload_json TEXT NOT NULL DEFAULT '{}',
             result_json TEXT,
             error_message TEXT,
+            attempt_count INTEGER NOT NULL DEFAULT 0,
             created_at_ts INTEGER NOT NULL DEFAULT (unixepoch()),
             updated_at_ts INTEGER NOT NULL DEFAULT (unixepoch()),
             started_at_ts INTEGER,
@@ -440,6 +441,13 @@ pub async fn run(pool: &SqlitePool) -> AppResult<()> {
     ensure_column(pool, "sync_runs", "finished_at_ts", "INTEGER").await?;
     ensure_column(pool, "sync_runs", "updated_at_ts", "INTEGER").await?;
     ensure_column(pool, "tasks", "updated_at_ts", "INTEGER").await?;
+    ensure_column(
+        pool,
+        "job_items",
+        "attempt_count",
+        "INTEGER NOT NULL DEFAULT 0",
+    )
+    .await?;
     ensure_task_kind_constraint(pool).await?;
     ensure_vector_documents_model_scope(pool).await?;
     backfill_active_account_id(pool).await?;

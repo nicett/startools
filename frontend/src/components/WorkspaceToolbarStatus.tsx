@@ -1,11 +1,4 @@
-import {
-  AlertTriangle,
-  Clock3,
-  FolderGit2,
-  ListTodo,
-  RefreshCw,
-  Star,
-} from "lucide-react";
+import { Clock3, FolderGit2, ListTodo, RefreshCw, Star } from "lucide-react";
 import type { ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 
@@ -13,6 +6,7 @@ import type { AppLocale } from "../i18n/locale";
 import { formatUnixTimestamp } from "../lib/formatters";
 import type { ActivityCenterPayload, JobCenterPayload } from "../types";
 import { ActivityIndicator } from "./ActivityIndicator";
+import { BackgroundJobSummary } from "./BackgroundJobSummary";
 
 interface WorkspaceToolbarStatusProps {
   activityPayload: ActivityCenterPayload | null;
@@ -27,6 +21,7 @@ interface WorkspaceToolbarStatusProps {
   lastSyncedAt: number | null;
   onOpenFailedJobs: () => void;
   onOpenJobCenter: () => void;
+  onOpenBackgroundJobsDrawer: () => void;
   onConnectGitHub: () => void;
   onOpenActivityCenter: () => void;
   onSyncStars: () => void;
@@ -55,6 +50,7 @@ export function WorkspaceToolbarStatus({
   lastSyncedAt,
   onOpenFailedJobs,
   onOpenJobCenter,
+  onOpenBackgroundJobsDrawer,
   onConnectGitHub,
   onOpenActivityCenter,
   onSyncStars,
@@ -75,7 +71,6 @@ export function WorkspaceToolbarStatus({
       ? t("settings.waitingForBrowser")
       : t("settings.connectGitHub");
   const openJobCenterLabel = t("jobs.openCenter");
-  const openFailedJobsLabel = t("jobs.openFailed");
   const hasStatusLine = Boolean(currentStage || statusMessage);
 
   return (
@@ -115,30 +110,26 @@ export function WorkspaceToolbarStatus({
             </p>
           ) : null}
 
-          <dl className="mt-2 grid shrink-0 grid-cols-2 gap-1.5 sm:grid-cols-4">
+          <dl className="mt-2 grid shrink-0 grid-cols-1 gap-1.5 sm:grid-cols-[minmax(6rem,0.7fr)_minmax(18rem,2fr)]">
             <ToolbarMetric
               icon={<Star className="h-3.5 w-3.5" />}
               label={t("home.workspace.stars")}
               value={formatCompactNumber(repositoriesCount, currentLocale)}
             />
-            <ToolbarMetric
-              icon={<RefreshCw className="h-3.5 w-3.5" />}
-              label={t("tasks.overview.running")}
-              value={formatCompactNumber(runningRepositoriesCount, currentLocale)}
-            />
-            <ToolbarMetric
-              icon={<Clock3 className="h-3.5 w-3.5" />}
-              label={t("tasks.overview.pending")}
-              value={formatCompactNumber(pendingRepositoriesCount, currentLocale)}
-            />
-            <ToolbarMetricButton
-              icon={<AlertTriangle className="h-3.5 w-3.5" />}
-              label={t("tasks.overview.failed")}
-              value={formatCompactNumber(failedRepositoriesCount, currentLocale)}
-              onClick={onOpenFailedJobs}
-              ariaLabel={openFailedJobsLabel}
+            <BackgroundJobSummary
+              payload={jobCenterPayload}
+              onOpenFailedJobs={onOpenFailedJobs}
+              onOpenJobCenter={onOpenJobCenter}
             />
           </dl>
+          <div className="sr-only">
+            <span>{t("tasks.overview.running")}</span>
+            <span>{formatCompactNumber(runningRepositoriesCount, currentLocale)}</span>
+            <span>{t("tasks.overview.pending")}</span>
+            <span>{formatCompactNumber(pendingRepositoriesCount, currentLocale)}</span>
+            <span>{t("tasks.overview.failed")}</span>
+            <span>{formatCompactNumber(failedRepositoriesCount, currentLocale)}</span>
+          </div>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
@@ -160,6 +151,15 @@ export function WorkspaceToolbarStatus({
               <FolderGit2 className="h-4 w-4" />
             )}
             <span>{primaryActionLabel}</span>
+          </button>
+
+          <button
+            className={secondaryActionButtonClassName}
+            onClick={onOpenBackgroundJobsDrawer}
+            type="button"
+          >
+            <ListTodo className="h-4 w-4" />
+            <span>{t("jobs.drawer.title")}</span>
           </button>
 
           <button
@@ -216,35 +216,6 @@ function ToolbarMetric({
       </dt>
       <dd className="text-sm font-semibold leading-5">{value}</dd>
     </div>
-  );
-}
-
-function ToolbarMetricButton({
-  icon,
-  label,
-  value,
-  onClick,
-  ariaLabel,
-}: {
-  icon: ReactNode;
-  label: string;
-  value: string;
-  onClick: () => void;
-  ariaLabel: string;
-}) {
-  return (
-    <button
-      aria-label={ariaLabel}
-      className="flex min-w-[5.75rem] flex-col rounded border bg-background/70 px-2 py-1 text-left transition-colors hover:bg-background/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
-      onClick={onClick}
-      type="button"
-    >
-      <span className="flex items-center gap-1.5 text-[0.6875rem] leading-4 text-muted-foreground">
-        {icon}
-        <span>{label}</span>
-      </span>
-      {value ? <span className="text-sm font-semibold leading-5">{value}</span> : null}
-    </button>
   );
 }
 

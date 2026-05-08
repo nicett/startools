@@ -163,7 +163,10 @@ pub struct JobItemRow {
     pub target_label: Option<String>,
     pub status: JobStatus,
     pub stage: String,
+    pub payload_json: Value,
+    pub result_json: Option<Value>,
     pub error_message: Option<String>,
+    pub attempt_count: i64,
     pub updated_at_ts: i64,
 }
 
@@ -329,7 +332,15 @@ impl Db {
         let status_filter = match filter {
             JobCenterFilter::All => "",
             JobCenterFilter::Running => "WHERE status IN ('pending', 'running', 'waiting')",
-            JobCenterFilter::Failed => "WHERE status = 'failed'",
+            JobCenterFilter::Failed => {
+                r#"WHERE status = 'failed'
+                    OR EXISTS (
+                        SELECT 1
+                        FROM job_items
+                        WHERE job_items.job_id = jobs.id
+                          AND job_items.status = 'failed'
+                    )"#
+            }
         };
         let sql = format!(
             r#"SELECT id, account_id, kind, status, stage, title, message,
@@ -343,8 +354,7 @@ impl Db {
                     WHEN 'failed' THEN 3
                     ELSE 4
                 END,
-                updated_at_ts DESC
-            LIMIT 100"#
+                updated_at_ts DESC"#
         );
 
         sqlx::query_as::<
@@ -471,12 +481,15 @@ impl Db {
                 Option<String>,
                 String,
                 String,
+                String,
                 Option<String>,
+                Option<String>,
+                i64,
                 i64,
             ),
         >(
             r#"SELECT id, job_id, account_id, kind, target_type, target_id, target_label,
-                status, stage, error_message, updated_at_ts
+                status, stage, payload_json, result_json, error_message, attempt_count, updated_at_ts
             FROM job_items
             WHERE job_id = ?1
             ORDER BY created_at_ts ASC, id ASC"#,
@@ -515,9 +528,10 @@ impl Db {
             return Ok(None);
         };
 
-        sqlx::query(
+        let result = sqlx::query(
             r#"UPDATE job_items
             SET status = 'running',
+                attempt_count = attempt_count + 1,
                 updated_at_ts = unixepoch(),
                 started_at_ts = COALESCE(started_at_ts, unixepoch()),
                 finished_at_ts = NULL
@@ -527,6 +541,15 @@ impl Db {
         .execute(&mut *tx)
         .await
         .map_err(|err| AppError::Storage(format!("claim job item {item_id}: {err}")))?;
+
+        if result.rows_affected() != 1 {
+            tx.commit().await.map_err(|err| {
+                AppError::Storage(format!(
+                    "commit unclaimed job item transaction for {item_id}: {err}"
+                ))
+            })?;
+            return Ok(None);
+        }
 
         tx.commit().await.map_err(|err| {
             AppError::Storage(format!(
@@ -784,6 +807,20 @@ impl Db {
         job_stage: &str,
         message: &str,
     ) -> AppResult<u64> {
+        let affected_job_ids = sqlx::query_as::<_, (String,)>(
+            r#"SELECT DISTINCT job_id
+            FROM job_items
+            WHERE kind = ?1 AND status = 'failed'
+            ORDER BY job_id ASC"#,
+        )
+        .bind(kind.as_str())
+        .fetch_all(self.pool())
+        .await
+        .map_err(|err| AppError::Storage(format!("list retry failed job ids: {err}")))?
+        .into_iter()
+        .map(|(job_id,)| job_id)
+        .collect::<Vec<_>>();
+
         let item_result = sqlx::query(
             r#"UPDATE job_items
             SET status = 'pending',
@@ -800,26 +837,130 @@ impl Db {
         .map_err(|err| AppError::Storage(format!("retry failed job items: {err}")))?;
 
         if item_result.rows_affected() > 0 {
-            sqlx::query(
-                r#"UPDATE jobs
-                SET status = 'running',
-                    stage = ?2,
-                    message = ?3,
-                    error_message = NULL,
-                    failed_count = 0,
-                    updated_at_ts = unixepoch(),
-                    finished_at_ts = NULL
-                WHERE kind = ?1 AND status = 'failed'"#,
-            )
-            .bind(kind.as_str())
-            .bind(job_stage)
-            .bind(message)
-            .execute(self.pool())
-            .await
-            .map_err(|err| AppError::Storage(format!("retry failed jobs: {err}")))?;
+            for job_id in affected_job_ids {
+                self.recompute_parent_job_after_item_retry(&job_id, job_stage, message)
+                    .await?;
+            }
         }
 
         Ok(item_result.rows_affected())
+    }
+
+    pub async fn retry_failed_job_items_by_ids(
+        &self,
+        account_id: Option<i64>,
+        kinds: &[JobKind],
+        item_ids: &[String],
+    ) -> AppResult<u64> {
+        if kinds.is_empty() || item_ids.is_empty() {
+            return Ok(0);
+        }
+
+        let mut affected = 0_u64;
+        for item_id in item_ids {
+            let Some(item) = self.job_item_by_id(item_id).await? else {
+                continue;
+            };
+            if item.status != JobStatus::Failed {
+                continue;
+            }
+            if !kinds.iter().any(|kind| *kind == item.kind) {
+                continue;
+            }
+            if let Some(expected_account_id) = account_id {
+                if item.account_id != Some(expected_account_id) {
+                    continue;
+                }
+            }
+
+            let (item_stage, job_stage, message) = match item.kind {
+                JobKind::RepositoryAnalysis => (
+                    "analysis_pending",
+                    "analysis_waiting",
+                    "Selected repository analysis jobs requeued.",
+                ),
+                JobKind::EmbeddingIndex => (
+                    "embedding_pending",
+                    "embedding_pending",
+                    "Selected vector index jobs requeued.",
+                ),
+                _ => (
+                    item.stage.as_str(),
+                    item.stage.as_str(),
+                    "Selected jobs requeued.",
+                ),
+            };
+            let result = sqlx::query(
+                r#"UPDATE job_items
+                SET status = 'pending',
+                    stage = ?2,
+                    error_message = NULL,
+                    updated_at_ts = unixepoch(),
+                    finished_at_ts = NULL
+                WHERE id = ?1 AND status = 'failed'"#,
+            )
+            .bind(&item.id)
+            .bind(item_stage)
+            .execute(self.pool())
+            .await
+            .map_err(|err| {
+                AppError::Storage(format!("retry selected job item {}: {err}", item.id))
+            })?;
+            if result.rows_affected() == 0 {
+                continue;
+            }
+
+            self.recompute_parent_job_after_item_retry(&item.job_id, job_stage, message)
+                .await?;
+            affected += result.rows_affected();
+        }
+
+        Ok(affected)
+    }
+
+    async fn recompute_parent_job_after_item_retry(
+        &self,
+        job_id: &str,
+        job_stage: &str,
+        message: &str,
+    ) -> AppResult<()> {
+        let counts = self.job_item_counts(job_id).await?;
+        let status = if counts.pending_count > 0 || counts.running_count > 0 {
+            JobStatus::Running
+        } else if counts.failed_count > 0 {
+            JobStatus::Failed
+        } else {
+            JobStatus::Succeeded
+        };
+        let finished_at_expr = match status {
+            JobStatus::Succeeded | JobStatus::Failed | JobStatus::Cancelled => "unixepoch()",
+            _ => "NULL",
+        };
+        let sql = format!(
+            r#"UPDATE jobs
+            SET status = ?2,
+                stage = ?3,
+                message = ?4,
+                current_count = ?5,
+                total_count = ?6,
+                failed_count = ?7,
+                error_message = NULL,
+                updated_at_ts = unixepoch(),
+                finished_at_ts = {finished_at_expr}
+            WHERE id = ?1"#
+        );
+        sqlx::query(&sql)
+            .bind(job_id)
+            .bind(status.as_str())
+            .bind(job_stage)
+            .bind(message)
+            .bind(counts.succeeded_count)
+            .bind(counts.total_count)
+            .bind(counts.failed_count)
+            .execute(self.pool())
+            .await
+            .map_err(|err| AppError::Storage(format!("recompute retried job {job_id}: {err}")))?;
+        Ok(())
     }
 
     async fn job_item_by_id(&self, id: &str) -> AppResult<Option<JobItemRow>> {
@@ -835,12 +976,15 @@ impl Db {
                 Option<String>,
                 String,
                 String,
+                String,
                 Option<String>,
+                Option<String>,
+                i64,
                 i64,
             ),
         >(
             r#"SELECT id, job_id, account_id, kind, target_type, target_id, target_label,
-                status, stage, error_message, updated_at_ts
+                status, stage, payload_json, result_json, error_message, attempt_count, updated_at_ts
             FROM job_items
             WHERE id = ?1"#,
         )
@@ -870,12 +1014,15 @@ impl Db {
                 Option<String>,
                 String,
                 String,
+                String,
                 Option<String>,
+                Option<String>,
+                i64,
                 i64,
             ),
         >(
             r#"SELECT id, job_id, account_id, kind, target_type, target_id, target_label,
-                status, stage, error_message, updated_at_ts
+                status, stage, payload_json, result_json, error_message, attempt_count, updated_at_ts
             FROM job_items
             WHERE job_id = ?1 AND target_type = ?2 AND target_id = ?3"#,
         )
@@ -960,7 +1107,10 @@ fn job_item_row_from_tuple(
         Option<String>,
         String,
         String,
+        String,
         Option<String>,
+        Option<String>,
+        i64,
         i64,
     ),
 ) -> AppResult<JobItemRow> {
@@ -974,7 +1124,18 @@ fn job_item_row_from_tuple(
         target_label: row.6,
         status: parse_job_status(&row.7)?,
         stage: row.8,
-        error_message: row.9,
-        updated_at_ts: row.10,
+        payload_json: parse_job_item_payload_json(&row.9),
+        result_json: parse_job_item_result_json(row.10.as_deref()),
+        error_message: row.11,
+        attempt_count: row.12,
+        updated_at_ts: row.13,
     })
+}
+
+fn parse_job_item_payload_json(value: &str) -> Value {
+    serde_json::from_str(value).unwrap_or_else(|_| serde_json::json!({}))
+}
+
+fn parse_job_item_result_json(value: Option<&str>) -> Option<Value> {
+    value.and_then(|value| serde_json::from_str(value).ok())
 }

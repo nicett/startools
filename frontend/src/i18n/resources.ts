@@ -22,9 +22,9 @@ export const resources = {
         syncingGithubStars: "Syncing GitHub stars",
         githubSyncComplete: "GitHub star sync complete",
         githubSyncQueued:
-          "Upserted {{repositoriesUpserted}} repositories and queued {{analysisTasksEnqueued}} analysis tasks.",
+          "Upserted {{repositoriesUpserted}} repositories and queued {{analysisTasksEnqueued}} analysis jobs.",
         githubSyncQueuedNeedsAi:
-          "Upserted {{repositoriesUpserted}} repositories and added {{analysisTasksEnqueued}} analysis tasks. Configure AI to run them automatically.",
+          "Upserted {{repositoriesUpserted}} repositories and added {{analysisTasksEnqueued}} analysis jobs. Configure AI to run them automatically.",
         githubSyncFailed: "GitHub star sync failed",
         savingAiSettings: "Saving AI settings",
         aiSettingsSaved: "AI settings saved",
@@ -305,7 +305,7 @@ export const resources = {
         starredRepos: "Starred repos",
         tokens: "Tokens",
         estimatedCost: "Estimated cost",
-        failures: "Failures",
+        failures: "\u5931\u8d25\u4f5c\u4e1a",
       },
       collections: {
         generatingTitle: "Generating AI collections",
@@ -392,7 +392,7 @@ export const resources = {
         syncingGithubStars: "正在同步 GitHub Star",
         githubSyncComplete: "GitHub Star 同步完成",
         githubSyncQueued:
-          "已写入 {{repositoriesUpserted}} 个仓库，并排入 {{analysisTasksEnqueued}} 个分析任务。",
+          "\u5df2\u5199\u5165 {{repositoriesUpserted}} \u4e2a\u4ed3\u5e93\uff0c\u5e76\u6392\u5165 {{analysisTasksEnqueued}} \u4e2a\u5206\u6790\u4f5c\u4e1a\u3002",
         githubSyncFailed: "GitHub Star 同步失败",
         savingAiSettings: "正在保存 AI 设置",
         aiSettingsSaved: "AI 设置已保存",
@@ -426,7 +426,7 @@ export const resources = {
           stars: "\u5df2\u6807\u661f",
           tokens: "Tokens",
           cost: "\u9884\u4f30\u8d39\u7528",
-          failures: "\u5931\u8d25\u4efb\u52a1",
+          failures: "\u5931\u8d25\u4f5c\u4e1a",
         },
         mode: {
           ai: "AI 搜索",
@@ -630,7 +630,7 @@ export const resources = {
         starredRepos: "已标星仓库",
         tokens: "Tokens",
         estimatedCost: "预估费用",
-        failures: "失败任务",
+        failures: "\u5931\u8d25\u4f5c\u4e1a",
       },
       collections: {
         generatingTitle: "正在生成 AI 合集",
@@ -768,9 +768,9 @@ zhFinder["evidence"] = {
 };
 const enTasks = resources.en.translation as Record<string, unknown>;
 enTasks["tasks"] = {
-  title: "Task Center",
-  openCenter: "Open Task Center",
-  openFailed: "Open failed tasks",
+  title: "Background Jobs",
+  openCenter: "Open Background Jobs",
+  openFailed: "Open failed jobs",
   overview: {
     running: "Running",
     pending: "Pending",
@@ -786,10 +786,10 @@ enTasks["tasks"] = {
     running: "Running",
     failed: "Failed",
   },
-  loading: "Loading task center...",
-  empty: "No task data available yet.",
-  emptyTitle: "No tasks yet",
-  emptyDescription: "Sync GitHub stars or run repository analysis to populate the queue.",
+  loading: "Loading background jobs...",
+  empty: "No job data available yet.",
+  emptyTitle: "No jobs yet",
+  emptyDescription: "Sync GitHub stars or run repository analysis to create background jobs.",
   repositoryFallback: "No repository",
   status: "Status",
   updatedAt: "Updated",
@@ -806,64 +806,76 @@ enTasks["tasks"] = {
 
 const zhTasks = resources["zh-CN"].translation as Record<string, unknown>;
 zhTasks["tasks"] = {
-  title: "任务中心",
-  openCenter: "打开任务中心",
-  openFailed: "打开失败任务",
+  title: "\u540e\u53f0\u4f5c\u4e1a",
+  openCenter: "\u6253\u5f00\u540e\u53f0\u4f5c\u4e1a",
+  openFailed: "\u6253\u5f00\u5931\u8d25\u4f5c\u4e1a",
   overview: {
-    running: "运行中",
-    pending: "待处理",
-    failed: "失败",
-    completed: "最近完成",
+    running: "\u8fd0\u884c\u4e2d",
+    pending: "\u5f85\u5904\u7406",
+    failed: "\u5931\u8d25",
+    completed: "\u6700\u8fd1\u5b8c\u6210",
   },
   activeStages: {
-    idle: "空闲",
+    idle: "\u7a7a\u95f2",
   },
-  activeStage: "当前阶段：{{value}}",
+  activeStage: "\u5f53\u524d\u9636\u6bb5\uff1a{{value}}",
   filters: {
-    all: "全部",
-    running: "运行中",
-    failed: "失败",
+    all: "\u5168\u90e8",
+    running: "\u8fd0\u884c\u4e2d",
+    failed: "\u5931\u8d25",
   },
-  loading: "正在加载任务中心...",
-  empty: "暂无任务数据。",
-  emptyTitle: "暂无任务",
-  emptyDescription: "同步 GitHub Star 或运行仓库分析后，后台任务会显示在这里。",
-  repositoryFallback: "无仓库",
-  status: "状态",
-  updatedAt: "更新时间",
-  lastError: "最后错误",
-  noError: "无",
+  loading: "\u6b63\u5728\u52a0\u8f7d\u540e\u53f0\u4f5c\u4e1a...",
+  empty: "\u6682\u65e0\u4f5c\u4e1a\u6570\u636e\u3002",
+  emptyTitle: "\u6682\u65e0\u4f5c\u4e1a",
+  emptyDescription:
+    "\u540c\u6b65 GitHub Star \u6216\u8fd0\u884c\u4ed3\u5e93\u5206\u6790\u540e\uff0c\u540e\u53f0\u4f5c\u4e1a\u4f1a\u663e\u793a\u5728\u8fd9\u91cc\u3002",
+  repositoryFallback: "\u65e0\u4ed3\u5e93",
+  status: "\u72b6\u6001",
+  updatedAt: "\u66f4\u65b0\u65f6\u95f4",
+  lastError: "\u6700\u540e\u9519\u8bef",
+  noError: "\u65e0",
   statuses: {
-    pending: "待处理",
-    running: "运行中",
-    failed: "失败",
-    succeeded: "成功",
-    paused: "已暂停",
+    pending: "\u5f85\u5904\u7406",
+    running: "\u8fd0\u884c\u4e2d",
+    failed: "\u5931\u8d25",
+    succeeded: "\u6210\u529f",
+    paused: "\u5df2\u6682\u505c",
   },
 };
 const enTasksObject = enTasks["tasks"] as Record<string, unknown>;
-enTasksObject["runtimeUnavailable"] = "Task center is available in the Tauri desktop app.";
-enTasksObject["task"] = "Task";
-enTasksObject["type"] = "Task Type";
+enTasksObject["runtimeUnavailable"] =
+  "Background jobs are available in the Tauri desktop app.";
+enTasksObject["task"] = "Job";
+enTasksObject["type"] = "Job Type";
 enTasksObject["details"] = "Details";
-enTasksObject["retryFailed"] = "Retry failed tasks";
+enTasksObject["retryFailed"] = "Retry failed jobs";
 enTasksObject["clearFailed"] = "Clear failed records";
 
 const zhTasksObject = zhTasks["tasks"] as Record<string, unknown>;
-zhTasksObject["runtimeUnavailable"] = "\u4efb\u52a1\u4e2d\u5fc3\u4ec5\u5728 Tauri \u684c\u9762\u5e94\u7528\u4e2d\u53ef\u7528\u3002";
-zhTasksObject["task"] = "任务";
-zhTasksObject["type"] = "任务类型";
-zhTasksObject["details"] = "详情";
-zhTasksObject["retryFailed"] = "\u91cd\u8bd5\u5931\u8d25\u4efb\u52a1";
+zhTasksObject["runtimeUnavailable"] =
+  "\u540e\u53f0\u4f5c\u4e1a\u4ec5\u5728 Tauri \u684c\u9762\u5e94\u7528\u4e2d\u53ef\u7528\u3002";
+zhTasksObject["task"] = "\u4f5c\u4e1a";
+zhTasksObject["type"] = "\u4f5c\u4e1a\u7c7b\u578b";
+zhTasksObject["details"] = "\u8be6\u60c5";
+zhTasksObject["retryFailed"] = "\u91cd\u8bd5\u5931\u8d25\u4f5c\u4e1a";
 zhTasksObject["clearFailed"] = "\u6e05\u9664\u5931\u8d25\u8bb0\u5f55";
 const enApp = resources.en.translation.app as Record<string, unknown>;
+enApp["githubConnectedReady"] = "GitHub connected. Use Sync after checking your settings.";
+enApp["configureAiBeforeSync"] =
+  "GitHub connected. Configure AI before syncing or analyzing repositories.";
 enApp["githubSyncQueuedNeedsAi"] =
-  "Upserted {{repositoriesUpserted}} repositories and added {{analysisTasksEnqueued}} analysis tasks. Configure AI to run them automatically.";
+  "Upserted {{repositoriesUpserted}} repositories and added {{analysisTasksEnqueued}} analysis jobs. Configure AI to run them automatically.";
 enApp["queueingRepositoryAnalysis"] = "Queueing analysis for {{name}}";
 enApp["repositoryAnalysisQueued"] = "Queued analysis for {{name}}";
 const zhApp = resources["zh-CN"].translation.app as Record<string, unknown>;
+zhApp["githubConnectedReady"] =
+  "GitHub \u5df2\u8fde\u63a5\u3002\u68c0\u67e5\u8bbe\u7f6e\u540e\u518d\u540c\u6b65\u3002";
+zhApp["configureAiBeforeSync"] =
+  "GitHub \u5df2\u8fde\u63a5\u3002\u8bf7\u5148\u914d\u7f6e AI\uff0c\u518d\u540c\u6b65\u6216\u5206\u6790\u4ed3\u5e93\u3002";
+zhApp["githubSyncQueued"] =
+  "\u5df2\u5199\u5165 {{repositoriesUpserted}} \u4e2a\u4ed3\u5e93\uff0c\u5e76\u6392\u5165 {{analysisTasksEnqueued}} \u4e2a\u5206\u6790\u4f5c\u4e1a\u3002";
 zhApp["githubSyncQueuedNeedsAi"] =
-  "\u5df2\u5199\u5165 {{repositoriesUpserted}} \u4e2a\u4ed3\u5e93\uff0c\u5e76\u52a0\u5165 {{analysisTasksEnqueued}} \u4e2a\u5f85\u5206\u6790\u4efb\u52a1\u3002\u914d\u7f6e AI \u540e\u4f1a\u81ea\u52a8\u6267\u884c\u3002";
+  "\u5df2\u5199\u5165 {{repositoriesUpserted}} \u4e2a\u4ed3\u5e93\uff0c\u5e76\u52a0\u5165 {{analysisTasksEnqueued}} \u4e2a\u5f85\u5206\u6790\u4f5c\u4e1a\u3002\u914d\u7f6e AI \u540e\u4f1a\u81ea\u52a8\u6267\u884c\u3002";
 zhApp["queueingRepositoryAnalysis"] = "\u6b63\u5728\u5c06 {{name}} \u52a0\u5165\u5206\u6790\u961f\u5217";
 zhApp["repositoryAnalysisQueued"] = "\u5df2\u5c06 {{name}} \u52a0\u5165\u5206\u6790\u961f\u5217";
 const enSync = resources.en.translation as Record<string, unknown>;
@@ -1051,17 +1063,18 @@ const enTaskOverrides = (resources.en.translation as Record<string, unknown>)["t
   string,
   unknown
 >;
-enTaskOverrides["title"] = "Analysis Tasks";
-enTaskOverrides["openCenter"] = "Open Analysis Tasks";
-enTaskOverrides["runtimeUnavailable"] = "Analysis tasks are available in the Tauri desktop app.";
+enTaskOverrides["title"] = "Background Jobs";
+enTaskOverrides["openCenter"] = "Open Background Jobs";
+enTaskOverrides["runtimeUnavailable"] =
+  "Background jobs are available in the Tauri desktop app.";
 
 const zhTaskOverrides = (
   resources["zh-CN"].translation as Record<string, unknown>
 )["tasks"] as Record<string, unknown>;
-zhTaskOverrides["title"] = "\u5206\u6790\u4efb\u52a1";
-zhTaskOverrides["openCenter"] = "\u6253\u5f00\u5206\u6790\u4efb\u52a1";
+zhTaskOverrides["title"] = "\u540e\u53f0\u4f5c\u4e1a";
+zhTaskOverrides["openCenter"] = "\u6253\u5f00\u540e\u53f0\u4f5c\u4e1a";
 zhTaskOverrides["runtimeUnavailable"] =
-  "\u5206\u6790\u4efb\u52a1\u4ec5\u5728 Tauri \u684c\u9762\u5e94\u7528\u4e2d\u53ef\u7528\u3002";
+  "\u540e\u53f0\u4f5c\u4e1a\u4ec5\u5728 Tauri \u684c\u9762\u5e94\u7528\u4e2d\u53ef\u7528\u3002";
 
 const enSettings = resources.en.translation.settings as Record<string, unknown>;
 enSettings["storageSection"] = "Local storage usage";
@@ -1076,7 +1089,9 @@ enSettings["purgeWarning"] =
   "Purging deletes the local analysis and vector data for the current account on this device.";
 enSettings["signOut"] = "Sign out";
 enSettings["purgeAndSignOut"] = "Purge and Sign out";
+enSettings["purgingAndSigningOut"] = "Purging...";
 enSettings["purgeConfirmLabel"] = 'Type "{{text}}" to continue';
+enSettings["purgeConfirmMismatch"] = "Confirmation text does not match.";
 enSettings["signOutSuccess"] = "Signed out. Local data for this account was kept.";
 enSettings["purgeSuccess"] = "Purged local data for the current account and signed out.";
 enSettings["showChatApiKey"] = "Show chat API key";
@@ -1127,7 +1142,9 @@ zhSettings["purgeWarning"] =
   "\u6e05\u7406\u4f1a\u5220\u9664\u5f53\u524d\u8d26\u53f7\u5728\u672c\u673a\u7684\u672c\u5730\u5206\u6790\u4e0e\u5411\u91cf\u6570\u636e\u3002";
 zhSettings["signOut"] = "\u9000\u51fa\u767b\u5f55";
 zhSettings["purgeAndSignOut"] = "\u6e05\u7406\u5e76\u9000\u51fa";
+zhSettings["purgingAndSigningOut"] = "\u6b63\u5728\u6e05\u7406...";
 zhSettings["purgeConfirmLabel"] = '\u8f93\u5165\u201c{{text}}\u201d\u4ee5\u7ee7\u7eed';
+zhSettings["purgeConfirmMismatch"] = "\u786e\u8ba4\u6587\u672c\u4e0d\u5339\u914d\u3002";
 zhSettings["signOutSuccess"] =
   "\u5df2\u9000\u51fa\u767b\u5f55\uff0c\u5f53\u524d\u8d26\u53f7\u7684\u672c\u5730\u6570\u636e\u5df2\u4fdd\u7559\u3002";
 zhSettings["purgeSuccess"] =
@@ -1175,6 +1192,26 @@ zhSettings["selectedIndexMissing"] =
   "\u5df2\u9009\u6a21\u578b\u5c1a\u672a\u6784\u5efa\u7d22\u5f15\u3002";
 zhSettings["openActivityCenter"] = "\u6253\u5f00\u6d3b\u52a8\u4e2d\u5fc3";
 
+const enLogin = ((resources.en.translation as Record<string, unknown>)["login"] ??= {}) as Record<
+  string,
+  unknown
+>;
+enLogin["title"] = "Sign in with GitHub";
+enLogin["description"] =
+  "Connect your GitHub account before opening the StarTools workspace.";
+enLogin["continueWithGitHub"] = "Continue with GitHub";
+enLogin["waitingForBrowser"] = "Waiting for browser authorization";
+enLogin["loadingSession"] = "Checking local session";
+
+const zhLogin = ((resources["zh-CN"].translation as Record<string, unknown>)["login"] ??=
+  {}) as Record<string, unknown>;
+zhLogin["title"] = "\u4f7f\u7528 GitHub \u767b\u5f55";
+zhLogin["description"] =
+  "\u8bf7\u5148\u8fde\u63a5 GitHub \u8d26\u53f7\uff0c\u518d\u8fdb\u5165 StarTools \u5de5\u4f5c\u533a\u3002";
+zhLogin["continueWithGitHub"] = "\u4f7f\u7528 GitHub \u7ee7\u7eed";
+zhLogin["waitingForBrowser"] = "\u7b49\u5f85\u6d4f\u89c8\u5668\u6388\u6743";
+zhLogin["loadingSession"] = "\u6b63\u5728\u68c0\u67e5\u672c\u5730\u4f1a\u8bdd";
+
 const enBrowseFilterOverrides = (
   (resources.en.translation as Record<string, unknown>)["browse"] as Record<string, unknown>
 )["filters"] as Record<string, unknown>;
@@ -1213,12 +1250,12 @@ const enSyncOverrides = (resources.en.translation as Record<string, unknown>)["s
   string,
   unknown
 >;
-enSyncOverrides["navTitle"] = "Sync Tasks";
+enSyncOverrides["navTitle"] = "Sync Jobs";
 
 const zhSyncOverrides = (
   resources["zh-CN"].translation as Record<string, unknown>
 )["sync"] as Record<string, unknown>;
-zhSyncOverrides["navTitle"] = "\u540c\u6b65\u4efb\u52a1";
+zhSyncOverrides["navTitle"] = "\u540c\u6b65\u4f5c\u4e1a";
 
 const enActivity = ((resources.en.translation as Record<string, unknown>)["activity"] =
   {}) as Record<string, unknown>;
@@ -1266,7 +1303,7 @@ zhActivity["drawerTitle"] = "\u540e\u53f0\u6d3b\u52a8";
 zhActivity["close"] = "\u5173\u95ed\u540e\u53f0\u6d3b\u52a8";
 zhActivity["loading"] = "\u6b63\u5728\u52a0\u8f7d\u6d3b\u52a8";
 zhActivity["empty"] =
-  "\u5f53\u524d\u6ca1\u6709\u6b63\u5728\u8fd0\u884c\u7684\u540e\u53f0\u4efb\u52a1\u3002";
+  "\u5f53\u524d\u6ca1\u6709\u6b63\u5728\u8fd0\u884c\u7684\u540e\u53f0\u4f5c\u4e1a\u3002";
 zhActivity["updated"] = "\u66f4\u65b0\u4e8e {{timestamp}}";
 zhActivity["status"] = {
   idle: "\u7a7a\u95f2",
@@ -1304,27 +1341,98 @@ enJobs["overview"] = {
 enJobs["filters"] = {
   all: "All",
   running: "Running",
+  waiting: "Waiting",
   failed: "Failed",
+  completed: "Completed",
+};
+enJobs["summary"] = {
+  analysis: "Analysis",
+  vector: "Vector",
+  failed: "Failed",
+};
+enJobs["drawer"] = {
+  title: "Background jobs",
+  recentFailures: "Recent failures",
+  noFailures: "No recent failures",
+};
+enJobs["worker"] = {
+  noCurrentItem: "No running item",
+  lastUpdate: "Updated {{value}}",
 };
 enJobs["job"] = "Job";
 enJobs["kind"] = "Type";
 enJobs["status"] = "Status";
+enJobs["stage"] = "Stage";
 enJobs["message"] = "Message";
 enJobs["progress"] = "Progress";
 enJobs["updatedAt"] = "Updated";
 enJobs["error"] = "Error";
+enJobs["expand"] = "Expand";
+enJobs["collapse"] = "Collapse";
+enJobs["jobId"] = "Job ID";
+enJobs["rawStage"] = "Raw stage";
+enJobs["payload"] = "Payload";
+enJobs["result"] = "Result";
 enJobs["noMessage"] = "No message";
 enJobs["noProgress"] = "No progress";
 enJobs["noError"] = "No error";
+enJobs["details"] = "Job item details";
+enJobs["retryFailed"] = "Retry failed jobs";
+enJobs["retryingFailed"] = "Retrying...";
+enJobs["retryAllFailed"] = "Retry all failed jobs";
+enJobs["retrySelected"] = "Retry selected jobs";
+enJobs["attempts"] = "Attempts {{count}}";
+enJobs["attemptsHeader"] = "Attempts";
+enJobs["selectAllFailed"] = "Select all failed jobs";
+enJobs["failurePanel"] = {
+  title: "Failed job items",
+  description: "{{count}} failed items need attention.",
+};
+enJobs["countLabels"] = {
+  queued: "Queued",
+  running: "Running",
+  failed: "Failed",
+  done: "Done",
+};
+enJobs["counts"] = {
+  succeeded: "Succeeded {{count}}",
+  failed: "Failed {{count}}",
+  running: "Running {{count}}",
+  pending: "Pending {{count}}",
+};
+enJobs["stages"] = {
+  analysis_pending: "Waiting for analysis",
+  analysis_claimed: "Analysis claimed",
+  analysis_refreshing_metadata: "Refreshing repository metadata",
+  analysis_running_llm: "Running LLM analysis",
+  analysis_saving_result: "Saving analysis result",
+  analysis_ready: "Analysis ready",
+  analysis_failed: "Analysis failed",
+  analysis_waiting: "Analysis paused",
+  embedding_pending: "Waiting for vector index",
+  embedding_preparing: "Preparing vector index",
+  embedding_generating: "Generating embeddings",
+  embedding_writing_index: "Writing vector index",
+  embedding_ready: "Vector index ready",
+  embedding_failed: "Vector index failed",
+};
 enJobs["loading"] = "Loading background jobs...";
 enJobs["emptyTitle"] = "No background jobs";
 enJobs["emptyDescription"] = "Background work will appear here when sync, analysis, downloads, or indexing starts.";
+enJobs["empty"] = {
+  configureAiTitle: "Configure AI first",
+  configureAiDescription: "GitHub is connected, but repository analysis needs AI settings before jobs can run.",
+  syncStarsTitle: "Sync GitHub Stars first",
+  syncStarsDescription: "AI is configured, but there are no synced repositories yet.",
+  noJobsTitle: "No background jobs",
+  noJobsDescription: "Background work will appear here when sync, analysis, downloads, or indexing starts.",
+};
 
 const zhJobs = ((resources["zh-CN"].translation as Record<string, unknown>)["jobs"] =
   {}) as Record<string, unknown>;
-zhJobs["title"] = "\u540e\u53f0\u4efb\u52a1";
-zhJobs["openCenter"] = "\u6253\u5f00\u540e\u53f0\u4efb\u52a1";
-zhJobs["openFailed"] = "\u6253\u5f00\u5931\u8d25\u540e\u53f0\u4efb\u52a1";
+zhJobs["title"] = "\u540e\u53f0\u4f5c\u4e1a";
+zhJobs["openCenter"] = "\u6253\u5f00\u540e\u53f0\u4f5c\u4e1a";
+zhJobs["openFailed"] = "\u6253\u5f00\u5931\u8d25\u540e\u53f0\u4f5c\u4e1a";
 zhJobs["overview"] = {
   running: "\u8fd0\u884c\u4e2d",
   failed: "\u5931\u8d25",
@@ -1333,19 +1441,93 @@ zhJobs["overview"] = {
 zhJobs["filters"] = {
   all: "\u5168\u90e8",
   running: "\u8fd0\u884c\u4e2d",
+  waiting: "\u7b49\u5f85\u4e2d",
+  failed: "\u5931\u8d25",
+  completed: "\u5df2\u5b8c\u6210",
+};
+zhJobs["summary"] = {
+  analysis: "\u5206\u6790",
+  vector: "\u5411\u91cf",
   failed: "\u5931\u8d25",
 };
-zhJobs["job"] = "\u4efb\u52a1";
+zhJobs["drawer"] = {
+  title: "\u540e\u53f0\u4f5c\u4e1a",
+  recentFailures: "\u6700\u8fd1\u5931\u8d25",
+  noFailures: "\u6682\u65e0\u6700\u8fd1\u5931\u8d25",
+};
+zhJobs["worker"] = {
+  noCurrentItem: "\u5f53\u524d\u6ca1\u6709\u8fd0\u884c\u9879",
+  lastUpdate: "\u66f4\u65b0\u4e8e {{value}}",
+};
+zhJobs["job"] = "\u4f5c\u4e1a";
 zhJobs["kind"] = "\u7c7b\u578b";
 zhJobs["status"] = "\u72b6\u6001";
+zhJobs["stage"] = "\u9636\u6bb5";
 zhJobs["message"] = "\u6d88\u606f";
 zhJobs["progress"] = "\u8fdb\u5ea6";
 zhJobs["updatedAt"] = "\u66f4\u65b0\u65f6\u95f4";
 zhJobs["error"] = "\u9519\u8bef";
+zhJobs["expand"] = "\u5c55\u5f00";
+zhJobs["collapse"] = "\u6536\u8d77";
+zhJobs["jobId"] = "\u4f5c\u4e1a ID";
+zhJobs["rawStage"] = "\u539f\u59cb\u9636\u6bb5";
+zhJobs["payload"] = "\u8f93\u5165";
+zhJobs["result"] = "\u7ed3\u679c";
 zhJobs["noMessage"] = "\u65e0\u6d88\u606f";
 zhJobs["noProgress"] = "\u65e0\u8fdb\u5ea6";
 zhJobs["noError"] = "\u65e0\u9519\u8bef";
-zhJobs["loading"] = "\u6b63\u5728\u52a0\u8f7d\u540e\u53f0\u4efb\u52a1...";
-zhJobs["emptyTitle"] = "\u6682\u65e0\u540e\u53f0\u4efb\u52a1";
+zhJobs["details"] = "\u4f5c\u4e1a\u9879\u8be6\u60c5";
+zhJobs["retryFailed"] = "\u91cd\u8bd5\u5931\u8d25\u4f5c\u4e1a";
+zhJobs["retryingFailed"] = "\u6b63\u5728\u91cd\u8bd5...";
+zhJobs["retryAllFailed"] = "\u91cd\u8bd5\u5168\u90e8\u5931\u8d25\u4f5c\u4e1a";
+zhJobs["retrySelected"] = "\u91cd\u8bd5\u9009\u4e2d\u4f5c\u4e1a";
+zhJobs["attempts"] = "\u5c1d\u8bd5 {{count}} \u6b21";
+zhJobs["attemptsHeader"] = "\u5c1d\u8bd5";
+zhJobs["selectAllFailed"] = "\u9009\u62e9\u5168\u90e8\u5931\u8d25\u4f5c\u4e1a";
+zhJobs["failurePanel"] = {
+  title: "\u5931\u8d25\u4f5c\u4e1a\u9879",
+  description: "{{count}} \u4e2a\u5931\u8d25\u9879\u9700\u8981\u5904\u7406\u3002",
+};
+zhJobs["countLabels"] = {
+  queued: "\u6392\u961f",
+  running: "\u8fd0\u884c",
+  failed: "\u5931\u8d25",
+  done: "\u5b8c\u6210",
+};
+zhJobs["counts"] = {
+  succeeded: "\u6210\u529f {{count}}",
+  failed: "\u5931\u8d25 {{count}}",
+  running: "\u8fd0\u884c\u4e2d {{count}}",
+  pending: "\u5f85\u5904\u7406 {{count}}",
+};
+zhJobs["stages"] = {
+  analysis_pending: "\u7b49\u5f85\u5206\u6790",
+  analysis_claimed: "\u5df2\u9886\u53d6\u5206\u6790",
+  analysis_refreshing_metadata: "\u6b63\u5728\u5237\u65b0\u4ed3\u5e93\u5143\u6570\u636e",
+  analysis_running_llm: "\u6b63\u5728\u8fdb\u884c LLM \u5206\u6790",
+  analysis_saving_result: "\u6b63\u5728\u4fdd\u5b58\u5206\u6790\u7ed3\u679c",
+  analysis_ready: "\u5206\u6790\u5b8c\u6210",
+  analysis_failed: "\u5206\u6790\u5931\u8d25",
+  analysis_waiting: "\u5206\u6790\u5df2\u6682\u505c",
+  embedding_pending: "\u7b49\u5f85\u5411\u91cf\u5165\u5e93",
+  embedding_preparing: "\u6b63\u5728\u51c6\u5907\u5411\u91cf\u7d22\u5f15",
+  embedding_generating: "\u6b63\u5728\u751f\u6210\u5411\u91cf",
+  embedding_writing_index: "\u6b63\u5728\u5199\u5165\u5411\u91cf\u5e93",
+  embedding_ready: "\u5411\u91cf\u7d22\u5f15\u5b8c\u6210",
+  embedding_failed: "\u5411\u91cf\u5165\u5e93\u5931\u8d25",
+};
+zhJobs["loading"] = "\u6b63\u5728\u52a0\u8f7d\u540e\u53f0\u4f5c\u4e1a...";
+zhJobs["emptyTitle"] = "\u6682\u65e0\u540e\u53f0\u4f5c\u4e1a";
 zhJobs["emptyDescription"] =
   "\u540c\u6b65\u3001\u5206\u6790\u3001\u4e0b\u8f7d\u6216\u7d22\u5f15\u5f00\u59cb\u540e\u4f1a\u663e\u793a\u5728\u8fd9\u91cc\u3002";
+zhJobs["empty"] = {
+  configureAiTitle: "\u9700\u8981\u5148\u914d\u7f6e AI",
+  configureAiDescription:
+    "GitHub \u5df2\u8fde\u63a5\uff0c\u4f46\u4ed3\u5e93\u5206\u6790\u9700\u8981\u5148\u5b8c\u6210 AI \u8bbe\u7f6e\u3002",
+  syncStarsTitle: "\u9700\u8981\u5148\u540c\u6b65 GitHub Star",
+  syncStarsDescription:
+    "AI \u5df2\u914d\u7f6e\uff0c\u4f46\u5f53\u524d\u8fd8\u6ca1\u6709\u5df2\u540c\u6b65\u7684\u4ed3\u5e93\u3002",
+  noJobsTitle: "\u6682\u65e0\u540e\u53f0\u4f5c\u4e1a",
+  noJobsDescription:
+    "\u540c\u6b65\u3001\u5206\u6790\u3001\u4e0b\u8f7d\u6216\u7d22\u5f15\u5f00\u59cb\u540e\u4f1a\u663e\u793a\u5728\u8fd9\u91cc\u3002",
+};

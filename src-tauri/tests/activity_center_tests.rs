@@ -3,15 +3,14 @@ use startools_lib::{
     activity::load_activity_center_payload_for_state,
     ai::RepoAnalysisOutput,
     app_state::{AppState, MountedAccountState},
-    domain::TaskKind,
     search::local_embedding_runtime::local_embedding_cache_dir_from_data_dir,
     storage::{
         search::{
             EmbeddingIndexJobInput, EmbeddingIndexJobStatus, RepoEmbeddingStatusInput,
             RepoEmbeddingStatusKind, VectorIndexStateInput, VectorIndexStatus,
         },
-        Db, JobInput, JobItemInput, JobKind, JobStage, JobStatus, NewSyncRun, NewTask,
-        RepositoryInput, SettingsInput, SyncRunStage, SyncTriggerSource,
+        Db, JobInput, JobItemInput, JobKind, JobStage, JobStatus, NewSyncRun, RepositoryInput,
+        SettingsInput, SyncRunStage, SyncTriggerSource,
     },
 };
 use std::{fs, path::PathBuf};
@@ -217,51 +216,6 @@ fn seed_installed_local_model(app_data_dir: &std::path::Path, model_id: &str) {
 }
 
 #[tokio::test]
-async fn activity_center_ignores_legacy_repository_analysis_tasks() {
-    let controller_db = Db::controller_in_memory().await.unwrap();
-    let account_db = Db::in_memory().await.unwrap();
-    let account_id = account_db.upsert_account("octo", "token").await.unwrap();
-    let repository_id = account_db
-        .upsert_repository(test_repository_input(account_id, 201))
-        .await
-        .unwrap();
-
-    let running_task_id = account_db
-        .enqueue_task(NewTask {
-            kind: TaskKind::AnalyzeRepo,
-            payload: json!({ "repository_id": repository_id }),
-        })
-        .await
-        .unwrap();
-    account_db.claim_task(running_task_id).await.unwrap();
-
-    let failed_task_id = account_db
-        .enqueue_task(NewTask {
-            kind: TaskKind::BuildRepoVectorIndex,
-            payload: json!({ "repository_id": repository_id }),
-        })
-        .await
-        .unwrap();
-    account_db.claim_task(failed_task_id).await.unwrap();
-    account_db
-        .mark_task_failed(failed_task_id, "index failed")
-        .await
-        .unwrap();
-
-    let state = state_with_account(controller_db, account_db);
-    let payload = load_activity_center_payload_for_state(&state)
-        .await
-        .unwrap();
-
-    assert!(payload
-        .items
-        .iter()
-        .all(|item| item.id != "repository-analysis" && item.kind != "analysis"));
-    assert_eq!(payload.summary.active_count, 0);
-    assert_eq!(payload.summary.failed_count, 0);
-}
-
-#[tokio::test]
 async fn activity_center_ignores_legacy_sync_runs() {
     let controller_db = Db::controller_in_memory().await.unwrap();
     let account_db = Db::in_memory().await.unwrap();
@@ -290,41 +244,6 @@ async fn activity_center_ignores_legacy_sync_runs() {
     assert!(payload.items.iter().all(|item| item.kind != "sync"));
     assert_eq!(payload.summary.active_count, 0);
     assert_eq!(payload.summary.failed_count, 0);
-}
-
-#[tokio::test]
-async fn activity_center_hides_idle_repository_failures_from_toolbar_summary() {
-    let controller_db = Db::controller_in_memory().await.unwrap();
-    let account_db = Db::in_memory().await.unwrap();
-    let account_id = account_db.upsert_account("octo", "token").await.unwrap();
-    let repository_id = account_db
-        .upsert_repository(test_repository_input(account_id, 901))
-        .await
-        .unwrap();
-    let failed_task_id = account_db
-        .enqueue_task(NewTask {
-            kind: TaskKind::AnalyzeRepo,
-            payload: json!({ "repository_id": repository_id }),
-        })
-        .await
-        .unwrap();
-    account_db.claim_task(failed_task_id).await.unwrap();
-    account_db
-        .mark_task_failed(failed_task_id, "analysis failed")
-        .await
-        .unwrap();
-
-    let state = state_with_account(controller_db, account_db);
-    let payload = load_activity_center_payload_for_state(&state)
-        .await
-        .unwrap();
-
-    assert_eq!(payload.summary.active_count, 0);
-    assert_eq!(payload.summary.failed_count, 0);
-    assert!(payload
-        .items
-        .iter()
-        .all(|item| item.id != "repository-analysis"));
 }
 
 #[tokio::test]
@@ -467,14 +386,46 @@ async fn activity_center_keeps_vector_index_running_when_failed_repo_is_requeued
         })
         .await
         .unwrap();
+    let job_id = "embedding-index:1:local-fastembed:intfloat__multilingual-e5-base";
     account_db
-        .enqueue_task(NewTask {
-            kind: TaskKind::BuildRepoVectorIndex,
-            payload: json!({
+        .upsert_job(JobInput {
+            id: job_id.to_string(),
+            account_id: Some(account_id),
+            kind: JobKind::EmbeddingIndex,
+            status: JobStatus::Running,
+            stage: JobStage::EmbeddingPreparing.as_str().to_string(),
+            title: "Vector index".to_string(),
+            message: Some("Retrying vector index".to_string()),
+            current_count: 0,
+            total_count: 1,
+            failed_count: 0,
+            payload_json: json!({
+                "embedding_provider": "local-fastembed",
+                "embedding_model": "intfloat/multilingual-e5-base"
+            }),
+            result_json: None,
+            error_message: None,
+        })
+        .await
+        .unwrap();
+    account_db
+        .upsert_job_item(JobItemInput {
+            id: format!("{job_id}:repo:{repository_id}"),
+            job_id: job_id.to_string(),
+            account_id: Some(account_id),
+            kind: JobKind::EmbeddingIndex,
+            target_type: "repository".to_string(),
+            target_id: repository_id.to_string(),
+            target_label: Some("owner/repo-301".to_string()),
+            status: JobStatus::Pending,
+            stage: JobStage::EmbeddingPreparing.as_str().to_string(),
+            payload_json: json!({
                 "repository_id": repository_id,
                 "embedding_provider": "local-fastembed",
                 "embedding_model": "intfloat/multilingual-e5-base"
             }),
+            result_json: None,
+            error_message: None,
         })
         .await
         .unwrap();
@@ -490,7 +441,7 @@ async fn activity_center_keeps_vector_index_running_when_failed_repo_is_requeued
         .find(|item| item.kind == "embedding_index")
         .unwrap();
     assert_eq!(item.status, "running");
-    assert_eq!(item.severity, "warning");
+    assert_eq!(item.severity, "info");
     assert_eq!(payload.summary.active_count, 1);
     assert_eq!(payload.summary.failed_count, 0);
 }

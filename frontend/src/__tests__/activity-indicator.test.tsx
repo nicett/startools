@@ -37,6 +37,8 @@ const jobPayload: JobCenterPayload = {
     failed_count: 0,
     completed_recent_count: 0,
   },
+  workers: [],
+  failed_items: [],
   items: [
     {
       job_id: "embedding-index:1:local-fastembed:intfloat__multilingual-e5-base",
@@ -46,7 +48,11 @@ const jobPayload: JobCenterPayload = {
       title: "Vector index",
       message: "Generating embedding for tauri-apps/tauri",
       progress: { completed: 3, total: 10, label: "3 / 10" },
+      succeeded_count: 3,
+      pending_count: 7,
+      running_count: 1,
       failed_count: 0,
+      details: [],
       error: null,
       updated_at_ts: 1_745_411_701,
     },
@@ -94,6 +100,8 @@ test("does not fall back to legacy activity when loaded job center is idle", () 
           failed_count: 0,
           completed_recent_count: 3,
         },
+        workers: [],
+        failed_items: [],
         items: [],
       }}
       payload={payload}
@@ -113,6 +121,8 @@ test("renders failed job state without showing completed progress", () => {
           failed_count: 1,
           completed_recent_count: 5,
         },
+        workers: [],
+        failed_items: [],
         items: [
           {
             ...jobPayload.items[0],

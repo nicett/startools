@@ -55,6 +55,8 @@ const jobPayload: JobCenterPayload = {
     failed_count: 0,
     completed_recent_count: 4,
   },
+  workers: [],
+  failed_items: [],
   items: [
     {
       job_id: "embedding-index:1:local-fastembed:intfloat__multilingual-e5-base",
@@ -64,7 +66,11 @@ const jobPayload: JobCenterPayload = {
       title: "Vector index",
       message: "Generating embedding for tauri-apps/tauri",
       progress: { completed: 3, total: 10, label: "3 / 10" },
+      succeeded_count: 3,
+      pending_count: 7,
+      running_count: 1,
       failed_count: 0,
+      details: [],
       error: null,
       updated_at_ts: 1_745_411_701,
     },
@@ -124,6 +130,8 @@ test("does not show legacy task items when loaded job center is idle", () => {
           failed_count: 0,
           completed_recent_count: 3,
         },
+        workers: [],
+        failed_items: [],
         items: [],
       }}
       payload={payload}
@@ -145,6 +153,8 @@ test("renders sync star jobs with localized kind label", () => {
           failed_count: 0,
           completed_recent_count: 0,
         },
+        workers: [],
+        failed_items: [],
         items: [
           {
             job_id: "sync:1",
@@ -154,7 +164,11 @@ test("renders sync star jobs with localized kind label", () => {
             title: "Star sync",
             message: "Syncing starred repositories",
             progress: null,
+            succeeded_count: 0,
+            pending_count: 0,
+            running_count: 0,
             failed_count: 0,
+            details: [],
             error: null,
             updated_at_ts: 1_745_411_702,
           },
@@ -180,6 +194,8 @@ test("renders failed job details from job center", () => {
           failed_count: 1,
           completed_recent_count: 4,
         },
+        workers: [],
+        failed_items: [],
         items: [
           {
             ...jobPayload.items[0],

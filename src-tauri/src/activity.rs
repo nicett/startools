@@ -149,8 +149,8 @@ async fn append_embedding_index_item(
 
     let job = db.embedding_index_job_for_model(provider, model).await?;
     let counts = db.embedding_dependency_counts(provider, model).await?;
-    let pending_tasks = db
-        .has_pending_or_running_vector_index_tasks(provider, model)
+    let pending_items = db
+        .has_pending_or_running_embedding_job_items(provider, model)
         .await?;
     if job.is_none() && counts.starred_total == 0 {
         return Ok(());
@@ -171,14 +171,14 @@ async fn append_embedding_index_item(
         .as_ref()
         .is_some_and(|job| job.status.as_str() == "completed");
 
-    let has_active_indexing = pending_tasks
+    let has_active_indexing = pending_items
         || job
             .as_ref()
             .is_some_and(|job| matches!(job.status.as_str(), "pending" | "running"));
 
     let (status, severity, detail) = if counts.waiting_for_analysis_count > 0
         && counts.ready_to_index_count == 0
-        && !pending_tasks
+        && !pending_items
     {
         (
             "waiting",
@@ -413,7 +413,7 @@ fn active_index_unavailable_reason(readiness: Option<EmbeddingIndexReadiness>) -
         return "active_index_missing";
     };
     if !readiness.job_completed {
-        return if readiness.has_pending_or_running_tasks || readiness.ready_to_index_count > 0 {
+        return if readiness.has_pending_or_running_items || readiness.ready_to_index_count > 0 {
             "active_index_building"
         } else {
             "active_index_missing"
@@ -424,7 +424,7 @@ fn active_index_unavailable_reason(readiness: Option<EmbeddingIndexReadiness>) -
         Some(crate::storage::search::VectorIndexStatus::Rebuilding) => "active_index_building",
         Some(crate::storage::search::VectorIndexStatus::Failed) => "active_index_failed",
         Some(crate::storage::search::VectorIndexStatus::Missing) | None => {
-            if readiness.has_pending_or_running_tasks || readiness.ready_to_index_count > 0 {
+            if readiness.has_pending_or_running_items || readiness.ready_to_index_count > 0 {
                 "active_index_building"
             } else {
                 "active_index_missing"

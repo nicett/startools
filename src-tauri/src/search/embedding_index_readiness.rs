@@ -9,7 +9,7 @@ use crate::{
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct EmbeddingIndexReadiness {
     pub job_completed: bool,
-    pub has_pending_or_running_tasks: bool,
+    pub has_pending_or_running_items: bool,
     pub ready_to_index_count: i64,
     pub starred_total: i64,
     pub vector_index_status: Option<VectorIndexStatus>,
@@ -18,7 +18,7 @@ pub struct EmbeddingIndexReadiness {
 impl EmbeddingIndexReadiness {
     pub fn is_strictly_ready(self) -> bool {
         self.job_completed
-            && !self.has_pending_or_running_tasks
+            && !self.has_pending_or_running_items
             && self.ready_to_index_count == 0
             && match self.vector_index_status {
                 Some(VectorIndexStatus::Ready) => true,
@@ -42,7 +42,7 @@ pub async fn embedding_index_readiness(
             .await?
             .is_some_and(|job| job.status == EmbeddingIndexJobStatus::Completed),
     };
-    let has_pending_or_running_tasks = match unified_state.as_ref() {
+    let has_pending_or_running_items = match unified_state.as_ref() {
         Some(state) => {
             matches!(state.status.as_str(), "pending" | "running" | "waiting")
                 || state.pending_count > 0
@@ -50,7 +50,7 @@ pub async fn embedding_index_readiness(
         }
         None => {
             account_db
-                .has_pending_or_running_vector_index_tasks(embedding_provider, embedding_model)
+                .has_pending_or_running_embedding_job_items(embedding_provider, embedding_model)
                 .await?
         }
     };
@@ -63,7 +63,7 @@ pub async fn embedding_index_readiness(
         .map(|state| state.status);
 
     if job_completed
-        && !has_pending_or_running_tasks
+        && !has_pending_or_running_items
         && counts.starred_total > 0
         && counts.embedded_count == counts.starred_total
         && counts.ready_to_index_count == 0
@@ -86,7 +86,7 @@ pub async fn embedding_index_readiness(
 
     Ok(EmbeddingIndexReadiness {
         job_completed,
-        has_pending_or_running_tasks,
+        has_pending_or_running_items,
         ready_to_index_count: counts.ready_to_index_count,
         starred_total: counts.starred_total,
         vector_index_status,

@@ -1,146 +1,147 @@
-import type { ReactNode } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 
 import { normalizeLocale } from "../i18n/locale";
-import { formatUnixTimestamp } from "../lib/formatters";
-import type { JobCenterItem, JobCenterPayload, JobStatus } from "../types";
+import { hasFailedJobItem } from "../lib/jobs";
+import type { JobCenterPageFilter as JobCenterPageFilterType } from "../types";
+import type { JobCenterDetail, JobCenterPayload } from "../types";
+import { JobFailurePanel } from "./JobFailurePanel";
+import { JobItemsTable } from "./JobItemsTable";
+import { JobWorkerLane } from "./JobWorkerLane";
 
-export type JobCenterPageFilter = "all" | "running" | "failed";
+export type JobCenterPageFilter = JobCenterPageFilterType;
 
 interface JobCenterPageProps {
   filter: JobCenterPageFilter;
   payload: JobCenterPayload | null;
   onFilterChange: (filter: JobCenterPageFilter) => void;
+  onRetryFailedJobs?: () => void | Promise<void>;
+  onRetrySelectedJobItems?: (itemIds: string[]) => void | Promise<void>;
+  isRetryingFailedJobs?: boolean;
+  emptyDescription?: string;
+  emptyTitle?: string;
 }
 
 const filterButtonClassName =
-  "inline-flex min-h-8 items-center rounded-md border px-3 text-sm font-medium transition-colors hover:bg-muted";
+  "inline-flex min-h-8 items-center rounded-md border px-3 text-sm font-medium transition-colors hover:bg-muted disabled:opacity-60";
 
-export function JobCenterPage({ filter, payload, onFilterChange }: JobCenterPageProps) {
+export function JobCenterPage({
+  filter,
+  payload,
+  onFilterChange,
+  onRetryFailedJobs,
+  onRetrySelectedJobItems,
+  isRetryingFailedJobs = false,
+  emptyDescription,
+  emptyTitle,
+}: JobCenterPageProps) {
   const { i18n, t } = useTranslation();
   const currentLocale = normalizeLocale(i18n.language);
-  const filteredItems = filterJobItems(payload?.items ?? [], filter);
+  const [selectedFailedItemIds, setSelectedFailedItemIds] = useState<string[]>([]);
+  const workers = payload?.workers ?? [];
+  const failedItems = useMemo(() => effectiveFailedItems(payload), [payload]);
+  const canRetryFailedJobs = Boolean(onRetryFailedJobs) && hasRetryableFailures(payload);
+
+  useEffect(() => {
+    const validIds = new Set(failedItems.map((item) => item.item_id));
+    setSelectedFailedItemIds((current) => current.filter((itemId) => validIds.has(itemId)));
+  }, [failedItems]);
+
+  if (!payload) {
+    return <p className="text-sm text-muted-foreground">{t("jobs.loading")}</p>;
+  }
 
   return (
     <section className="grid gap-4">
-      {payload ? (
-        <dl className="grid gap-3 md:grid-cols-3">
-          <Metric label={t("jobs.overview.running")} value={payload.overview.running_count} />
-          <Metric label={t("jobs.overview.failed")} value={payload.overview.failed_count} />
-          <Metric
-            label={t("jobs.overview.completed")}
-            value={payload.overview.completed_recent_count}
-          />
-        </dl>
+      <dl className="grid gap-3 md:grid-cols-3">
+        <Metric label={t("jobs.overview.running")} value={payload.overview.running_count} />
+        <Metric label={t("jobs.overview.failed")} value={payload.overview.failed_count} />
+        <Metric
+          label={t("jobs.overview.completed")}
+          value={payload.overview.completed_recent_count}
+        />
+      </dl>
+
+      {workers.length > 0 ? (
+        <div className="grid gap-3 xl:grid-cols-2">
+          {workers.map((worker) => (
+            <JobWorkerLane currentLocale={currentLocale} key={worker.kind} worker={worker} />
+          ))}
+        </div>
+      ) : null}
+
+      {onRetryFailedJobs || onRetrySelectedJobItems ? (
+        <JobFailurePanel
+          failedItems={failedItems}
+          isRetryingFailedJobs={isRetryingFailedJobs}
+          selectedItemIds={selectedFailedItemIds}
+          onRetryFailedJobs={onRetryFailedJobs}
+          onRetrySelectedJobItems={onRetrySelectedJobItems}
+          onSelectedItemIdsChange={setSelectedFailedItemIds}
+        />
       ) : null}
 
       <div className="flex flex-wrap items-center gap-2">
-        {(["all", "running", "failed"] as const).map((option) => (
+        {(["all", "running", "waiting", "failed", "completed"] as const).map((option) => (
           <button
-            key={option}
             aria-pressed={filter === option}
             className={`${filterButtonClassName} ${
               filter === option ? "border-foreground bg-muted" : "bg-background"
             }`}
+            key={option}
             onClick={() => onFilterChange(option)}
             type="button"
           >
             {t(`jobs.filters.${option}`)}
           </button>
         ))}
+        {canRetryFailedJobs && failedItems.length === 0 ? (
+          <button
+            className={filterButtonClassName}
+            disabled={isRetryingFailedJobs}
+            onClick={() => void onRetryFailedJobs?.()}
+            type="button"
+          >
+            {isRetryingFailedJobs ? t("jobs.retryingFailed") : t("jobs.retryFailed")}
+          </button>
+        ) : null}
       </div>
 
-      {payload ? (
-        filteredItems.length > 0 ? (
-          <div className="overflow-x-auto rounded-md border">
-            <table className="min-w-[1040px] w-full border-separate border-spacing-0 text-sm">
-              <thead>
-                <tr className="border-b bg-muted/30 text-left text-xs uppercase tracking-wide text-muted-foreground">
-                  <Th className="min-w-[220px]">{t("jobs.job")}</Th>
-                  <Th className="min-w-[150px]">{t("jobs.kind")}</Th>
-                  <Th className="min-w-[130px]">{t("jobs.status")}</Th>
-                  <Th className="min-w-[260px]">{t("jobs.message")}</Th>
-                  <Th className="min-w-[160px]">{t("jobs.progress")}</Th>
-                  <Th className="min-w-[180px]">{t("jobs.updatedAt")}</Th>
-                  <Th className="min-w-[240px]">{t("jobs.error")}</Th>
-                </tr>
-              </thead>
-              <tbody>
-                {filteredItems.map((item) => (
-                  <tr key={item.job_id} className="align-top">
-                    <Td className="min-w-[220px]">
-                      <div className="grid gap-1">
-                        <div className="font-medium text-foreground">{item.title}</div>
-                        <div className="text-xs text-muted-foreground">{item.stage}</div>
-                      </div>
-                    </Td>
-                    <Td className="min-w-[150px]">
-                      {t(`activity.kind.${item.kind}`, { defaultValue: item.kind })}
-                    </Td>
-                    <Td className="min-w-[130px]">{statusLabel(item.status, t)}</Td>
-                    <Td className="min-w-[260px]">
-                      <span className="text-muted-foreground">{item.message ?? t("jobs.noMessage")}</span>
-                    </Td>
-                    <Td className="min-w-[160px]">{item.progress?.label ?? t("jobs.noProgress")}</Td>
-                    <Td className="min-w-[180px]">
-                      {formatUnixTimestamp(item.updated_at_ts, currentLocale)}
-                    </Td>
-                    <Td className="min-w-[240px]">
-                      <span className={item.error ? "text-destructive" : "text-muted-foreground"}>
-                        {item.error ?? t("jobs.noError")}
-                      </span>
-                    </Td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        ) : (
-          <div className="rounded-md border border-dashed bg-muted/20 px-4 py-8 text-center">
-            <p className="text-base font-medium text-foreground">{t("jobs.emptyTitle")}</p>
-            <p className="mt-1 text-sm text-muted-foreground">{t("jobs.emptyDescription")}</p>
-          </div>
-        )
-      ) : (
-        <p className="text-sm text-muted-foreground">{t("jobs.loading")}</p>
-      )}
+      <JobItemsTable
+        currentLocale={currentLocale}
+        emptyDescription={emptyDescription}
+        emptyTitle={emptyTitle}
+        filter={filter}
+        items={payload.items}
+      />
     </section>
   );
 }
 
-function filterJobItems(items: JobCenterItem[], filter: JobCenterPageFilter): JobCenterItem[] {
-  if (filter === "failed") {
-    return items.filter((item) => item.status === "failed");
+function effectiveFailedItems(payload: JobCenterPayload | null): JobCenterDetail[] {
+  if (!payload) {
+    return [];
   }
-  if (filter === "running") {
-    return items.filter((item) =>
-      item.status === "pending" || item.status === "running" || item.status === "waiting"
-    );
+  if (payload.failed_items?.length > 0) {
+    return payload.failed_items;
   }
-  return items;
+  return payload.items.flatMap((item) =>
+    item.details.filter((detail) => detail.status === "failed"),
+  );
+}
+
+function hasRetryableFailures(payload: JobCenterPayload | null): boolean {
+  if (!payload) {
+    return false;
+  }
+  return payload.items.some(hasFailedJobItem) || (payload.failed_items?.length ?? 0) > 0;
 }
 
 function Metric({ label, value }: { label: string; value: number }) {
   return (
     <div className="grid gap-1 rounded-md border bg-card px-3 py-2">
-      <dt className="text-xs uppercase tracking-wide text-muted-foreground">{label}</dt>
+      <dt className="text-xs uppercase text-muted-foreground">{label}</dt>
       <dd className="text-lg font-semibold">{value}</dd>
     </div>
   );
-}
-
-function Th({ children, className }: { children: string; className?: string }) {
-  return <th className={`border-b px-3 py-2 font-medium ${className ?? ""}`.trim()}>{children}</th>;
-}
-
-function Td({ children, className }: { children: ReactNode; className?: string }) {
-  return (
-    <td className={`border-b px-3 py-3 align-top last:border-b-0 ${className ?? ""}`.trim()}>
-      {children}
-    </td>
-  );
-}
-
-function statusLabel(status: JobStatus, t: (key: string, values?: Record<string, string>) => string) {
-  return t(`activity.status.${status}`, { defaultValue: status });
 }

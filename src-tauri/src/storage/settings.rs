@@ -220,6 +220,32 @@ impl Db {
         }))
     }
 
+    pub async fn clear_user_profile_settings(&self) -> AppResult<()> {
+        sqlx::query(
+            r#"UPDATE app_settings
+            SET github_token = NULL,
+                active_account_id = NULL,
+                chat_provider = NULL,
+                chat_base_url = NULL,
+                chat_api_key = NULL,
+                chat_model = NULL,
+                embedding_provider = NULL,
+                embedding_base_url = NULL,
+                embedding_api_key = NULL,
+                embedding_model = NULL,
+                active_embedding_provider = NULL,
+                active_embedding_model = NULL,
+                input_price_per_million = NULL,
+                output_price_per_million = NULL
+            WHERE id = 1"#,
+        )
+        .execute(self.pool())
+        .await
+        .map_err(|err| AppError::Storage(format!("clear user profile settings: {err}")))?;
+
+        Ok(())
+    }
+
     pub async fn set_active_embedding_model(&self, provider: &str, model: &str) -> AppResult<()> {
         sqlx::query(
             r#"INSERT INTO app_settings (
