@@ -1338,6 +1338,19 @@ enJobs["overview"] = {
   failed: "Failed",
   completed: "Recent Completed",
 };
+enJobs["pipeline"] = {
+  title: "Workflow pipeline",
+  analysisWaiting: "Waiting for analysis",
+  analysisWaitingDescription: "Repositories queued for LLM analysis.",
+  analyzing: "Analyzing",
+  analyzingDescription: "Repositories currently using the LLM.",
+  vectorWaiting: "Waiting for vector index",
+  vectorWaitingDescription: "Analyzed repositories waiting for embedding.",
+  searchable: "Searchable",
+  searchableDescription: "Repositories already available to AI search.",
+  failed: "Failed",
+  failedDescription: "Items that need retry or configuration changes.",
+};
 enJobs["filters"] = {
   all: "All",
   running: "Running",
@@ -1437,6 +1450,19 @@ zhJobs["overview"] = {
   running: "\u8fd0\u884c\u4e2d",
   failed: "\u5931\u8d25",
   completed: "\u6700\u8fd1\u5b8c\u6210",
+};
+zhJobs["pipeline"] = {
+  title: "\u4f5c\u4e1a\u6d41\u6c34\u7ebf",
+  analysisWaiting: "\u7b49\u5f85\u5206\u6790",
+  analysisWaitingDescription: "\u6b63\u5728\u6392\u961f\u7b49\u5f85 LLM \u5206\u6790\u7684\u4ed3\u5e93\u3002",
+  analyzing: "\u5206\u6790\u4e2d",
+  analyzingDescription: "\u6b63\u5728\u8c03\u7528 LLM \u7684\u4ed3\u5e93\u3002",
+  vectorWaiting: "\u7b49\u5f85\u5411\u91cf\u5165\u5e93",
+  vectorWaitingDescription: "\u5df2\u5206\u6790\uff0c\u7b49\u5f85\u751f\u6210\u5411\u91cf\u7684\u4ed3\u5e93\u3002",
+  searchable: "\u53ef\u641c\u7d22",
+  searchableDescription: "\u5df2\u53ef\u4ee5\u88ab AI \u641c\u7d22\u547d\u4e2d\u7684\u4ed3\u5e93\u3002",
+  failed: "\u5931\u8d25",
+  failedDescription: "\u9700\u8981\u91cd\u8bd5\u6216\u8c03\u6574\u914d\u7f6e\u7684\u4f5c\u4e1a\u9879\u3002",
 };
 zhJobs["filters"] = {
   all: "\u5168\u90e8",

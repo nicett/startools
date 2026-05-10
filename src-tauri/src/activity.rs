@@ -339,7 +339,7 @@ async fn embedding_summary_for_state(
     .await?;
     let active_index_ready = active_readiness
         .as_ref()
-        .is_some_and(|readiness| readiness.is_strictly_ready());
+        .is_some_and(|readiness| readiness.is_search_available());
     let active_search_available = active_configuration_reason.is_none() && active_index_ready;
     let search_unavailable_reason = if active_provider.is_none() || active_model.is_none() {
         Some("no_active_embedding_model".to_string())

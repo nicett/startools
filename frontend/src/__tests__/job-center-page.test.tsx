@@ -1,4 +1,4 @@
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, test } from "vitest";
 import { vi } from "vitest";
@@ -58,6 +58,66 @@ test("renders repository job item counts and failed item reasons", () => {
   expect(screen.getByText("Pending 695")).toBeInTheDocument();
   expect(screen.getByText("octo/failed-repo")).toBeInTheDocument();
   expect(screen.getByText("model requires more system memory")).toBeInTheDocument();
+});
+
+test("renders pipeline progress from analysis and vector jobs", () => {
+  const payload = {
+    overview: {
+      running_count: 2,
+      failed_count: 1,
+      completed_recent_count: 0,
+    },
+    workers: [],
+    failed_items: [],
+    items: [
+      {
+        job_id: "repository-analysis:1",
+        kind: "repository_analysis",
+        status: "running",
+        stage: "analysis_running_llm",
+        title: "Repository analysis",
+        message: "Analyzing octo/current-repo",
+        progress: { completed: 296, total: 707, label: "296 / 707" },
+        succeeded_count: 296,
+        pending_count: 408,
+        running_count: 1,
+        failed_count: 3,
+        details: [],
+        error: null,
+        updated_at_ts: 1_776_506_400,
+      },
+      {
+        job_id: "embedding-index:1:local-fastembed:intfloat__multilingual-e5-small",
+        kind: "embedding_index",
+        status: "running",
+        stage: "embedding_writing_index",
+        title: "Vector index",
+        message: "Writing vector index for vercel/next.js",
+        progress: { completed: 219, total: 707, label: "219 / 707" },
+        succeeded_count: 219,
+        pending_count: 487,
+        running_count: 1,
+        failed_count: 0,
+        details: [],
+        error: null,
+        updated_at_ts: 1_776_506_401,
+      },
+    ],
+  } as unknown as JobCenterPayload;
+
+  render(<JobCenterPage filter="all" payload={payload} onFilterChange={() => undefined} />);
+
+  const pipeline = within(screen.getByRole("region", { name: "Workflow pipeline" }));
+  expect(pipeline.getByText("Waiting for analysis")).toBeInTheDocument();
+  expect(pipeline.getByText("408")).toBeInTheDocument();
+  expect(pipeline.getByText("Analyzing")).toBeInTheDocument();
+  expect(pipeline.getByText("1")).toBeInTheDocument();
+  expect(pipeline.getByText("Waiting for vector index")).toBeInTheDocument();
+  expect(pipeline.getByText("487")).toBeInTheDocument();
+  expect(pipeline.getByText("Searchable")).toBeInTheDocument();
+  expect(pipeline.getByText("219")).toBeInTheDocument();
+  expect(pipeline.getByText("Failed")).toBeInTheDocument();
+  expect(pipeline.getByText("3")).toBeInTheDocument();
 });
 
 test("offers retry for failed job items", async () => {
@@ -196,5 +256,58 @@ test("renders human-readable job stages for active details", () => {
   render(<JobCenterPage filter="running" payload={payload} onFilterChange={() => undefined} />);
 
   expect(screen.getAllByText("Running LLM analysis").length).toBeGreaterThanOrEqual(1);
+  expect(screen.queryByText("analysis_running_llm")).not.toBeInTheDocument();
+});
+
+test("renders worker lanes with current repository and localized stage", () => {
+  const payload = {
+    overview: {
+      running_count: 1,
+      failed_count: 0,
+      completed_recent_count: 0,
+    },
+    workers: [
+      {
+        key: "repository_analysis",
+        kind: "repository_analysis",
+        label: "Analysis Worker",
+        status: "running",
+        stage: "analysis_running_llm",
+        current_item: {
+          item_id: "repository-analysis:1:repo:99",
+          job_id: "repository-analysis:1",
+          kind: "repository_analysis",
+          target_type: "repository",
+          target_id: "99",
+          target_label: "octo/current-repo",
+          status: "running",
+          stage: "analysis_running_llm",
+          attempt_count: 1,
+          payload_json: { repository_id: 99 },
+          result_json: null,
+          error: null,
+          updated_at_ts: 1_776_506_400,
+        },
+        completed_count: 9,
+        total_count: 707,
+        queued_count: 697,
+        pending_count: 697,
+        running_count: 1,
+        failed_count: 0,
+        succeeded_count: 9,
+        last_updated_at: 1_776_506_400,
+        updated_at_ts: 1_776_506_400,
+        stale_after_seconds: 120,
+      },
+    ],
+    failed_items: [],
+    items: [],
+  } as unknown as JobCenterPayload;
+
+  render(<JobCenterPage filter="all" payload={payload} onFilterChange={() => undefined} />);
+
+  expect(screen.getByText("Analysis Worker")).toBeInTheDocument();
+  expect(screen.getByText("octo/current-repo")).toBeInTheDocument();
+  expect(screen.getByText("Running LLM analysis")).toBeInTheDocument();
   expect(screen.queryByText("analysis_running_llm")).not.toBeInTheDocument();
 });

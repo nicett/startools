@@ -1428,6 +1428,88 @@ describe("App home shell", () => {
     await waitFor(() => expect(apiMocks.getJobCenter).toHaveBeenCalledTimes(2));
   });
 
+  it("updates the job pipeline when a job event refreshes the job center", async () => {
+    const user = userEvent.setup();
+    const jobListener: {
+      handler: ((payload: JobEventPayload) => void) | null;
+    } = { handler: null };
+    const refreshedPayload: JobCenterPayload = {
+      overview: {
+        running_count: 1,
+        failed_count: 0,
+        completed_recent_count: 0,
+      },
+      workers: [],
+      failed_items: [],
+      items: [
+        {
+          job_id: "embedding-index:1:local-fastembed:intfloat__multilingual-e5-small",
+          kind: "embedding_index",
+          status: "running",
+          stage: "embedding_writing_index",
+          title: "Vector index",
+          message: "Writing vector index for vercel/next.js",
+          progress: { completed: 219, total: 707, label: "219 / 707" },
+          succeeded_count: 219,
+          pending_count: 487,
+          running_count: 1,
+          failed_count: 0,
+          details: [],
+          error: null,
+          updated_at_ts: 1_776_852_000,
+        },
+      ],
+    };
+    apiMocks.hasTauriRuntime.mockReturnValue(true);
+    apiMocks.getSettings.mockResolvedValue(configuredSearchableSettings);
+    apiMocks.getDashboard.mockResolvedValue(connectedDashboard);
+    apiMocks.getJobCenter
+      .mockResolvedValueOnce(emptyJobCenterPayload)
+      .mockResolvedValue(refreshedPayload);
+    jobEventMocks.listenToJobEvents.mockImplementation((handler) => {
+      jobListener.handler = handler;
+      return Promise.resolve(vi.fn());
+    });
+
+    await renderWorkspaceApp();
+    await user.click(screen.getByRole("button", { name: "Background Jobs" }));
+
+    const initialPipeline = within(screen.getByRole("region", { name: "Workflow pipeline" }));
+    expect(initialPipeline.getAllByText("0").length).toBeGreaterThan(0);
+    if (!jobListener.handler) {
+      throw new Error("Job event listener was not registered.");
+    }
+
+    act(() => {
+      jobListener.handler?.({
+        job_id: "embedding-index:1:local-fastembed:intfloat__multilingual-e5-small",
+        item_id: "embedding-index:1:repo:42",
+        kind: "embedding_index",
+        status: "running",
+        stage: "embedding_writing_index",
+        title: "Vector index",
+        message: "Writing vector index for vercel/next.js",
+        current: 219,
+        total: 707,
+        failed: 0,
+        target_type: "repository",
+        target_id: "42",
+        target_label: "vercel/next.js",
+        embedding_provider: "local-fastembed",
+        embedding_model: "intfloat/multilingual-e5-small",
+        error: null,
+        updated_at_ts: 1_776_852_000,
+      });
+    });
+
+    await waitFor(() => expect(apiMocks.getJobCenter).toHaveBeenCalledTimes(2));
+    const refreshedPipeline = within(screen.getByRole("region", { name: "Workflow pipeline" }));
+    expect(refreshedPipeline.getByText("Searchable")).toBeInTheDocument();
+    expect(refreshedPipeline.getByText("219")).toBeInTheDocument();
+    expect(refreshedPipeline.getByText("Waiting for vector index")).toBeInTheDocument();
+    expect(refreshedPipeline.getByText("487")).toBeInTheDocument();
+  });
+
   it("keeps polling job center while active jobs exist even without job events", async () => {
     apiMocks.hasTauriRuntime.mockReturnValue(true);
     apiMocks.getSettings.mockResolvedValue(connectedSettings);

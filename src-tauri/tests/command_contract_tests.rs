@@ -7,7 +7,7 @@ use startools_lib::commands::{
     retry_failed_jobs_payload_for_state, retry_job_items_payload_for_state,
     run_ai_finder_command_payload_for_state, save_settings_payload_for_state,
     save_settings_payload_with_storage_paths_and_local_embedding_data_dir,
-    start_embedding_index_build_job_payload_for_state,
+    semantic_search_payloads_for_state, start_embedding_index_build_job_payload_for_state,
     start_model_download_payload_with_installer_for_test, AiFinderCandidatePayload, AiFinderInput,
     AiFinderPayload, AiFinderReasonGroupPayload, AnalyzeRepositoryPayload, ChatTestPayload,
     DashboardPayload, JobCenterInput, LocalEmbeddingModelInstallProgressPayload,
@@ -549,7 +549,10 @@ async fn job_center_payload_includes_worker_summaries_and_failed_item_diagnostic
         worker["current_item"]["payload_json"],
         serde_json::json!({"repository_id": running_repo_id})
     );
-    assert_eq!(worker["current_item"]["result_json"], serde_json::Value::Null);
+    assert_eq!(
+        worker["current_item"]["result_json"],
+        serde_json::Value::Null
+    );
 
     assert_eq!(json["failed_items"].as_array().unwrap().len(), 1);
     assert_eq!(
@@ -963,7 +966,11 @@ async fn retry_job_items_requeues_selected_failed_items_only() {
     assert_eq!(payload.affected_count, 1);
     let items = db.job_items_for_job(&job_id).await.unwrap();
     assert_eq!(
-        items.iter().find(|item| item.id == selected_id).unwrap().status,
+        items
+            .iter()
+            .find(|item| item.id == selected_id)
+            .unwrap()
+            .status,
         JobStatus::Pending
     );
     assert_eq!(
@@ -4018,6 +4025,222 @@ async fn ai_finder_uses_active_ready_index_while_desired_index_is_rebuilding() {
 }
 
 #[tokio::test]
+async fn ai_finder_command_searches_mounted_account_without_account_db_current_account() {
+    let root = unique_temp_path("ai-finder-mounted-account-no-account-settings");
+
+    let controller_db = Db::controller_in_memory().await.unwrap();
+    controller_db
+        .upsert_settings(SettingsInput {
+            github_client_id: None,
+            github_client_secret: None,
+            github_token: None,
+            active_account_id: Some(124),
+            chat_provider: None,
+            chat_base_url: None,
+            chat_api_key: None,
+            chat_model: None,
+            embedding_provider: Some("openai-compatible".to_string()),
+            embedding_base_url: None,
+            embedding_api_key: Some("embedding-key".to_string()),
+            embedding_model: Some("text-embedding-3-small".to_string()),
+            active_embedding_provider: Some("openai-compatible".to_string()),
+            active_embedding_model: Some("text-embedding-3-small".to_string()),
+            input_price_per_million: None,
+            output_price_per_million: None,
+        })
+        .await
+        .unwrap();
+    let account_db = Db::in_memory().await.unwrap();
+    let mounted_account_id = 124;
+    let repository_id = account_db
+        .upsert_repository(sample_repository_input(
+            mounted_account_id,
+            402,
+            "mounted",
+            "react-admin",
+        ))
+        .await
+        .unwrap();
+    account_db
+        .upsert_repo_analysis(
+            repository_id,
+            &sample_output("React dashboard components", 90),
+        )
+        .await
+        .unwrap();
+    account_db
+        .upsert_repo_embedding_status(RepoEmbeddingStatusInput {
+            repo_id: repository_id,
+            embedding_provider: "openai-compatible".to_string(),
+            embedding_model: "text-embedding-3-small".to_string(),
+            embedding_dim: Some(1536),
+            embedding_text_hash: "hash-402".to_string(),
+            status: RepoEmbeddingStatusKind::Embedded,
+            error_message: None,
+        })
+        .await
+        .unwrap();
+    account_db
+        .upsert_vector_index_state(VectorIndexStateInput {
+            embedding_provider: "openai-compatible".to_string(),
+            embedding_model: "text-embedding-3-small".to_string(),
+            status: VectorIndexStatus::Ready,
+            total_repositories: 1,
+            indexed_repositories: 1,
+            last_error: None,
+        })
+        .await
+        .unwrap();
+    account_db
+        .upsert_embedding_index_job(EmbeddingIndexJobInput {
+            id: "embedding-index-openai-compatible-text-embedding-3-small".to_string(),
+            embedding_provider: "openai-compatible".to_string(),
+            embedding_model: "text-embedding-3-small".to_string(),
+            embedding_dim: Some(1536),
+            status: EmbeddingIndexJobStatus::Completed,
+            total_count: 1,
+            completed_count: 1,
+            failed_count: 0,
+            error_message: None,
+        })
+        .await
+        .unwrap();
+    let state = AppState::with_mounted_account(
+        controller_db.clone(),
+        root.join("controller.sqlite").to_string_lossy(),
+        MountedAccountState::new(
+            controller_db,
+            mounted_account_id,
+            account_db,
+            root.join("accounts/1000001/app.sqlite").to_string_lossy(),
+            root.join("accounts/1000001/vectors").to_string_lossy(),
+        ),
+    );
+
+    let payload = run_ai_finder_command_payload_for_state(
+        &state,
+        AiFinderInput {
+            query: "react dashboard".to_string(),
+            clarification_answer: None,
+            locale: Some("en".to_string()),
+        },
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(payload.search_mode, "semantic");
+    assert_eq!(payload.candidates.len(), 1);
+    assert_eq!(payload.candidates[0].full_name, "mounted/react-admin");
+
+    let _ = fs::remove_dir_all(root);
+}
+
+#[tokio::test]
+async fn semantic_search_command_uses_ai_finder_results_for_current_account() {
+    let root = unique_temp_path("semantic-search-ai-finder-results");
+
+    let controller_db = Db::controller_in_memory().await.unwrap();
+    controller_db
+        .upsert_settings(SettingsInput {
+            github_client_id: None,
+            github_client_secret: None,
+            github_token: None,
+            active_account_id: Some(124),
+            chat_provider: None,
+            chat_base_url: None,
+            chat_api_key: None,
+            chat_model: None,
+            embedding_provider: Some("openai-compatible".to_string()),
+            embedding_base_url: None,
+            embedding_api_key: Some("embedding-key".to_string()),
+            embedding_model: Some("text-embedding-3-small".to_string()),
+            active_embedding_provider: Some("openai-compatible".to_string()),
+            active_embedding_model: Some("text-embedding-3-small".to_string()),
+            input_price_per_million: None,
+            output_price_per_million: None,
+        })
+        .await
+        .unwrap();
+    let account_db = Db::in_memory().await.unwrap();
+    let mounted_account_id = 124;
+    let repository_id = account_db
+        .upsert_repository(sample_repository_input(
+            mounted_account_id,
+            405,
+            "mounted",
+            "searchable",
+        ))
+        .await
+        .unwrap();
+    account_db
+        .upsert_repo_analysis(
+            repository_id,
+            &sample_output("React dashboard search result", 90),
+        )
+        .await
+        .unwrap();
+    account_db
+        .upsert_repo_embedding_status(RepoEmbeddingStatusInput {
+            repo_id: repository_id,
+            embedding_provider: "openai-compatible".to_string(),
+            embedding_model: "text-embedding-3-small".to_string(),
+            embedding_dim: Some(1536),
+            embedding_text_hash: "hash-405".to_string(),
+            status: RepoEmbeddingStatusKind::Embedded,
+            error_message: None,
+        })
+        .await
+        .unwrap();
+    account_db
+        .upsert_vector_index_state(VectorIndexStateInput {
+            embedding_provider: "openai-compatible".to_string(),
+            embedding_model: "text-embedding-3-small".to_string(),
+            status: VectorIndexStatus::Ready,
+            total_repositories: 1,
+            indexed_repositories: 1,
+            last_error: None,
+        })
+        .await
+        .unwrap();
+    account_db
+        .upsert_embedding_index_job(EmbeddingIndexJobInput {
+            id: "embedding-index-openai-compatible-text-embedding-3-small".to_string(),
+            embedding_provider: "openai-compatible".to_string(),
+            embedding_model: "text-embedding-3-small".to_string(),
+            embedding_dim: Some(1536),
+            status: EmbeddingIndexJobStatus::Completed,
+            total_count: 1,
+            completed_count: 1,
+            failed_count: 0,
+            error_message: None,
+        })
+        .await
+        .unwrap();
+    let state = AppState::with_mounted_account(
+        controller_db.clone(),
+        root.join("controller.sqlite").to_string_lossy(),
+        MountedAccountState::new(
+            controller_db,
+            mounted_account_id,
+            account_db,
+            root.join("accounts/1000001/app.sqlite").to_string_lossy(),
+            root.join("accounts/1000001/vectors").to_string_lossy(),
+        ),
+    );
+
+    let results = semantic_search_payloads_for_state(&state, "react dashboard")
+        .await
+        .unwrap();
+
+    assert_eq!(results.len(), 1);
+    assert_eq!(results[0].entity_type, "repository");
+    assert_eq!(results[0].entity_id, repository_id);
+    assert_eq!(results[0].title, "mounted/searchable");
+
+    let _ = fs::remove_dir_all(root);
+}
+
+#[tokio::test]
 async fn ai_finder_rejects_completed_active_job_when_vector_index_is_not_ready() {
     let root = unique_temp_path("ai-finder-completed-active-job-missing-index");
 
@@ -4087,6 +4310,105 @@ async fn ai_finder_rejects_completed_active_job_when_vector_index_is_not_ready()
     .unwrap_err();
 
     assert!(error.to_string().contains("active_index_missing"));
+
+    let _ = fs::remove_dir_all(root);
+}
+
+#[tokio::test]
+async fn settings_payload_allows_search_while_active_vector_index_is_still_building() {
+    let root = unique_temp_path("settings-partial-active-index-search");
+
+    let account_db = Db::in_memory().await.unwrap();
+    let account_id = account_db.upsert_account("octo", "token").await.unwrap();
+    account_db
+        .upsert_settings(SettingsInput {
+            github_client_id: None,
+            github_client_secret: None,
+            github_token: Some("token".to_string()),
+            active_account_id: Some(account_id),
+            chat_provider: None,
+            chat_base_url: None,
+            chat_api_key: None,
+            chat_model: None,
+            embedding_provider: Some("openai-compatible".to_string()),
+            embedding_base_url: None,
+            embedding_api_key: Some("embedding-key".to_string()),
+            embedding_model: Some("text-embedding-3-small".to_string()),
+            active_embedding_provider: Some("openai-compatible".to_string()),
+            active_embedding_model: Some("text-embedding-3-small".to_string()),
+            input_price_per_million: None,
+            output_price_per_million: None,
+        })
+        .await
+        .unwrap();
+    let embedded_repo = account_db
+        .upsert_repository(sample_repository_input(account_id, 503, "octo", "embedded"))
+        .await
+        .unwrap();
+    account_db
+        .upsert_repo_analysis(embedded_repo, &sample_output("Indexed repository", 90))
+        .await
+        .unwrap();
+    let pending_repo = account_db
+        .upsert_repository(sample_repository_input(account_id, 504, "octo", "pending"))
+        .await
+        .unwrap();
+    account_db
+        .upsert_repo_analysis(pending_repo, &sample_output("Waiting for vector index", 88))
+        .await
+        .unwrap();
+    account_db
+        .upsert_repo_embedding_status(RepoEmbeddingStatusInput {
+            repo_id: embedded_repo,
+            embedding_provider: "openai-compatible".to_string(),
+            embedding_model: "text-embedding-3-small".to_string(),
+            embedding_dim: Some(1536),
+            embedding_text_hash: "hash-503".to_string(),
+            status: RepoEmbeddingStatusKind::Embedded,
+            error_message: None,
+        })
+        .await
+        .unwrap();
+    account_db
+        .upsert_vector_index_state(VectorIndexStateInput {
+            embedding_provider: "openai-compatible".to_string(),
+            embedding_model: "text-embedding-3-small".to_string(),
+            status: VectorIndexStatus::Rebuilding,
+            total_repositories: 2,
+            indexed_repositories: 1,
+            last_error: None,
+        })
+        .await
+        .unwrap();
+    account_db
+        .upsert_embedding_index_job(EmbeddingIndexJobInput {
+            id: "embedding-index-openai-compatible-text-embedding-3-small".to_string(),
+            embedding_provider: "openai-compatible".to_string(),
+            embedding_model: "text-embedding-3-small".to_string(),
+            embedding_dim: Some(1536),
+            status: EmbeddingIndexJobStatus::Running,
+            total_count: 2,
+            completed_count: 1,
+            failed_count: 0,
+            error_message: None,
+        })
+        .await
+        .unwrap();
+
+    let payload = load_settings_payload_with_storage_paths(
+        &account_db,
+        root.join("app.sqlite").to_string_lossy().as_ref(),
+        root.join("vectors").to_string_lossy().as_ref(),
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(payload.embedding_search.active_search_available, true);
+    assert_eq!(
+        payload.embedding_search.search_model.as_deref(),
+        Some("text-embedding-3-small")
+    );
+    assert_eq!(payload.embedding_search.search_unavailable_reason, None);
 
     let _ = fs::remove_dir_all(root);
 }
@@ -4171,6 +4493,104 @@ async fn settings_payload_recovers_ready_vector_index_for_completed_embedded_leg
     assert_eq!(vector_index.status, VectorIndexStatus::Ready);
     assert_eq!(vector_index.total_repositories, 1);
     assert_eq!(vector_index.indexed_repositories, 1);
+
+    let _ = fs::remove_dir_all(root);
+}
+
+#[tokio::test]
+async fn settings_payload_reports_embedding_dependency_counts_when_completed_job_counts_are_stale()
+{
+    let root = unique_temp_path("settings-stale-completed-embedding-counts");
+
+    let account_db = Db::in_memory().await.unwrap();
+    let account_id = account_db.upsert_account("octo", "token").await.unwrap();
+    account_db
+        .upsert_settings(SettingsInput {
+            github_client_id: None,
+            github_client_secret: None,
+            github_token: Some("token".to_string()),
+            active_account_id: Some(account_id),
+            chat_provider: None,
+            chat_base_url: None,
+            chat_api_key: None,
+            chat_model: None,
+            embedding_provider: Some("openai-compatible".to_string()),
+            embedding_base_url: None,
+            embedding_api_key: Some("embedding-key".to_string()),
+            embedding_model: Some("text-embedding-3-small".to_string()),
+            active_embedding_provider: Some("openai-compatible".to_string()),
+            active_embedding_model: Some("text-embedding-3-small".to_string()),
+            input_price_per_million: None,
+            output_price_per_million: None,
+        })
+        .await
+        .unwrap();
+    let embedded_repo = account_db
+        .upsert_repository(sample_repository_input(account_id, 501, "octo", "embedded"))
+        .await
+        .unwrap();
+    account_db
+        .upsert_repo_analysis(embedded_repo, &sample_output("Indexed repository", 90))
+        .await
+        .unwrap();
+    account_db
+        .upsert_repository(sample_repository_input(account_id, 502, "octo", "waiting"))
+        .await
+        .unwrap();
+    account_db
+        .upsert_repo_embedding_status(RepoEmbeddingStatusInput {
+            repo_id: embedded_repo,
+            embedding_provider: "openai-compatible".to_string(),
+            embedding_model: "text-embedding-3-small".to_string(),
+            embedding_dim: Some(1536),
+            embedding_text_hash: "hash-501".to_string(),
+            status: RepoEmbeddingStatusKind::Embedded,
+            error_message: None,
+        })
+        .await
+        .unwrap();
+    account_db
+        .upsert_vector_index_state(VectorIndexStateInput {
+            embedding_provider: "openai-compatible".to_string(),
+            embedding_model: "text-embedding-3-small".to_string(),
+            status: VectorIndexStatus::Ready,
+            total_repositories: 0,
+            indexed_repositories: 0,
+            last_error: None,
+        })
+        .await
+        .unwrap();
+    account_db
+        .upsert_embedding_index_job(EmbeddingIndexJobInput {
+            id: "embedding-index-openai-compatible-text-embedding-3-small".to_string(),
+            embedding_provider: "openai-compatible".to_string(),
+            embedding_model: "text-embedding-3-small".to_string(),
+            embedding_dim: Some(1536),
+            status: EmbeddingIndexJobStatus::Completed,
+            total_count: 0,
+            completed_count: 0,
+            failed_count: 0,
+            error_message: None,
+        })
+        .await
+        .unwrap();
+
+    let payload = load_settings_payload_with_storage_paths(
+        &account_db,
+        root.join("app.sqlite").to_string_lossy().as_ref(),
+        root.join("vectors").to_string_lossy().as_ref(),
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(payload.embedding_search.active_search_available, true);
+    assert_eq!(payload.embedding_search.active_index.total_repositories, 2);
+    assert_eq!(
+        payload.embedding_search.active_index.indexed_repositories,
+        1
+    );
+    assert_eq!(payload.vector_index.total_repositories, 2);
+    assert_eq!(payload.vector_index.indexed_repositories, 1);
 
     let _ = fs::remove_dir_all(root);
 }

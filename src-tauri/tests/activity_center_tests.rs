@@ -326,6 +326,112 @@ async fn activity_embedding_summary_does_not_report_uninstalled_active_model_as_
 }
 
 #[tokio::test]
+async fn activity_embedding_summary_reports_search_available_during_partial_index_build() {
+    let root = unique_temp_path("partial-active-index");
+    let local_embedding_data_dir = root.join("startools-data");
+    write_runtime_catalog(
+        &local_embedding_data_dir,
+        r#"{"models":[{"id":"intfloat/multilingual-e5-small","label":"Small","recommended":true}]}"#,
+    );
+    seed_installed_local_model(&local_embedding_data_dir, "intfloat/multilingual-e5-small");
+
+    let controller_db = Db::controller_in_memory().await.unwrap();
+    controller_db
+        .upsert_settings(SettingsInput {
+            github_client_id: None,
+            github_client_secret: None,
+            github_token: None,
+            active_account_id: None,
+            chat_provider: None,
+            chat_base_url: None,
+            chat_api_key: None,
+            chat_model: None,
+            embedding_provider: Some("local-fastembed".to_string()),
+            embedding_base_url: None,
+            embedding_api_key: None,
+            embedding_model: Some("intfloat/multilingual-e5-small".to_string()),
+            active_embedding_provider: Some("local-fastembed".to_string()),
+            active_embedding_model: Some("intfloat/multilingual-e5-small".to_string()),
+            input_price_per_million: None,
+            output_price_per_million: None,
+        })
+        .await
+        .unwrap();
+
+    let account_db = Db::in_memory().await.unwrap();
+    let account_id = account_db.upsert_account("octo", "token").await.unwrap();
+    let embedded_repo = account_db
+        .upsert_repository(test_repository_input(account_id, 221))
+        .await
+        .unwrap();
+    account_db
+        .upsert_repo_analysis(embedded_repo, &sample_output("indexed"))
+        .await
+        .unwrap();
+    let pending_repo = account_db
+        .upsert_repository(test_repository_input(account_id, 222))
+        .await
+        .unwrap();
+    account_db
+        .upsert_repo_analysis(pending_repo, &sample_output("pending"))
+        .await
+        .unwrap();
+    account_db
+        .upsert_repo_embedding_status(RepoEmbeddingStatusInput {
+            repo_id: embedded_repo,
+            embedding_provider: "local-fastembed".to_string(),
+            embedding_model: "intfloat/multilingual-e5-small".to_string(),
+            embedding_dim: Some(384),
+            embedding_text_hash: "hash-221".to_string(),
+            status: RepoEmbeddingStatusKind::Embedded,
+            error_message: None,
+        })
+        .await
+        .unwrap();
+    account_db
+        .upsert_vector_index_state(VectorIndexStateInput {
+            embedding_provider: "local-fastembed".to_string(),
+            embedding_model: "intfloat/multilingual-e5-small".to_string(),
+            status: VectorIndexStatus::Rebuilding,
+            total_repositories: 2,
+            indexed_repositories: 1,
+            last_error: None,
+        })
+        .await
+        .unwrap();
+    account_db
+        .upsert_embedding_index_job(EmbeddingIndexJobInput {
+            id: "embedding-index-local-fastembed-intfloat-multilingual-e5-small".to_string(),
+            embedding_provider: "local-fastembed".to_string(),
+            embedding_model: "intfloat/multilingual-e5-small".to_string(),
+            embedding_dim: Some(384),
+            status: EmbeddingIndexJobStatus::Running,
+            total_count: 2,
+            completed_count: 1,
+            failed_count: 0,
+            error_message: None,
+        })
+        .await
+        .unwrap();
+
+    let state = state_with_account(controller_db, account_db)
+        .with_local_embedding_data_dir(&local_embedding_data_dir);
+    let payload = load_activity_center_payload_for_state(&state)
+        .await
+        .unwrap();
+
+    let embedding = payload.embedding.unwrap();
+    assert_eq!(embedding.active_search_available, true);
+    assert_eq!(
+        embedding.search_model.as_deref(),
+        Some("intfloat/multilingual-e5-small")
+    );
+    assert_eq!(embedding.search_unavailable_reason, None);
+
+    let _ = fs::remove_dir_all(root);
+}
+
+#[tokio::test]
 async fn activity_center_keeps_vector_index_running_when_failed_repo_is_requeued() {
     let controller_db = Db::controller_in_memory().await.unwrap();
     controller_db

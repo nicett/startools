@@ -39,10 +39,7 @@ use crate::search::local_model_manager::{
     local_model_statuses_for_app_data_dir, supported_local_models_for_app_data_dir,
 };
 use crate::search::{
-    ai_finder::{
-        run_ai_finder_payload as run_rule_based_ai_finder_payload,
-        run_ai_finder_payload_with_vector_store,
-    },
+    ai_finder::run_ai_finder_payload_for_account,
     build_vector_store_from_embedding_model_with_local_embedding_data_dir,
     embedding_index_job::{
         start_or_resume_unified_embedding_index_job, unified_embedding_index_job_id,
@@ -684,14 +681,29 @@ async fn vector_index_payload_for_settings(
         .embedding_index_job_for_model(provider_ref, model_ref)
         .await?
     {
-        Some(job) => Ok(VectorIndexPayload {
-            status: job.status.as_str().to_string(),
-            embedding_provider: Some(job.embedding_provider),
-            embedding_model: Some(job.embedding_model),
-            indexed_repositories: job.completed_count,
-            total_repositories: job.total_count,
-            last_error: job.error_message,
-        }),
+        Some(job) => {
+            let (indexed_repositories, total_repositories) = if job.status.as_str() == "completed" {
+                let counts = db
+                    .embedding_dependency_counts(provider_ref, model_ref)
+                    .await?;
+                if counts.starred_total > 0 || counts.embedded_count > 0 {
+                    (counts.embedded_count, counts.starred_total)
+                } else {
+                    (job.completed_count, job.total_count)
+                }
+            } else {
+                (job.completed_count, job.total_count)
+            };
+
+            Ok(VectorIndexPayload {
+                status: job.status.as_str().to_string(),
+                embedding_provider: Some(job.embedding_provider),
+                embedding_model: Some(job.embedding_model),
+                indexed_repositories,
+                total_repositories,
+                last_error: job.error_message,
+            })
+        }
         None => Ok(VectorIndexPayload::missing(provider, model)),
     }
 }
@@ -746,7 +758,8 @@ async fn embedding_search_payload_for_settings(
         }
         _ => None,
     };
-    let active_index_ready = active_index_readiness.is_some_and(|state| state.is_strictly_ready());
+    let active_index_ready =
+        active_index_readiness.is_some_and(|state| state.is_search_available());
 
     let search_unavailable_reason = if active.is_none() {
         Some("no_active_embedding_model".to_string())
@@ -2208,6 +2221,7 @@ pub async fn run_ai_finder_command_payload_for_state(
     }
     run_ai_finder_command_payload(
         &account.db,
+        account.account_id,
         &account.vector_db_path,
         &state.local_embedding_data_dir(),
         settings,
@@ -2291,6 +2305,40 @@ pub async fn semantic_search_payloads(query: &str) -> AppResult<Vec<SearchResult
     }
 
     Ok(vec![])
+}
+
+pub async fn semantic_search_payloads_for_state(
+    state: &AppState,
+    query: &str,
+) -> AppResult<Vec<SearchResultPayload>> {
+    if query.trim().is_empty() {
+        return Ok(vec![]);
+    }
+
+    let finder = run_ai_finder_command_payload_for_state(
+        state,
+        AiFinderInput {
+            query: query.to_string(),
+            clarification_answer: None,
+            locale: None,
+        },
+    )
+    .await?;
+
+    Ok(finder
+        .candidates
+        .into_iter()
+        .map(|candidate| SearchResultPayload {
+            entity_type: "repository".to_string(),
+            entity_id: candidate.id,
+            title: candidate.full_name,
+            summary: candidate
+                .ai_summary_snippet
+                .unwrap_or(candidate.primary_reason),
+            match_source: "repo_analysis_summary".to_string(),
+            score: Some((candidate.score as f32 / 100.0).clamp(0.0, 1.0)),
+        })
+        .collect())
 }
 
 pub async fn save_settings_payload_with_storage_paths_and_local_embedding_data_dir(
@@ -2397,6 +2445,7 @@ async fn vector_store_from_active_settings(
 
 async fn run_ai_finder_command_payload(
     db: &Db,
+    account_id: i64,
     vector_db_path: &str,
     local_embedding_data_dir: &Path,
     settings: Option<AppSettings>,
@@ -2410,9 +2459,9 @@ async fn run_ai_finder_command_payload(
     .await?;
 
     if let Some(vector_store) = vector_store.as_ref() {
-        run_ai_finder_payload_with_vector_store(db, input, Some(vector_store.as_ref())).await
+        run_ai_finder_payload_for_account(db, account_id, input, Some(vector_store.as_ref())).await
     } else {
-        run_rule_based_ai_finder_payload(db, input).await
+        run_ai_finder_payload_for_account(db, account_id, input, None).await
     }
 }
 
@@ -3073,10 +3122,10 @@ pub async fn get_repository_detail(
 
 #[tauri::command]
 pub async fn semantic_search(
-    _state: State<'_, AppState>,
+    state: State<'_, AppState>,
     query: String,
 ) -> Result<Vec<SearchResultPayload>, CommandError> {
-    semantic_search_payloads(&query)
+    semantic_search_payloads_for_state(&state, &query)
         .await
         .map_err(|error| sanitize_command_error(error, "Failed to search repositories"))
 }

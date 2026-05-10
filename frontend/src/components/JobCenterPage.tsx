@@ -4,9 +4,10 @@ import { useTranslation } from "react-i18next";
 import { normalizeLocale } from "../i18n/locale";
 import { hasFailedJobItem } from "../lib/jobs";
 import type { JobCenterPageFilter as JobCenterPageFilterType } from "../types";
-import type { JobCenterDetail, JobCenterPayload } from "../types";
+import type { JobCenterDetail, JobCenterItem, JobCenterPayload } from "../types";
 import { JobFailurePanel } from "./JobFailurePanel";
 import { JobItemsTable } from "./JobItemsTable";
+import { JobPipelineSummary, type JobPipelineItem } from "./JobPipelineSummary";
 import { JobWorkerLane } from "./JobWorkerLane";
 
 export type JobCenterPageFilter = JobCenterPageFilterType;
@@ -40,6 +41,7 @@ export function JobCenterPage({
   const [selectedFailedItemIds, setSelectedFailedItemIds] = useState<string[]>([]);
   const workers = payload?.workers ?? [];
   const failedItems = useMemo(() => effectiveFailedItems(payload), [payload]);
+  const pipelineItems = useMemo(() => buildPipelineItems(payload?.items ?? [], t), [payload, t]);
   const canRetryFailedJobs = Boolean(onRetryFailedJobs) && hasRetryableFailures(payload);
 
   useEffect(() => {
@@ -61,6 +63,8 @@ export function JobCenterPage({
           value={payload.overview.completed_recent_count}
         />
       </dl>
+
+      <JobPipelineSummary ariaLabel={t("jobs.pipeline.title")} items={pipelineItems} />
 
       {workers.length > 0 ? (
         <div className="grid gap-3 xl:grid-cols-2">
@@ -116,6 +120,70 @@ export function JobCenterPage({
       />
     </section>
   );
+}
+
+function buildPipelineItems(
+  items: JobCenterItem[],
+  t: (key: string, values?: Record<string, string | number>) => string,
+): JobPipelineItem[] {
+  const analysisItems = items.filter((item) => item.kind === "repository_analysis");
+  const vectorItems = items.filter((item) => item.kind === "embedding_index");
+  const analysisWaiting = sumJobCounts(analysisItems, "pending_count");
+  const analyzing = sumJobCounts(analysisItems, "running_count");
+  const vectorWaiting = sumJobCounts(vectorItems, "pending_count");
+  const searchable = sumJobCounts(vectorItems, "succeeded_count");
+  const failed = sumFailures(analysisItems) + sumFailures(vectorItems);
+
+  return [
+    {
+      key: "analysis-waiting",
+      label: t("jobs.pipeline.analysisWaiting"),
+      value: analysisWaiting,
+      description: t("jobs.pipeline.analysisWaitingDescription"),
+      tone: "neutral",
+    },
+    {
+      key: "analyzing",
+      label: t("jobs.pipeline.analyzing"),
+      value: analyzing,
+      description: t("jobs.pipeline.analyzingDescription"),
+      tone: "blue",
+    },
+    {
+      key: "vector-waiting",
+      label: t("jobs.pipeline.vectorWaiting"),
+      value: vectorWaiting,
+      description: t("jobs.pipeline.vectorWaitingDescription"),
+      tone: "amber",
+    },
+    {
+      key: "searchable",
+      label: t("jobs.pipeline.searchable"),
+      value: searchable,
+      description: t("jobs.pipeline.searchableDescription"),
+      tone: "green",
+    },
+    {
+      key: "failed",
+      label: t("jobs.pipeline.failed"),
+      value: failed,
+      description: t("jobs.pipeline.failedDescription"),
+      tone: "red",
+    },
+  ];
+}
+
+function sumJobCounts(items: JobCenterItem[], key: keyof Pick<JobCenterItem, "pending_count" | "running_count" | "succeeded_count" | "failed_count">) {
+  return items.reduce((total, item) => total + item[key], 0);
+}
+
+function sumFailures(items: JobCenterItem[]) {
+  return items.reduce((total, item) => {
+    if (item.failed_count > 0) {
+      return total + item.failed_count;
+    }
+    return total + item.details.filter((detail) => detail.status === "failed").length;
+  }, 0);
 }
 
 function effectiveFailedItems(payload: JobCenterPayload | null): JobCenterDetail[] {

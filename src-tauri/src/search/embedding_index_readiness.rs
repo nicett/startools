@@ -10,12 +10,17 @@ use crate::{
 pub struct EmbeddingIndexReadiness {
     pub job_completed: bool,
     pub has_pending_or_running_items: bool,
+    pub embedded_count: i64,
     pub ready_to_index_count: i64,
     pub starred_total: i64,
     pub vector_index_status: Option<VectorIndexStatus>,
 }
 
 impl EmbeddingIndexReadiness {
+    pub fn is_search_available(self) -> bool {
+        self.embedded_count > 0 || self.is_strictly_ready()
+    }
+
     pub fn is_strictly_ready(self) -> bool {
         self.job_completed
             && !self.has_pending_or_running_items
@@ -87,6 +92,7 @@ pub async fn embedding_index_readiness(
     Ok(EmbeddingIndexReadiness {
         job_completed,
         has_pending_or_running_items,
+        embedded_count: counts.embedded_count,
         ready_to_index_count: counts.ready_to_index_count,
         starred_total: counts.starred_total,
         vector_index_status,
