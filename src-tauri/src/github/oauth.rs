@@ -47,7 +47,7 @@ impl GitHubOAuthClient {
         url.query_pairs_mut()
             .append_pair("client_id", &self.client_id)
             .append_pair("redirect_uri", &self.redirect_uri)
-            .append_pair("scope", "read:user user:email repo")
+            .append_pair("scope", "read:user user:email")
             .append_pair("state", state)
             .append_pair("code_challenge", code_challenge)
             .append_pair("code_challenge_method", "S256");

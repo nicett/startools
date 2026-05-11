@@ -200,9 +200,12 @@ async fn should_request_startup_sync(state: &AppState) -> bool {
 }
 
 fn settings_ready_for_repository_work(settings: &AppSettings) -> bool {
-    let chat_ready = non_empty(settings.chat_provider.as_deref()).is_some()
-        && non_empty(settings.chat_api_key.as_deref()).is_some()
-        && non_empty(settings.chat_model.as_deref()).is_some();
+    let Some(chat_provider) = non_empty(settings.chat_provider.as_deref()) else {
+        return false;
+    };
+    let chat_model_ready = non_empty(settings.chat_model.as_deref()).is_some();
+    let chat_credentials_ready =
+        chat_provider == "ollama" || non_empty(settings.chat_api_key.as_deref()).is_some();
     let Some(embedding_provider) = non_empty(settings.embedding_provider.as_deref()) else {
         return false;
     };
@@ -210,7 +213,10 @@ fn settings_ready_for_repository_work(settings: &AppSettings) -> bool {
     let embedding_credentials_ready = embedding_provider == "local-fastembed"
         || non_empty(settings.embedding_api_key.as_deref()).is_some();
 
-    chat_ready && embedding_model_ready && embedding_credentials_ready
+    chat_model_ready
+        && chat_credentials_ready
+        && embedding_model_ready
+        && embedding_credentials_ready
 }
 
 fn non_empty(value: Option<&str>) -> Option<&str> {
@@ -274,5 +280,29 @@ mod tests {
             ..base
         };
         assert!(settings_ready_for_repository_work(&configured));
+    }
+
+    #[test]
+    fn startup_sync_allows_ollama_chat_without_api_key() {
+        let settings = AppSettings {
+            github_client_id: None,
+            github_client_secret: None,
+            github_token: Some("token".to_string()),
+            active_account_id: Some(1),
+            chat_provider: Some("ollama".to_string()),
+            chat_base_url: Some("http://localhost:11434".to_string()),
+            chat_api_key: None,
+            chat_model: Some("qwen3.6:27b".to_string()),
+            embedding_provider: Some("local-fastembed".to_string()),
+            embedding_base_url: None,
+            embedding_api_key: None,
+            embedding_model: Some("intfloat/multilingual-e5-small".to_string()),
+            active_embedding_provider: None,
+            active_embedding_model: None,
+            input_price_per_million: None,
+            output_price_per_million: None,
+        };
+
+        assert!(settings_ready_for_repository_work(&settings));
     }
 }

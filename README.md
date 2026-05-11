@@ -15,6 +15,41 @@ Requirements:
 - Windows WebView2 Runtime for Tauri desktop development
 - Visual Studio C++ Build Tools on Windows
 
+## GitHub OAuth Setup
+
+StarTools signs in through a GitHub OAuth App.
+
+Create a GitHub OAuth App with this callback URL:
+
+```text
+http://127.0.0.1:38081/github/oauth/callback
+```
+
+For local development, you can either enter the OAuth client ID and client secret in Settings, or embed them at build time:
+
+```powershell
+$env:STARTOOLS_GITHUB_CLIENT_ID='your-client-id'
+$env:STARTOOLS_GITHUB_CLIENT_SECRET='your-client-secret'
+npm run dev
+```
+
+Embedded OAuth credentials take precedence over locally saved Settings values. StarTools requests `read:user user:email` by default. It does not request the broad `repo` scope.
+
+## Ollama Setup
+
+To use a local Ollama chat model:
+
+1. Install and start Ollama.
+2. Pull a chat model, for example:
+
+```powershell
+ollama pull qwen3.6:27b
+```
+
+3. In Settings, choose `Ollama` as the chat provider.
+4. Leave the API key blank.
+5. Use `http://localhost:11434` as the base URL, or leave it blank to use that default.
+
 Install frontend dependencies:
 
 ```powershell
@@ -30,6 +65,7 @@ npm run dev
 Run frontend checks:
 
 ```powershell
+npm --prefix frontend ci
 npm --prefix frontend test
 npm --prefix frontend run build
 ```
@@ -37,8 +73,21 @@ npm --prefix frontend run build
 Run Rust checks:
 
 ```powershell
+cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
 cargo test --manifest-path src-tauri/Cargo.toml
 cargo check --manifest-path src-tauri/Cargo.toml
+```
+
+Run the full local verification set:
+
+```powershell
+npm --prefix frontend ci
+npm --prefix frontend run test
+npm --prefix frontend run build
+cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
+cargo test --manifest-path src-tauri/Cargo.toml
+npm --prefix frontend audit --audit-level=moderate
+git diff --check
 ```
 
 On Windows, if MSVC `link.exe` fails with PDB/debug-info corruption during tests, rerun Rust verification with debug info disabled:

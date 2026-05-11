@@ -1,10 +1,10 @@
 [package]
 name = "startools"
 version = "0.1.0"
-description = "StarTools"
+description = "Tauri desktop app for managing GitHub Stars with AI analysis and semantic search"
 authors = ["nicett"]
-license = ""
-repository = ""
+license = "MIT"
+repository = "https://github.com/nicett/startools"
 default-run = "startools"
 edition = "2021"
 

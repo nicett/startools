@@ -1,4 +1,12 @@
 {
+  "name": "startools",
+  "version": "0.1.0",
+  "private": true,
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/nicett/startools.git"
+  },
   "scripts": {
     "dev": "npm --prefix frontend exec tauri -- dev --config src-tauri/tauri.conf.json",
     "build": "npm --prefix frontend exec tauri -- build --config src-tauri/tauri.conf.json",

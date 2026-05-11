@@ -15,6 +15,41 @@ StarTools 是一个基于 Tauri 的桌面应用，用于管理 GitHub Stars，�
 - Tauri 桌面开发所需的 Windows WebView2 Runtime
 - Windows 上需要 Visual Studio C++ Build Tools
 
+## GitHub OAuth 配置
+
+StarTools 通过 GitHub OAuth App 登录。
+
+创建 GitHub OAuth App 时，callback URL 设置为：
+
+```text
+http://127.0.0.1:38081/github/oauth/callback
+```
+
+本地开发时，可以在设置页填写 OAuth client ID 和 client secret，也可以在构建时通过环境变量内置：
+
+```powershell
+$env:STARTOOLS_GITHUB_CLIENT_ID='your-client-id'
+$env:STARTOOLS_GITHUB_CLIENT_SECRET='your-client-secret'
+npm run dev
+```
+
+内置 OAuth 凭据优先级高于本地设置页保存的值。StarTools 默认请求 `read:user user:email` 权限，不请求较宽泛的 `repo` 权限。
+
+## Ollama 配置
+
+使用本地 Ollama 聊天模型：
+
+1. 安装并启动 Ollama。
+2. 拉取聊天模型，例如：
+
+```powershell
+ollama pull qwen3.6:27b
+```
+
+3. 在设置页选择 `Ollama` 作为聊天提供商。
+4. API Key 留空。
+5. Base URL 可以填写 `http://localhost:11434`，也可以留空使用该默认值。
+
 安装前端依赖：
 
 ```powershell
@@ -30,6 +65,7 @@ npm run dev
 运行前端检查：
 
 ```powershell
+npm --prefix frontend ci
 npm --prefix frontend test
 npm --prefix frontend run build
 ```
@@ -37,8 +73,21 @@ npm --prefix frontend run build
 运行 Rust 检查：
 
 ```powershell
+cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
 cargo test --manifest-path src-tauri/Cargo.toml
 cargo check --manifest-path src-tauri/Cargo.toml
+```
+
+运行完整本地验证：
+
+```powershell
+npm --prefix frontend ci
+npm --prefix frontend run test
+npm --prefix frontend run build
+cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
+cargo test --manifest-path src-tauri/Cargo.toml
+npm --prefix frontend audit --audit-level=moderate
+git diff --check
 ```
 
 如果 Windows 上测试时遇到 MSVC `link.exe` 的 PDB/debug-info 损坏问题，可以关闭调试信息后重新运行：

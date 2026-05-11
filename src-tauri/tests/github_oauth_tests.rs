@@ -23,7 +23,7 @@ fn authorize_url_includes_pkce_state_redirect_and_scope() {
     assert!(pairs.contains(&("state".to_string(), "state-123".to_string())));
     assert!(pairs.contains(&("code_challenge".to_string(), "challenge-456".to_string())));
     assert!(pairs.contains(&("code_challenge_method".to_string(), "S256".to_string())));
-    assert!(pairs.contains(&("scope".to_string(), "read:user user:email repo".to_string())));
+    assert!(pairs.contains(&("scope".to_string(), "read:user user:email".to_string())));
 }
 
 #[test]
