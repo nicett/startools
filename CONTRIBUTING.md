@@ -52,3 +52,17 @@ git diff --check
 ## Commit Hygiene
 
 Keep commits focused. Do not commit generated build output, local app data, vector indexes, `.env` files, or dependency directories.
+
+## Maintainer Release Flow
+
+GitHub Releases are created from version tags:
+
+```powershell
+git tag v0.1.0
+git push origin v0.1.0
+```
+
+The release workflow builds the Windows installer and uploads the generated artifact. To embed OAuth credentials in official builds, configure these repository secrets before creating the tag:
+
+- `STARTOOLS_GITHUB_CLIENT_ID`
+- `STARTOOLS_GITHUB_CLIENT_SECRET`
