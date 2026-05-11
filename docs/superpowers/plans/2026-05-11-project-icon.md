@@ -18,6 +18,8 @@
 - [x] Copy the selected first generated image to `src-tauri/icons/app-icon-source.png`.
 - [x] Run Tauri icon generation into `src-tauri/icons/`.
 - [x] Remove generated Android/iOS mobile icon directories because the project is desktop-only.
+- [x] Add `src-tauri/icons/app-icon-desktop-source.png` as the transparent desktop/taskbar source.
+- [x] Regenerate Tauri desktop assets from the transparent source.
 
 ### Task 2: Wire Icon Into App and Docs
 
@@ -29,6 +31,7 @@
 - [x] Reference generated desktop icon assets in Tauri config.
 - [x] Add the icon preview to the English README.
 - [x] Add the icon preview to the Chinese README.
+- [x] Keep README previews on the full brand source while desktop icons use transparent assets.
 
 ### Task 3: Verify and Commit
 

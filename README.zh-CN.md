@@ -1,7 +1,7 @@
 # StarTools
 
 <p align="center">
-  <img src="src-tauri/icons/icon.png" alt="StarTools logo" width="128" height="128">
+  <img src="src-tauri/icons/app-icon-source.png" alt="StarTools logo" width="128" height="128">
 </p>
 
 StarTools 是一个基于 Tauri 的桌面应用，用于把 GitHub Stars 变成可 AI 搜索的个人仓库资料库。

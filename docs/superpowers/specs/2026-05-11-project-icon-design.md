@@ -12,10 +12,16 @@ The star communicates GitHub Stars. The connected nodes communicate AI analysis,
 
 ## Assets
 
-The selected source image is stored as:
+The selected brand source image with the dark rounded-square background is stored as:
 
 ```text
 src-tauri/icons/app-icon-source.png
+```
+
+The transparent desktop/taskbar source image is stored as:
+
+```text
+src-tauri/icons/app-icon-desktop-source.png
 ```
 
 Tauri-generated desktop assets are stored in:
@@ -24,7 +30,7 @@ Tauri-generated desktop assets are stored in:
 src-tauri/icons/
 ```
 
-Generated Android and iOS mobile assets were intentionally removed because StarTools is currently packaged as a desktop app.
+Generated Android and iOS mobile assets were intentionally removed because StarTools is currently packaged as a desktop app. README pages use the brand source image; Tauri desktop icons use the transparent desktop source image.
 
 ## Verification
 
