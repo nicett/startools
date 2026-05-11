@@ -1,5 +1,9 @@
 # StarTools
 
+<p align="center">
+  <img src="src-tauri/icons/icon.png" alt="StarTools logo" width="128" height="128">
+</p>
+
 StarTools 是一个基于 Tauri 的桌面应用，用于管理 GitHub Stars，并提供 AI 仓库分析、后台任务处理与语义搜索能力。
 
 应用必须先通过 GitHub 登录，才能进入项目工作区。应用使用 SQLite 保存 GitHub 仓库元数据和 AI 分析结果。向量搜索数据被视为可重建缓存：每个 embedding 模型都有独立的 LanceDB 索引版本，当前激活的 embedding 模型决定 AI 搜索实际使用哪个索引。

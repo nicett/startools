@@ -1,5 +1,9 @@
 # StarTools
 
+<p align="center">
+  <img src="src-tauri/icons/icon.png" alt="StarTools logo" width="128" height="128">
+</p>
+
 StarTools is a Tauri desktop app for managing GitHub Stars with AI-assisted repository analysis, background processing, and semantic search.
 
 The app requires GitHub sign-in before the project workspace is available. It stores GitHub repository metadata and AI analysis results in SQLite. Vector search data is treated as a rebuildable cache: each embedding model has its own LanceDB index version, and the active embedding model determines which index AI Search actually uses.
