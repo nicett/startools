@@ -15,6 +15,9 @@ use crate::search::lancedb_store::{
 };
 use crate::search::local_embedding_runtime::local_embedding_cache_dir;
 
+type RuntimeSlot = Arc<Mutex<Option<TextEmbedding>>>;
+type RuntimeSlots = Mutex<HashMap<String, RuntimeSlot>>;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LocalEmbeddingProvider {
     FastEmbed,
@@ -95,9 +98,8 @@ pub fn is_supported_fastembed_model(model: &str) -> bool {
     resolve_fastembed_model(model).is_ok()
 }
 
-fn shared_runtime_slot(model_name: &str) -> Arc<Mutex<Option<TextEmbedding>>> {
-    static RUNTIME_SLOTS: OnceLock<Mutex<HashMap<String, Arc<Mutex<Option<TextEmbedding>>>>>> =
-        OnceLock::new();
+fn shared_runtime_slot(model_name: &str) -> RuntimeSlot {
+    static RUNTIME_SLOTS: OnceLock<RuntimeSlots> = OnceLock::new();
 
     let cache = RUNTIME_SLOTS.get_or_init(|| Mutex::new(HashMap::new()));
     let mut cache = cache.lock().expect("fastembed runtime cache lock");
@@ -476,6 +478,7 @@ fn normalize_lancedb_distance(distance: f32) -> Option<f32> {
 }
 
 #[cfg(test)]
+#[allow(clippy::items_after_test_module)]
 mod tests {
     use super::*;
 

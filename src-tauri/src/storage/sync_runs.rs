@@ -8,6 +8,22 @@ use crate::error::{AppError, AppResult};
 
 use super::Db;
 
+type SyncRunRowTuple = (
+    i64,
+    String,
+    String,
+    String,
+    i64,
+    i64,
+    i64,
+    i64,
+    i64,
+    i64,
+    Option<String>,
+    i64,
+    Option<i64>,
+);
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SyncTriggerSource {
     Startup,
@@ -219,6 +235,7 @@ impl Db {
         Ok(result.last_insert_rowid())
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub async fn update_sync_run_progress(
         &self,
         run_id: i64,
@@ -281,6 +298,7 @@ impl Db {
         Ok(())
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub async fn finish_sync_run_success(
         &self,
         run_id: i64,
@@ -553,24 +571,7 @@ async fn load_sync_run_rows_with_clause(
         LIMIT ?1"#
     };
 
-    let query = sqlx::query_as::<
-        _,
-        (
-            i64,
-            String,
-            String,
-            String,
-            i64,
-            i64,
-            i64,
-            i64,
-            i64,
-            i64,
-            Option<String>,
-            i64,
-            Option<i64>,
-        ),
-    >(query);
+    let query = sqlx::query_as::<_, SyncRunRowTuple>(query);
 
     let rows = if let Some(account_id) = account_id {
         query
@@ -586,23 +587,7 @@ async fn load_sync_run_rows_with_clause(
     map_sync_run_rows(rows)
 }
 
-fn map_sync_run_rows(
-    rows: Vec<(
-        i64,
-        String,
-        String,
-        String,
-        i64,
-        i64,
-        i64,
-        i64,
-        i64,
-        i64,
-        Option<String>,
-        i64,
-        Option<i64>,
-    )>,
-) -> AppResult<Vec<SyncRunRow>> {
+fn map_sync_run_rows(rows: Vec<SyncRunRowTuple>) -> AppResult<Vec<SyncRunRow>> {
     rows.into_iter()
         .map(
             |(

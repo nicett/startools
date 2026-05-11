@@ -259,6 +259,78 @@ test("renders human-readable job stages for active details", () => {
   expect(screen.queryByText("analysis_running_llm")).not.toBeInTheDocument();
 });
 
+test("renders recent job events in expanded job details", async () => {
+  const user = userEvent.setup();
+  const payload = {
+    overview: {
+      running_count: 1,
+      failed_count: 0,
+      completed_recent_count: 0,
+    },
+    workers: [],
+    failed_items: [],
+    items: [
+      {
+        job_id: "repository-analysis:1",
+        kind: "repository_analysis",
+        status: "running",
+        stage: "analysis_running_llm",
+        title: "Repository analysis",
+        message: "Analyzing repositories",
+        progress: { completed: 9, total: 707, label: "9 / 707" },
+        succeeded_count: 9,
+        pending_count: 697,
+        running_count: 1,
+        failed_count: 0,
+        details: [],
+        events: [
+          {
+            id: 1,
+            job_id: "repository-analysis:1",
+            item_id: "repository-analysis:1:repo:489",
+            kind: "repository_analysis",
+            status: "running",
+            stage: "analysis_running_llm",
+            message: "octo/current-repo is being analyzed by the LLM",
+            current_count: 9,
+            total_count: 707,
+            error: null,
+            created_at_ts: 1_776_506_400,
+          },
+          {
+            id: 2,
+            job_id: "repository-analysis:1",
+            item_id: "repository-analysis:1:repo:489",
+            kind: "repository_analysis",
+            status: "failed",
+            stage: "analysis_failed",
+            message: "octo/current-repo timed out",
+            current_count: 9,
+            total_count: 707,
+            error: "repository analysis timed out after 300 seconds",
+            created_at_ts: 1_776_506_700,
+          },
+        ],
+        error: null,
+        updated_at_ts: 1_776_506_400,
+      },
+    ],
+  } as unknown as JobCenterPayload;
+
+  render(<JobCenterPage filter="running" payload={payload} onFilterChange={() => undefined} />);
+
+  await user.click(screen.getByRole("button", { name: "Expand" }));
+
+  expect(screen.getByText("Event history")).toBeInTheDocument();
+  expect(screen.getAllByText("Running LLM analysis").length).toBeGreaterThanOrEqual(2);
+  expect(screen.getByText("octo/current-repo is being analyzed by the LLM")).toBeInTheDocument();
+  expect(screen.getByText("octo/current-repo timed out")).toBeInTheDocument();
+  expect(screen.getByText("octo/current-repo timed out").compareDocumentPosition(
+    screen.getByText("octo/current-repo is being analyzed by the LLM"),
+  )).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+  expect(screen.getAllByText("9 / 707").length).toBeGreaterThanOrEqual(1);
+});
+
 test("renders worker lanes with current repository and localized stage", () => {
   const payload = {
     overview: {

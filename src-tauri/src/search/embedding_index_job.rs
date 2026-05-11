@@ -26,8 +26,8 @@ pub fn embedding_index_job_id(provider: &str, model: &str) -> String {
 pub fn unified_embedding_index_job_id(account_id: i64, provider: &str, model: &str) -> String {
     format!(
         "embedding-index:{account_id}:{}:{}",
-        provider.trim().replace('/', "__").replace('\\', "__"),
-        model.trim().replace('/', "__").replace('\\', "__")
+        provider.trim().replace(['/', '\\'], "__"),
+        model.trim().replace(['/', '\\'], "__")
     )
 }
 

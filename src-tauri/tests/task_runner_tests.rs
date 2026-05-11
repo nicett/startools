@@ -16,10 +16,12 @@ use startools_lib::storage::{
     Db, JobInput, JobItemInput, JobKind, JobStatus, RepositoryInput, SettingsInput,
 };
 use startools_lib::tasks::runner::{
-    recover_repository_job_items, run_next_repository_analysis_job_item, run_next_vector_index_job,
+    recover_repository_job_items, run_next_repository_analysis_job_item,
+    run_next_repository_analysis_job_item_with_timeout, run_next_vector_index_job,
     RepositoryMetadataRefresher,
 };
 use std::sync::{Arc, Mutex};
+use tokio::time::Duration;
 
 fn sample_repository_input(account_id: i64, github_id: i64) -> RepositoryInput {
     RepositoryInput {
@@ -130,6 +132,31 @@ impl RepoAnalyzer for FailingAnalyzer {
         _input: RepoAnalysisInput,
     ) -> AppResult<AiResponse<RepoAnalysisOutput>> {
         Err(AppError::Ai(self.message.to_string()))
+    }
+}
+
+struct HangingAnalyzer;
+
+#[async_trait]
+impl RepoAnalyzer for HangingAnalyzer {
+    fn provider(&self) -> &str {
+        "mock"
+    }
+
+    fn model(&self) -> &str {
+        "mock"
+    }
+
+    async fn analyze_repo(
+        &self,
+        _input: RepoAnalysisInput,
+    ) -> AppResult<AiResponse<RepoAnalysisOutput>> {
+        tokio::time::sleep(Duration::from_secs(60)).await;
+        Ok(AiResponse {
+            output: sample_output("Late result", 50),
+            usage: None,
+            raw_usage_json: None,
+        })
     }
 }
 
@@ -375,6 +402,104 @@ async fn repository_analysis_job_item_emits_repository_analysis_job_events() {
         .iter()
         .any(|event| event.stage == "analysis_running_llm"));
     assert!(events.iter().any(|event| event.stage == "analysis_ready"));
+}
+
+#[tokio::test]
+async fn repository_analysis_job_item_persists_repository_analysis_job_events() {
+    let db = Db::in_memory().await.unwrap();
+    let repository_id = seed_repo(&db, 245).await;
+    startools_lib::tasks::repository_analysis_job::ensure_repository_analysis_job_item(
+        &db,
+        1,
+        repository_id,
+    )
+    .await
+    .unwrap();
+
+    let ran = run_next_repository_analysis_job_item(
+        &db,
+        &db,
+        Some(&MockAnalyzer),
+        None,
+        Arc::new(NoopActivityEventSink),
+        Arc::new(NoopJobEventSink),
+    )
+    .await
+    .unwrap();
+
+    assert!(ran);
+    let events = db
+        .job_events_for_job("repository-analysis:1", 50)
+        .await
+        .unwrap();
+    assert_eq!(events.len(), 2);
+    assert_eq!(events[0].stage, "analysis_running_llm");
+    assert_eq!(events[0].status, JobStatus::Running);
+    assert_eq!(events[1].stage, "analysis_ready");
+    assert_eq!(events[1].status, JobStatus::Succeeded);
+}
+
+#[tokio::test]
+async fn repository_analysis_timeout_marks_item_failed_and_releases_queue() {
+    let db = Db::in_memory().await.unwrap();
+    let repository_id = seed_repo(&db, 246).await;
+    startools_lib::tasks::repository_analysis_job::ensure_repository_analysis_job_item(
+        &db,
+        1,
+        repository_id,
+    )
+    .await
+    .unwrap();
+
+    let ran = run_next_repository_analysis_job_item_with_timeout(
+        &db,
+        &db,
+        Some(&HangingAnalyzer),
+        None,
+        Arc::new(NoopActivityEventSink),
+        Arc::new(NoopJobEventSink),
+        Duration::from_millis(10),
+    )
+    .await
+    .unwrap();
+
+    assert!(ran);
+    let items = db.job_items_for_job("repository-analysis:1").await.unwrap();
+    assert_eq!(items[0].status, JobStatus::Failed);
+    assert_eq!(items[0].stage, "analysis_failed");
+    assert!(items[0]
+        .error_message
+        .as_deref()
+        .unwrap()
+        .contains("timed out"));
+    assert!(items[0]
+        .error_message
+        .as_deref()
+        .unwrap()
+        .contains("tauri-apps/tauri"));
+    assert!(items[0]
+        .error_message
+        .as_deref()
+        .unwrap()
+        .contains("mock/mock"));
+    let events = db
+        .job_events_for_job("repository-analysis:1", 50)
+        .await
+        .unwrap();
+    let failed_event = events
+        .iter()
+        .find(|event| event.stage == "analysis_failed" && event.status == JobStatus::Failed)
+        .expect("failed event");
+    assert!(failed_event
+        .message
+        .as_deref()
+        .unwrap()
+        .contains("tauri-apps/tauri"));
+    assert!(failed_event
+        .error_message
+        .as_deref()
+        .unwrap()
+        .contains("mock/mock"));
 }
 
 #[tokio::test]

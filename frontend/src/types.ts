@@ -115,8 +115,23 @@ export interface JobCenterItem {
   running_count: number;
   failed_count: number;
   details: JobCenterDetail[];
+  events?: JobCenterEvent[];
   error: string | null;
   updated_at_ts: number;
+}
+
+export interface JobCenterEvent {
+  id: number;
+  job_id: string;
+  item_id: string | null;
+  kind: JobKind;
+  status: JobStatus;
+  stage: string;
+  message: string | null;
+  current_count: number | null;
+  total_count: number | null;
+  error: string | null;
+  created_at_ts: number;
 }
 
 export interface JobCenterDetail {

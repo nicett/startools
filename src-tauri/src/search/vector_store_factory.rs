@@ -96,12 +96,11 @@ pub async fn build_vector_store_from_settings_with_local_embedding_data_dir(
             return Ok(None);
         }
         let cache_dir = local_embedding_cache_dir_from_data_dir(local_embedding_data_dir);
-        let installed =
-            local_model_statuses_for_app_data_dir(&local_embedding_data_dir, &cache_dir)
-                .await?
-                .into_iter()
-                .find(|status| status.id == model)
-                .is_some_and(|status| status.installed);
+        let installed = local_model_statuses_for_app_data_dir(local_embedding_data_dir, &cache_dir)
+            .await?
+            .into_iter()
+            .find(|status| status.id == model)
+            .is_some_and(|status| status.installed);
         if !installed {
             return Ok(None);
         }

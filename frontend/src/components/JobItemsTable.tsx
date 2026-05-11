@@ -120,7 +120,7 @@ export function JobItemsTable({
                 {expanded ? (
                   <tr>
                     <td className="border-b bg-muted/20 px-3 py-3" colSpan={8}>
-                      <ExpandedJob item={item} />
+                      <ExpandedJob currentLocale={currentLocale} item={item} />
                     </td>
                   </tr>
                 ) : null}
@@ -133,8 +133,11 @@ export function JobItemsTable({
   );
 }
 
-function ExpandedJob({ item }: { item: JobCenterItem }) {
+function ExpandedJob({ currentLocale, item }: { currentLocale: AppLocale; item: JobCenterItem }) {
   const { t } = useTranslation();
+  const events = [...(item.events ?? [])].sort(
+    (left, right) => right.created_at_ts - left.created_at_ts || right.id - left.id,
+  );
   return (
     <div className="grid gap-3">
       <div className="grid gap-1 text-xs text-muted-foreground">
@@ -145,6 +148,38 @@ function ExpandedJob({ item }: { item: JobCenterItem }) {
           <span className="font-medium text-foreground">{t("jobs.rawStage")}:</span> {item.stage}
         </div>
       </div>
+      {events.length > 0 ? (
+        <div className="grid gap-2">
+          <div className="text-xs font-medium uppercase text-muted-foreground">
+            {t("jobs.recentEvents")}
+          </div>
+          <div className="grid gap-2">
+            {events.map((event) => (
+              <div className="rounded-md border bg-background px-3 py-2 text-xs" key={event.id}>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="font-medium text-foreground">
+                    {t(jobStageLabelKey(event.stage), { defaultValue: event.stage })}
+                  </span>
+                  <span className="text-muted-foreground">
+                    {formatUnixTimestamp(event.created_at_ts, currentLocale)}
+                  </span>
+                </div>
+                <div className="mt-1 flex flex-wrap items-center gap-2 text-muted-foreground">
+                  <span>{statusLabel(event.status, t)}</span>
+                  {event.current_count !== null && event.total_count !== null ? (
+                    <span>
+                      {event.current_count} / {event.total_count}
+                    </span>
+                  ) : null}
+                  {event.item_id ? <span>{event.item_id}</span> : null}
+                </div>
+                {event.message ? <div className="mt-1 text-foreground">{event.message}</div> : null}
+                {event.error ? <div className="mt-1 text-destructive">{event.error}</div> : null}
+              </div>
+            ))}
+          </div>
+        </div>
+      ) : null}
       {item.details.length > 0 ? (
         <div className="grid gap-2">
           <div className="text-xs font-medium uppercase text-muted-foreground">

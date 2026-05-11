@@ -336,6 +336,7 @@ export const resources = {
         chatProvider: "Chat provider",
         chatModel: "Chat model",
         openAiCompatible: "OpenAI-compatible API",
+        ollama: "Ollama",
         anthropic: "Anthropic",
         chatBaseUrl: "Chat base URL",
         chatApiKey: "Chat API key",
@@ -658,6 +659,7 @@ export const resources = {
         chatProvider: "对话服务",
         chatModel: "对话模型",
         openAiCompatible: "OpenAI \u517c\u5bb9 API",
+        ollama: "Ollama",
         anthropic: "Anthropic",
         chatBaseUrl: "对话 Base URL",
         chatApiKey: "对话 API Key",
@@ -1390,6 +1392,7 @@ enJobs["noMessage"] = "No message";
 enJobs["noProgress"] = "No progress";
 enJobs["noError"] = "No error";
 enJobs["details"] = "Job item details";
+enJobs["recentEvents"] = "Event history";
 enJobs["retryFailed"] = "Retry failed jobs";
 enJobs["retryingFailed"] = "Retrying...";
 enJobs["retryAllFailed"] = "Retry all failed jobs";
@@ -1503,6 +1506,7 @@ zhJobs["noMessage"] = "\u65e0\u6d88\u606f";
 zhJobs["noProgress"] = "\u65e0\u8fdb\u5ea6";
 zhJobs["noError"] = "\u65e0\u9519\u8bef";
 zhJobs["details"] = "\u4f5c\u4e1a\u9879\u8be6\u60c5";
+zhJobs["recentEvents"] = "\u4e8b\u4ef6\u5386\u53f2";
 zhJobs["retryFailed"] = "\u91cd\u8bd5\u5931\u8d25\u4f5c\u4e1a";
 zhJobs["retryingFailed"] = "\u6b63\u5728\u91cd\u8bd5...";
 zhJobs["retryAllFailed"] = "\u91cd\u8bd5\u5168\u90e8\u5931\u8d25\u4f5c\u4e1a";

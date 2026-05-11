@@ -1,6 +1,6 @@
 use async_trait::async_trait;
 use std::sync::Arc;
-use tokio::time::{sleep, Duration};
+use tokio::time::{sleep, timeout, Duration};
 
 use crate::{
     activity_events::ActivityEventSink,
@@ -43,6 +43,7 @@ impl RepositoryMetadataRefresher for GitHubRepositoryRefresher {
 }
 
 const TASK_WORKER_POLL_INTERVAL: Duration = Duration::from_secs(2);
+const REPOSITORY_ANALYSIS_TIMEOUT: Duration = Duration::from_secs(300);
 const ANALYSIS_WAITING_STAGE: &str = "analysis_waiting";
 const REPEATED_SYSTEMIC_ERROR_PAUSE_THRESHOLD: usize = 3;
 
@@ -154,6 +155,7 @@ async fn run_vector_index_worker(state: AppState) -> AppResult<()> {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub async fn run_next_vector_index_job<V: VectorStore + ?Sized>(
     db: &Db,
     settings_db: &Db,
@@ -215,8 +217,29 @@ pub async fn run_next_repository_analysis_job_item(
     settings_db: &Db,
     analyzer: Option<&dyn RepoAnalyzer>,
     refresher: Option<&dyn RepositoryMetadataRefresher>,
+    activity_event_sink: Arc<dyn ActivityEventSink>,
+    job_event_sink: Arc<dyn JobEventSink>,
+) -> AppResult<bool> {
+    run_next_repository_analysis_job_item_with_timeout(
+        db,
+        settings_db,
+        analyzer,
+        refresher,
+        activity_event_sink,
+        job_event_sink,
+        REPOSITORY_ANALYSIS_TIMEOUT,
+    )
+    .await
+}
+
+pub async fn run_next_repository_analysis_job_item_with_timeout(
+    db: &Db,
+    settings_db: &Db,
+    analyzer: Option<&dyn RepoAnalyzer>,
+    refresher: Option<&dyn RepositoryMetadataRefresher>,
     _activity_event_sink: Arc<dyn ActivityEventSink>,
     job_event_sink: Arc<dyn JobEventSink>,
+    analysis_timeout: Duration,
 ) -> AppResult<bool> {
     let Some(analyzer) = analyzer else {
         return Ok(false);
@@ -233,6 +256,11 @@ pub async fn run_next_repository_analysis_job_item(
             item.id, item.target_id
         ))
     })?;
+    let repository_label = item
+        .target_label
+        .clone()
+        .unwrap_or_else(|| format!("repository {repository_id}"));
+    let analyzer_label = format!("{}/{}", analyzer.provider(), analyzer.model());
 
     mark_repository_analysis_job_item_running(db, account_id, repository_id).await?;
     emit_repository_analysis_job_event(
@@ -244,15 +272,27 @@ pub async fn run_next_repository_analysis_job_item(
     )
     .await?;
 
-    let result = execute_repository_analysis_for_repository(
-        db,
-        settings_db,
-        analyzer,
-        refresher,
-        repository_id,
-        false,
+    let result = match timeout(
+        analysis_timeout,
+        execute_repository_analysis_for_repository(
+            db,
+            settings_db,
+            analyzer,
+            refresher,
+            repository_id,
+            false,
+        ),
     )
-    .await;
+    .await
+    {
+        Ok(result) => result,
+        Err(_) => Err(AppError::Ai(format!(
+            "repository analysis timed out after {} seconds while analyzing {} with {}",
+            analysis_timeout.as_secs(),
+            repository_label,
+            analyzer_label
+        ))),
+    };
 
     match result {
         Ok(()) => {

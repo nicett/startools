@@ -1,6 +1,6 @@
 use startools_lib::storage::{
-    Db, JobCenterFilter, JobInput, JobItemInput, JobItemUpdateInput, JobKind, JobStage, JobStatus,
-    JobUpdateInput,
+    Db, JobCenterFilter, JobEventInput, JobInput, JobItemInput, JobItemUpdateInput, JobKind,
+    JobStage, JobStatus, JobUpdateInput,
 };
 
 #[tokio::test]
@@ -40,13 +40,12 @@ async fn controller_migrations_create_unified_job_tables() {
 }
 
 async fn assert_job_items_attempt_count_column(pool: &sqlx::SqlitePool) {
-    let columns =
-        sqlx::query_as::<_, (i64, String, String, i64, Option<String>, i64)>(
-            "PRAGMA table_info(job_items)",
-        )
-        .fetch_all(pool)
-        .await
-        .unwrap();
+    let columns = sqlx::query_as::<_, (i64, String, String, i64, Option<String>, i64)>(
+        "PRAGMA table_info(job_items)",
+    )
+    .fetch_all(pool)
+    .await
+    .unwrap();
     let attempt_count = columns
         .iter()
         .find(|(_, name, _, _, _, _)| name == "attempt_count")
@@ -151,6 +150,67 @@ async fn job_storage_round_trips_lifecycle_and_locks() {
         )
         .await
         .unwrap());
+}
+
+#[tokio::test]
+async fn job_events_round_trip_in_created_order() {
+    let db = Db::in_memory().await.unwrap();
+    let job_id = "repository-analysis:1";
+    db.upsert_job(JobInput {
+        id: job_id.to_string(),
+        account_id: Some(1),
+        kind: JobKind::RepositoryAnalysis,
+        status: JobStatus::Running,
+        stage: "analysis_running_llm".to_string(),
+        title: "Repository analysis".to_string(),
+        message: Some("Analyzing repositories".to_string()),
+        current_count: 0,
+        total_count: 2,
+        failed_count: 0,
+        payload_json: serde_json::json!({}),
+        result_json: None,
+        error_message: None,
+    })
+    .await
+    .unwrap();
+
+    db.insert_job_event(JobEventInput {
+        job_id: job_id.to_string(),
+        item_id: Some("repository-analysis:1:repo:41".to_string()),
+        kind: JobKind::RepositoryAnalysis,
+        status: JobStatus::Running,
+        stage: "analysis_running_llm".to_string(),
+        message: Some("Running LLM analysis for alpha/repo".to_string()),
+        current_count: Some(0),
+        total_count: Some(2),
+        error_message: None,
+    })
+    .await
+    .unwrap();
+    db.insert_job_event(JobEventInput {
+        job_id: job_id.to_string(),
+        item_id: Some("repository-analysis:1:repo:41".to_string()),
+        kind: JobKind::RepositoryAnalysis,
+        status: JobStatus::Succeeded,
+        stage: "analysis_ready".to_string(),
+        message: Some("Analysis complete for alpha/repo".to_string()),
+        current_count: Some(1),
+        total_count: Some(2),
+        error_message: None,
+    })
+    .await
+    .unwrap();
+
+    let events = db.job_events_for_job(job_id, 50).await.unwrap();
+
+    assert_eq!(events.len(), 2);
+    assert_eq!(events[0].stage, "analysis_running_llm");
+    assert_eq!(
+        events[0].message.as_deref(),
+        Some("Running LLM analysis for alpha/repo")
+    );
+    assert_eq!(events[1].stage, "analysis_ready");
+    assert_eq!(events[1].status, JobStatus::Succeeded);
 }
 
 #[tokio::test]
@@ -464,8 +524,14 @@ async fn retry_failed_job_items_by_id_requeues_only_selected_failed_items() {
 
     assert_eq!(affected, 1);
     let items = db.job_items_for_job(job_id).await.unwrap();
-    let selected = items.iter().find(|item| item.target_id == "selected").unwrap();
-    let unselected = items.iter().find(|item| item.target_id == "unselected").unwrap();
+    let selected = items
+        .iter()
+        .find(|item| item.target_id == "selected")
+        .unwrap();
+    let unselected = items
+        .iter()
+        .find(|item| item.target_id == "unselected")
+        .unwrap();
     assert_eq!(selected.status, JobStatus::Pending);
     assert_eq!(selected.stage, "analysis_pending");
     assert_eq!(selected.error_message, None);

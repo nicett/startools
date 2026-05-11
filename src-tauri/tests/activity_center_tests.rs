@@ -315,7 +315,7 @@ async fn activity_embedding_summary_does_not_report_uninstalled_active_model_as_
         .unwrap();
 
     let embedding = payload.embedding.unwrap();
-    assert_eq!(embedding.active_search_available, false);
+    assert!(!embedding.active_search_available);
     assert_eq!(embedding.search_model, None);
     assert_eq!(
         embedding.search_unavailable_reason.as_deref(),
@@ -421,7 +421,7 @@ async fn activity_embedding_summary_reports_search_available_during_partial_inde
         .unwrap();
 
     let embedding = payload.embedding.unwrap();
-    assert_eq!(embedding.active_search_available, true);
+    assert!(embedding.active_search_available);
     assert_eq!(
         embedding.search_model.as_deref(),
         Some("intfloat/multilingual-e5-small")

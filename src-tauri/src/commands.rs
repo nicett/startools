@@ -59,7 +59,7 @@ use crate::storage::{
 };
 use crate::system::storage_usage::{calculate_storage_usage, StorageUsageSnapshot};
 use crate::tasks::repository_analysis_job::{
-    ensure_repository_analysis_job_item, has_active_repository_analysis_job_item,
+    ensure_repository_analysis_job_item, has_unfinished_repository_analysis_job_item,
 };
 
 const JOB_WORKER_STALE_AFTER_SECONDS: i64 = 300;
@@ -268,8 +268,24 @@ pub struct JobCenterItemPayload {
     pub running_count: i64,
     pub failed_count: i64,
     pub details: Vec<JobCenterDetailPayload>,
+    pub events: Vec<JobCenterEventPayload>,
     pub error: Option<String>,
     pub updated_at_ts: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct JobCenterEventPayload {
+    pub id: i64,
+    pub job_id: String,
+    pub item_id: Option<String>,
+    pub kind: String,
+    pub status: String,
+    pub stage: String,
+    pub message: Option<String>,
+    pub current_count: Option<i64>,
+    pub total_count: Option<i64>,
+    pub error: Option<String>,
+    pub created_at_ts: i64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -576,21 +592,24 @@ async fn build_settings_payload(
                 .map(str::trim)
                 .is_some_and(|token| !token.is_empty())
                 && settings.active_account_id.is_some();
-            let chat_configured = settings
+            let chat_provider = settings
+                .chat_provider
+                .as_deref()
+                .map(str::trim)
+                .filter(|provider| !provider.is_empty());
+            let chat_model = settings
+                .chat_model
+                .as_deref()
+                .map(str::trim)
+                .filter(|model| !model.is_empty());
+            let chat_api_key_present = settings
                 .chat_api_key
                 .as_deref()
                 .map(str::trim)
-                .is_some_and(|key| !key.is_empty())
-                && settings
-                    .chat_provider
-                    .as_deref()
-                    .map(str::trim)
-                    .is_some_and(|provider| !provider.is_empty())
-                && settings
-                    .chat_model
-                    .as_deref()
-                    .map(str::trim)
-                    .is_some_and(|model| !model.is_empty());
+                .is_some_and(|key| !key.is_empty());
+            let chat_configured = chat_provider.is_some()
+                && chat_model.is_some()
+                && (chat_provider == Some("ollama") || chat_api_key_present);
             let chat_api_key = settings
                 .chat_api_key
                 .as_deref()
@@ -1108,14 +1127,14 @@ fn local_embedding_cache_dir_for_state(state: &AppState) -> std::path::PathBuf {
 fn model_download_unified_job_id(model_id: &str) -> String {
     format!(
         "model-download:{}",
-        model_id.trim().replace('/', "__").replace('\\', "__")
+        model_id.trim().replace(['/', '\\'], "__")
     )
 }
 
 fn model_download_lock_key(model_id: &str) -> String {
     format!(
         "model_download:{}",
-        model_id.trim().replace('/', "__").replace('\\', "__")
+        model_id.trim().replace(['/', '\\'], "__")
     )
 }
 
@@ -1819,7 +1838,8 @@ async fn analyze_repository_payload_for_state(
         .await?
         .ok_or_else(|| AppError::Storage(format!("repository {repository_id} not found")))?;
     let already_queued =
-        has_active_repository_analysis_job_item(&repository_db, account.id, repository.id).await?;
+        has_unfinished_repository_analysis_job_item(&repository_db, account.id, repository.id)
+            .await?;
 
     let message = if already_queued {
         "Repository analysis already queued."
@@ -1901,6 +1921,24 @@ async fn job_center_payload_items_for_db(
     let mut items = Vec::with_capacity(rows.len());
     let mut failed_items = Vec::new();
     for row in rows {
+        let events = db
+            .job_events_for_job(&row.id, 50)
+            .await?
+            .into_iter()
+            .map(|event| JobCenterEventPayload {
+                id: event.id,
+                job_id: event.job_id,
+                item_id: event.item_id,
+                kind: event.kind.as_str().to_string(),
+                status: event.status.as_str().to_string(),
+                stage: event.stage,
+                message: event.message,
+                current_count: event.current_count,
+                total_count: event.total_count,
+                error: event.error_message,
+                created_at_ts: event.created_at_ts,
+            })
+            .collect::<Vec<_>>();
         let counts = db.job_item_counts(&row.id).await?;
         let has_item_counts = counts.total_count > 0;
         let current_count = if has_item_counts {
@@ -1984,6 +2022,7 @@ async fn job_center_payload_items_for_db(
             running_count: counts.running_count,
             failed_count,
             details,
+            events,
             error: row.error_message,
             updated_at_ts: row.updated_at_ts,
         });
@@ -1995,10 +2034,13 @@ async fn job_center_payload_items_for_db(
 }
 
 fn job_worker_summaries_from_items(items: &[JobCenterItemPayload]) -> Vec<JobWorkerSummaryPayload> {
-    [("repository_analysis", "Analysis Worker"), ("embedding_index", "Vector Worker")]
-        .into_iter()
-        .filter_map(|(kind, label)| job_worker_summary_from_items(kind, label, items))
-        .collect()
+    [
+        ("repository_analysis", "Analysis Worker"),
+        ("embedding_index", "Vector Worker"),
+    ]
+    .into_iter()
+    .filter_map(|(kind, label)| job_worker_summary_from_items(kind, label, items))
+    .collect()
 }
 
 fn job_worker_summary_from_items(
@@ -2014,10 +2056,7 @@ fn job_worker_summary_from_items(
         return None;
     }
 
-    let completed_count = matching_items
-        .iter()
-        .map(|item| item.succeeded_count)
-        .sum();
+    let completed_count = matching_items.iter().map(|item| item.succeeded_count).sum();
     let total_count = matching_items
         .iter()
         .filter_map(|item| item.progress.as_ref())
@@ -2026,14 +2065,8 @@ fn job_worker_summary_from_items(
     let pending_count = matching_items.iter().map(|item| item.pending_count).sum();
     let running_count = matching_items.iter().map(|item| item.running_count).sum();
     let failed_count = matching_items.iter().map(|item| item.failed_count).sum();
-    let succeeded_count = matching_items
-        .iter()
-        .map(|item| item.succeeded_count)
-        .sum();
-    let updated_at_ts = matching_items
-        .iter()
-        .map(|item| item.updated_at_ts)
-        .max();
+    let succeeded_count = matching_items.iter().map(|item| item.succeeded_count).sum();
+    let updated_at_ts = matching_items.iter().map(|item| item.updated_at_ts).max();
     let current_item = matching_items
         .iter()
         .flat_map(|item| item.details.iter())
@@ -2049,8 +2082,7 @@ fn job_worker_summary_from_items(
                 .map(|item| item.stage.clone())
         })
         .unwrap_or_default();
-    let status = if matching_items.iter().any(|item| item.status == "running")
-        || running_count > 0
+    let status = if matching_items.iter().any(|item| item.status == "running") || running_count > 0
     {
         "running"
     } else if matching_items
@@ -2582,7 +2614,8 @@ pub async fn analyze_repository_payload(
         .await?
         .ok_or_else(|| AppError::Storage(format!("repository {repository_id} not found")))?;
     let already_queued =
-        has_active_repository_analysis_job_item(db, repository.account_id, repository.id).await?;
+        has_unfinished_repository_analysis_job_item(db, repository.account_id, repository.id)
+            .await?;
 
     let message = if already_queued {
         "Repository analysis already queued."

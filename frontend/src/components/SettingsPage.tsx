@@ -64,6 +64,10 @@ function providerLabel(provider: string, t: (key: string) => string) {
     return t("settings.anthropic");
   }
 
+  if (provider === "ollama") {
+    return t("settings.ollama");
+  }
+
   return t("settings.openAiCompatible");
 }
 
@@ -155,7 +159,10 @@ export function SettingsPage({
   }, [currentLocale, settings]);
 
   const chatProviderOptions = useMemo(
-    () => Array.from(new Set(["openai-compatible", "anthropic", chatProvider].filter(Boolean))),
+    () =>
+      Array.from(
+        new Set(["openai-compatible", "ollama", "anthropic", chatProvider].filter(Boolean)),
+      ),
     [chatProvider],
   );
   const embeddingProviderOptions = useMemo(

@@ -178,6 +178,18 @@ test("renders local credentials notice", () => {
   expect(screen.getByText(/当前设备本地/)).toBeInTheDocument();
 });
 
+test("renders Ollama as an explicit chat provider option", async () => {
+  await i18n.changeLanguage("en");
+
+  renderSettings({}, "en");
+
+  const provider = screen.getByRole("combobox", { name: /Chat provider/i });
+  const ollamaOption = screen.getByRole("option", { name: "Ollama" });
+
+  expect(provider).toContainElement(ollamaOption);
+  expect(ollamaOption).toHaveValue("ollama");
+});
+
 test("renders configured model values", () => {
   renderSettings();
 

@@ -11,6 +11,7 @@ use startools_lib::storage::{
 };
 use std::sync::{Arc, Mutex};
 
+#[allow(clippy::too_many_arguments)]
 fn sample_repository_input(
     account_id: i64,
     github_id: i64,
@@ -449,8 +450,10 @@ async fn ai_finder_can_return_semantic_matches_without_indexing_during_query() {
         .iter()
         .any(|group| group.kind == "semantic"));
 
-    let upserts = vector_store.upserts.lock().unwrap();
-    assert_eq!(upserts.len(), 0);
+    {
+        let upserts = vector_store.upserts.lock().unwrap();
+        assert_eq!(upserts.len(), 0);
+    }
 
     let docs = db
         .vector_documents_for_entity("repository", frameworkless_repository_id)

@@ -7,7 +7,7 @@ use std::{
 use serde_json::json;
 use startools_lib::{
     github::{sync_starred_repositories, GitHubClient},
-    storage::{Db, JobKind, JobStatus, RepositoryInput, SettingsInput},
+    storage::{Db, JobInput, JobItemInput, JobKind, JobStatus, RepositoryInput, SettingsInput},
 };
 use url::Url;
 
@@ -400,6 +400,110 @@ async fn sync_starred_repositories_skips_duplicate_pending_analysis_jobs() {
             .await
             .unwrap();
     assert_eq!(analyze_tasks.0, 0);
+}
+
+#[tokio::test]
+async fn sync_starred_repositories_does_not_auto_requeue_failed_analysis_jobs() {
+    let db = Db::in_memory().await.unwrap();
+    let account_id = db.upsert_account("octo", "token-123").await.unwrap();
+    let repository_id = db
+        .upsert_repository(sample_repository_input(
+            account_id,
+            101,
+            "tauri-apps",
+            "tauri",
+        ))
+        .await
+        .unwrap();
+    let job_id = format!("repository-analysis:{account_id}");
+    db.upsert_job(JobInput {
+        id: job_id.clone(),
+        account_id: Some(account_id),
+        kind: JobKind::RepositoryAnalysis,
+        status: JobStatus::Failed,
+        stage: "analysis_failed".to_string(),
+        title: "Repository analysis".to_string(),
+        message: Some("Analyzing repositories".to_string()),
+        current_count: 0,
+        total_count: 1,
+        failed_count: 1,
+        payload_json: serde_json::json!({"account_id": account_id}),
+        result_json: None,
+        error_message: Some("repository analysis timed out after 300 seconds".to_string()),
+    })
+    .await
+    .unwrap();
+    db.upsert_job_item(JobItemInput {
+        id: format!("{job_id}:repo:{repository_id}"),
+        job_id: job_id.clone(),
+        account_id: Some(account_id),
+        kind: JobKind::RepositoryAnalysis,
+        target_type: "repository".to_string(),
+        target_id: repository_id.to_string(),
+        target_label: Some("tauri-apps/tauri".to_string()),
+        status: JobStatus::Failed,
+        stage: "analysis_failed".to_string(),
+        payload_json: serde_json::json!({"repository_id": repository_id}),
+        result_json: None,
+        error_message: Some("repository analysis timed out after 300 seconds".to_string()),
+    })
+    .await
+    .unwrap();
+
+    let server = MultiRequestServer::spawn(vec![
+        ResponseSpec::json(200, json!({ "id": 1, "login": "octo" })),
+        ResponseSpec::json(
+            200,
+            json!([
+                {
+                    "starred_at": "2026-04-01T10:00:00Z",
+                    "repo": {
+                        "id": 101,
+                        "name": "tauri",
+                        "full_name": "tauri-apps/tauri",
+                        "owner": { "login": "tauri-apps", "type": "Organization" },
+                        "description": "Desktop apps",
+                        "language": "Rust",
+                        "stargazers_count": 100,
+                        "forks_count": 10,
+                        "watchers_count": 100,
+                        "html_url": "https://github.com/tauri-apps/tauri",
+                        "visibility": "public",
+                        "archived": false,
+                        "disabled": false,
+                        "fork": false,
+                        "default_branch": "main",
+                        "homepage": "https://tauri.app",
+                        "open_issues_count": 7,
+                        "size": 1234,
+                        "has_issues": true,
+                        "has_discussions": false,
+                        "has_wiki": true,
+                        "has_pages": false,
+                        "topics": ["desktop"],
+                        "license": { "spdx_id": "MIT" },
+                        "created_at": "2020-01-01T00:00:00Z",
+                        "updated_at": "2026-01-01T00:00:00Z",
+                        "pushed_at": "2026-01-02T00:00:00Z"
+                    }
+                }
+            ]),
+        ),
+        ResponseSpec::json(200, json!([])),
+    ]);
+    let client = GitHubClient::with_base_url("token-123".to_string(), server.url());
+
+    let result = sync_starred_repositories(&db, &client).await.unwrap();
+
+    assert_eq!(result.analysis_tasks_enqueued, 0);
+    let job = db.job_by_id(&job_id).await.unwrap().unwrap();
+    assert_eq!(job.status, JobStatus::Failed);
+    assert_eq!(job.failed_count, 1);
+
+    let items = db.job_items_for_job(&job_id).await.unwrap();
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0].status, JobStatus::Failed);
+    assert_eq!(items[0].stage, "analysis_failed");
 }
 
 #[tokio::test]

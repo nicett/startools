@@ -8,8 +8,9 @@ use crate::error::{AppError, AppResult};
 use crate::search::fastembed_store::supported_fastembed_models;
 use crate::search::local_embedding_runtime::LOCAL_EMBEDDING_CATALOG_FILENAME;
 
-static FALLBACK_LOGGER: OnceLock<Mutex<Option<Arc<dyn Fn(&str) + Send + Sync + 'static>>>> =
-    OnceLock::new();
+type CatalogFallbackLogger = Arc<dyn Fn(&str) + Send + Sync + 'static>;
+
+static FALLBACK_LOGGER: OnceLock<Mutex<Option<CatalogFallbackLogger>>> = OnceLock::new();
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LocalModelCatalog {
@@ -65,9 +66,7 @@ pub async fn load_local_model_catalog(app_data_dir: &Path) -> AppResult<LocalMod
     }
 }
 
-pub fn set_local_model_catalog_fallback_logger(
-    logger: Option<Arc<dyn Fn(&str) + Send + Sync + 'static>>,
-) {
+pub fn set_local_model_catalog_fallback_logger(logger: Option<CatalogFallbackLogger>) {
     let slot = FALLBACK_LOGGER.get_or_init(|| Mutex::new(None));
     *slot.lock().unwrap() = logger;
 }
