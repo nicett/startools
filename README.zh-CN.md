@@ -90,6 +90,34 @@ npm --prefix frontend audit --audit-level=moderate
 git diff --check
 ```
 
+本地构建 Windows 安装包：
+
+```powershell
+npm run build
+```
+
+NSIS 安装包输出目录：
+
+```text
+src-tauri/target/release/bundle/nsis/
+```
+
+## 发布
+
+GitHub Release 由版本 tag 触发：
+
+```powershell
+git tag v0.1.0
+git push origin v0.1.0
+```
+
+Release workflow 会构建 Windows 安装包，并上传生成的文件。如果希望官方构建内置 OAuth 凭据，需要在创建 tag 前配置以下仓库 secrets：
+
+- `STARTOOLS_GITHUB_CLIENT_ID`
+- `STARTOOLS_GITHUB_CLIENT_SECRET`
+
+如果没有配置这些 secrets，用户仍然可以在设置页手动填写 OAuth 凭据。
+
 如果 Windows 上测试时遇到 MSVC `link.exe` 的 PDB/debug-info 损坏问题，可以关闭调试信息后重新运行：
 
 ```powershell

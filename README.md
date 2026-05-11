@@ -90,6 +90,34 @@ npm --prefix frontend audit --audit-level=moderate
 git diff --check
 ```
 
+Build a Windows installer locally:
+
+```powershell
+npm run build
+```
+
+The NSIS installer is written under:
+
+```text
+src-tauri/target/release/bundle/nsis/
+```
+
+## Releasing
+
+GitHub Releases are created from version tags:
+
+```powershell
+git tag v0.1.0
+git push origin v0.1.0
+```
+
+The release workflow builds the Windows installer and uploads the generated artifacts. To embed OAuth credentials in official builds, configure these repository secrets before creating the tag:
+
+- `STARTOOLS_GITHUB_CLIENT_ID`
+- `STARTOOLS_GITHUB_CLIENT_SECRET`
+
+If those secrets are not configured, users can still enter OAuth credentials in Settings.
+
 On Windows, if MSVC `link.exe` fails with PDB/debug-info corruption during tests, rerun Rust verification with debug info disabled:
 
 ```powershell

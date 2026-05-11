@@ -19,6 +19,21 @@
     ]
   },
   "bundle": {
-    "active": false
+    "active": true,
+    "targets": ["nsis"],
+    "publisher": "nicett",
+    "homepage": "https://github.com/nicett/startools",
+    "icon": ["icons/icon.ico"],
+    "copyright": "Copyright (c) 2026 nicett",
+    "license": "MIT",
+    "licenseFile": "../LICENSE",
+    "category": "DeveloperTool",
+    "windows": {
+      "nsis": {
+        "installMode": "currentUser",
+        "displayLanguageSelector": true,
+        "languages": ["English", "SimpChinese"]
+      }
+    }
   }
 }
