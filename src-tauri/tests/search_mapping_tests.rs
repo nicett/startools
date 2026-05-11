@@ -1,7 +1,6 @@
 use async_trait::async_trait;
 use serde_json::json;
 use startools_lib::ai::RepoAnalysisOutput;
-use startools_lib::domain::TaskKind;
 use startools_lib::error::{AppError, AppResult};
 use startools_lib::job_events::{JobEventPayload, JobEventSink};
 use startools_lib::search::embedding_index_job::{
@@ -18,7 +17,7 @@ use startools_lib::storage::search::{
     VectorIndexStatusRow,
 };
 use startools_lib::storage::{
-    Db, JobInput, JobItemInput, JobKind, JobStage, JobStatus, NewTask, RepositoryInput,
+    Db, JobInput, JobItemInput, JobKind, JobStage, JobStatus, RepositoryInput,
 };
 use std::sync::{Arc, Mutex};
 
@@ -848,7 +847,7 @@ async fn embedding_readiness_blocks_search_when_unified_job_is_still_running() {
             .unwrap();
 
     assert!(!readiness.job_completed);
-    assert!(readiness.has_pending_or_running_tasks);
+    assert!(readiness.has_pending_or_running_items);
     assert!(!readiness.is_strictly_ready());
 }
 
@@ -932,7 +931,7 @@ async fn embedding_readiness_accepts_completed_unified_job_without_legacy_job_ro
             .unwrap();
 
     assert!(readiness.job_completed);
-    assert!(!readiness.has_pending_or_running_tasks);
+    assert!(!readiness.has_pending_or_running_items);
     assert!(readiness.is_strictly_ready());
 }
 
@@ -1049,84 +1048,6 @@ async fn repo_ids_requiring_embedding_excludes_unstarred_analyzed_repos() {
 
     assert_eq!(repo_ids, vec![starred_id]);
     assert!(!repo_ids.contains(&unstarred_id));
-}
-
-#[tokio::test]
-async fn pending_repository_vector_index_task_matches_repo_provider_and_model() {
-    let db = Db::in_memory().await.unwrap();
-    db.enqueue_task(NewTask {
-        kind: TaskKind::BuildRepoVectorIndex,
-        payload: json!({
-            "repository_id": 7,
-            "embedding_provider": "local-fastembed",
-            "embedding_model": "intfloat/multilingual-e5-base"
-        }),
-    })
-    .await
-    .unwrap();
-    db.enqueue_task(NewTask {
-        kind: TaskKind::BuildRepoVectorIndex,
-        payload: json!({
-            "repository_id": 8,
-            "embedding_provider": "other-provider",
-            "embedding_model": "other-model"
-        }),
-    })
-    .await
-    .unwrap();
-    let succeeded_id = db
-        .enqueue_task(NewTask {
-            kind: TaskKind::BuildRepoVectorIndex,
-            payload: json!({
-                "repository_id": 9,
-                "embedding_provider": "local-fastembed",
-                "embedding_model": "intfloat/multilingual-e5-base"
-            }),
-        })
-        .await
-        .unwrap();
-    sqlx::query("UPDATE tasks SET status = 'succeeded' WHERE id = ?1")
-        .bind(succeeded_id)
-        .execute(db.pool())
-        .await
-        .unwrap();
-
-    assert!(db
-        .has_pending_repository_vector_index_task_for_model(
-            7,
-            "local-fastembed",
-            "intfloat/multilingual-e5-base"
-        )
-        .await
-        .unwrap());
-    assert!(!db
-        .has_pending_repository_vector_index_task_for_model(
-            8,
-            "local-fastembed",
-            "intfloat/multilingual-e5-base"
-        )
-        .await
-        .unwrap());
-    assert!(!db
-        .has_pending_repository_vector_index_task_for_model(
-            7,
-            "other-provider",
-            "intfloat/multilingual-e5-base"
-        )
-        .await
-        .unwrap());
-    assert!(!db
-        .has_pending_repository_vector_index_task_for_model(7, "local-fastembed", "other-model")
-        .await
-        .unwrap());
-    assert!(!db
-        .has_pending_repository_vector_index_task_for_model(
-            9,
-            "local-fastembed",
-            "intfloat/multilingual-e5-base"
-        )
-        .await
-        .unwrap());
 }
 
 #[tokio::test]

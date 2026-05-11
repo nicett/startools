@@ -20,7 +20,8 @@ use app_state::{AppState, MountedAccountState};
 use error::AppResult;
 use search::embedding_index_job::start_or_resume_unified_embedding_index_job;
 use search::embedding_index_readiness::promote_active_embedding_model_if_strictly_ready;
-use tasks::runner::spawn_repository_task_worker;
+use storage::AppSettings;
+use tasks::runner::{spawn_repository_analysis_worker, spawn_vector_index_worker};
 use tauri::Manager;
 
 const BOOTSTRAP_ACCOUNT_GITHUB_USER_ID: i64 = 1000001;
@@ -108,15 +109,18 @@ pub fn run() {
                     if let Err(error) = recover_embedding_index_jobs(&startup_state).await {
                         eprintln!("recover embedding index jobs failed: {error}");
                     }
-                    if let Err(error) = account
-                        .sync_supervisor
-                        .request_sync(storage::SyncTriggerSource::Startup)
-                        .await
-                    {
-                        eprintln!("startup sync request skipped: {error}");
+                    if should_request_startup_sync(&startup_state).await {
+                        if let Err(error) = account
+                            .sync_supervisor
+                            .request_sync(storage::SyncTriggerSource::Startup)
+                            .await
+                        {
+                            eprintln!("startup sync request skipped: {error}");
+                        }
                     }
                 }
-                spawn_repository_task_worker(startup_state);
+                spawn_repository_analysis_worker(startup_state.clone());
+                spawn_vector_index_worker(startup_state);
             });
             app.manage(state);
             Ok(())
@@ -125,6 +129,9 @@ pub fn run() {
             commands::get_dashboard,
             commands::get_job_center,
             commands::get_activity_center,
+            commands::retry_failed_jobs,
+            commands::retry_job_items,
+            commands::clear_failed_jobs,
             commands::get_settings,
             commands::get_local_embedding_models,
             commands::get_local_embedding_model_install_progress,
@@ -132,6 +139,7 @@ pub fn run() {
             commands::start_embedding_index_build,
             commands::start_github_login,
             commands::sign_out_current_account,
+            commands::purge_current_account_and_sign_out,
             commands::request_github_star_sync,
             commands::sync_github_stars,
             commands::test_chat_model,
@@ -178,4 +186,93 @@ async fn recover_embedding_index_jobs(state: &AppState) -> AppResult<()> {
     }
 
     Ok(())
+}
+
+async fn should_request_startup_sync(state: &AppState) -> bool {
+    state
+        .controller_db
+        .get_settings()
+        .await
+        .ok()
+        .flatten()
+        .as_ref()
+        .is_some_and(settings_ready_for_repository_work)
+}
+
+fn settings_ready_for_repository_work(settings: &AppSettings) -> bool {
+    let chat_ready = non_empty(settings.chat_provider.as_deref()).is_some()
+        && non_empty(settings.chat_api_key.as_deref()).is_some()
+        && non_empty(settings.chat_model.as_deref()).is_some();
+    let Some(embedding_provider) = non_empty(settings.embedding_provider.as_deref()) else {
+        return false;
+    };
+    let embedding_model_ready = non_empty(settings.embedding_model.as_deref()).is_some();
+    let embedding_credentials_ready = embedding_provider == "local-fastembed"
+        || non_empty(settings.embedding_api_key.as_deref()).is_some();
+
+    chat_ready && embedding_model_ready && embedding_credentials_ready
+}
+
+fn non_empty(value: Option<&str>) -> Option<&str> {
+    value.map(str::trim).filter(|value| !value.is_empty())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::settings_ready_for_repository_work;
+    use crate::storage::AppSettings;
+
+    fn invoke_handler_source() -> &'static str {
+        let source = include_str!("lib.rs");
+        let start = source
+            .find(".invoke_handler(tauri::generate_handler![")
+            .expect("invoke handler is present");
+        let after_start = &source[start..];
+        let end = after_start
+            .find("])\r\n        .plugin")
+            .or_else(|| after_start.find("])\n        .plugin"))
+            .expect("invoke handler end is present");
+        &after_start[..end]
+    }
+
+    #[test]
+    fn invoke_handler_registers_purge_current_account_command() {
+        assert!(
+            invoke_handler_source().contains("commands::purge_current_account_and_sign_out"),
+            "purge_current_account_and_sign_out must be registered with Tauri"
+        );
+    }
+
+    #[test]
+    fn startup_sync_requires_chat_and_embedding_configuration() {
+        let base = AppSettings {
+            github_client_id: None,
+            github_client_secret: None,
+            github_token: Some("token".to_string()),
+            active_account_id: Some(1),
+            chat_provider: None,
+            chat_base_url: None,
+            chat_api_key: None,
+            chat_model: None,
+            embedding_provider: None,
+            embedding_base_url: None,
+            embedding_api_key: None,
+            embedding_model: None,
+            active_embedding_provider: None,
+            active_embedding_model: None,
+            input_price_per_million: None,
+            output_price_per_million: None,
+        };
+        assert!(!settings_ready_for_repository_work(&base));
+
+        let configured = AppSettings {
+            chat_provider: Some("openai-compatible".to_string()),
+            chat_api_key: Some("sk-test".to_string()),
+            chat_model: Some("gpt-test".to_string()),
+            embedding_provider: Some("local-fastembed".to_string()),
+            embedding_model: Some("intfloat/multilingual-e5-small".to_string()),
+            ..base
+        };
+        assert!(settings_ready_for_repository_work(&configured));
+    }
 }

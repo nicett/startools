@@ -4,9 +4,11 @@ import { FolderKanban, ListTodo, Settings2, Sparkles } from "lucide-react";
 
 import { AiFinderPanel } from "./components/AiFinderPanel";
 import { ActivityDrawer } from "./components/ActivityDrawer";
+import { BackgroundJobsDrawer } from "./components/BackgroundJobsDrawer";
 import { RepositoryBrowser } from "./components/RepositoryBrowser";
 import { RepositoryDetailPage } from "./components/RepositoryDetailPage";
 import { JobCenterPage, type JobCenterPageFilter } from "./components/JobCenterPage";
+import { LoginPage } from "./components/LoginPage";
 import { SettingsPage } from "./components/SettingsPage";
 import { WorkspaceToolbarStatus } from "./components/WorkspaceToolbarStatus";
 import { normalizeLocale, persistLocale, type AppLocale } from "./i18n/locale";
@@ -24,6 +26,8 @@ import {
   openExternalUrl,
   purgeCurrentAccountAndSignOut,
   requestGitHubStarSync,
+  retryFailedJobs,
+  retryJobItems,
   runAiFinder,
   saveSettings,
   signOutCurrentAccount,
@@ -156,7 +160,9 @@ export function App() {
   const [jobCenterFilter, setJobCenterFilter] = useState<JobCenterPageFilter>("all");
   const [activityPayload, setActivityPayload] = useState<ActivityCenterPayload | null>(null);
   const [jobCenterPayload, setJobCenterPayload] = useState<JobCenterPayload | null>(null);
+  const [isRetryingFailedJobs, setIsRetryingFailedJobs] = useState(false);
   const [isActivityDrawerOpen, setIsActivityDrawerOpen] = useState(false);
+  const [isBackgroundJobsDrawerOpen, setIsBackgroundJobsDrawerOpen] = useState(false);
   const [browseInput, setBrowseInput] = useState<RepositoryListInput>(defaultBrowseInput);
   const [browseRepositories, setBrowseRepositories] = useState<RepositoryListItem[]>([]);
   const [browseTotal, setBrowseTotal] = useState(0);
@@ -173,7 +179,10 @@ export function App() {
   const [statusMessage, setStatusMessage] = useState<MessageDescriptor | string | null>({
     key: "app.homeShellStatus",
   });
+  const [isInitialSessionLoading, setIsInitialSessionLoading] = useState(true);
   const [isSigningIn, setIsSigningIn] = useState(false);
+  const [isPurgingCurrentAccount, setIsPurgingCurrentAccount] = useState(false);
+  const [purgeAccountStatusMessage, setPurgeAccountStatusMessage] = useState<string | null>(null);
   const [isSavingAiSettings, setIsSavingAiSettings] = useState(false);
   const [isTestingChat, setIsTestingChat] = useState(false);
   const [isAnalyzingRepository, setIsAnalyzingRepository] = useState(false);
@@ -330,6 +339,9 @@ export function App() {
 
   useEffect(() => {
     if (!tauriRuntime) {
+      setCurrentStage({ key: "app.connectGithubPrompt" });
+      setStatusMessage(null);
+      setIsInitialSessionLoading(false);
       return;
     }
 
@@ -358,6 +370,10 @@ export function App() {
         }
         setCurrentStage({ key: "app.failedToLoadSettings" });
         setStatusMessage(getErrorMessage(error));
+      } finally {
+        if (!cancelled) {
+          setIsInitialSessionLoading(false);
+        }
       }
     })();
 
@@ -411,7 +427,7 @@ export function App() {
 
   async function refreshLocalState() {
     if (!tauriRuntime) {
-      return;
+      return null;
     }
 
     const [nextSettings, nextDashboard] = await Promise.all([
@@ -420,6 +436,7 @@ export function App() {
     ]);
     setSettings(nextSettings);
     setDashboard(nextDashboard);
+    return nextSettings;
   }
 
   const refreshActivityCenter = useCallback(async () => {
@@ -450,7 +467,32 @@ export function App() {
       return;
     }
 
-    void refreshJobCenter().catch(() => {});
+    let cancelled = false;
+    let timeoutId: number | null = null;
+
+    async function poll() {
+      try {
+        const payload = await refreshJobCenter();
+        if (cancelled) {
+          return;
+        }
+        const hasActiveJobs = (payload?.overview.running_count ?? 0) > 0;
+        timeoutId = window.setTimeout(poll, hasActiveJobs ? 2000 : 12000);
+      } catch {
+        if (!cancelled) {
+          timeoutId = window.setTimeout(poll, 12000);
+        }
+      }
+    }
+
+    void poll();
+
+    return () => {
+      cancelled = true;
+      if (timeoutId !== null) {
+        window.clearTimeout(timeoutId);
+      }
+    };
   }, [refreshJobCenter, tauriRuntime]);
 
   useEffect(() => {
@@ -603,6 +645,8 @@ export function App() {
     setSettings(nextSettings);
     setDashboard(emptyDashboard);
     clearSignedInViewState();
+    setActiveView("home");
+    setHomeMode("ai");
     setCurrentStage({ key: "app.connectGithubPrompt" });
     setStatusMessage(message);
   }
@@ -644,16 +688,15 @@ export function App() {
     setStatusMessage({ key: "app.openingGithubBrowser" });
     try {
       const result = await startGitHubLogin();
-      await Promise.all([refreshLocalState(), refreshJobCenter()]);
+      const [nextSettings] = await Promise.all([refreshLocalState(), refreshJobCenter()]);
       void refreshActivityCenter();
-      setCurrentStage({ key: "app.githubStarsSynced", values: { login: result.github_login } });
-      setStatusMessage({
-        key: "app.githubSyncSummary",
-        values: {
-          starredSeen: result.sync.starred_seen,
-          pagesFetched: result.sync.pages_fetched,
-        },
-      });
+      setCurrentStage({ key: "app.githubConnected", values: { login: result.github_login } });
+      if (nextSettings && (!nextSettings.chat_configured || !nextSettings.embedding_configured)) {
+        setActiveView("settings");
+        setStatusMessage({ key: "app.configureAiBeforeSync" });
+      } else {
+        setStatusMessage({ key: "app.githubConnectedReady" });
+      }
       reloadBrowseResultsIfActive();
     } catch (error) {
       setStatusMessage(getErrorMessage(error));
@@ -669,6 +712,13 @@ export function App() {
       return;
     }
 
+    if (!settings.chat_configured || !settings.embedding_configured) {
+      setActiveView("settings");
+      setCurrentStage({ key: "app.githubConnected" });
+      setStatusMessage({ key: "app.configureAiBeforeSync" });
+      return;
+    }
+
     setCurrentStage({ key: "app.syncingGithubStars" });
     setStatusMessage(null);
     try {
@@ -681,6 +731,52 @@ export function App() {
     } catch (error) {
       setStatusMessage(getErrorMessage(error));
       setCurrentStage({ key: "app.githubSyncFailed" });
+    }
+  }
+
+  async function handleRetryFailedJobs() {
+    if (!tauriRuntime || isRetryingFailedJobs) {
+      return;
+    }
+
+    setIsRetryingFailedJobs(true);
+    setStatusMessage(null);
+    try {
+      const result = await retryFailedJobs();
+      await Promise.all([refreshJobCenter(), refreshLocalState()]);
+      void refreshActivityCenter();
+      setStatusMessage(
+        currentLocale === "zh-CN"
+          ? `\u5df2\u91cd\u65b0\u6392\u961f ${result.affected_count} \u4e2a\u5931\u8d25\u4f5c\u4e1a\u3002`
+          : `Requeued ${result.affected_count} failed jobs.`,
+      );
+    } catch (error) {
+      setStatusMessage(getErrorMessage(error));
+    } finally {
+      setIsRetryingFailedJobs(false);
+    }
+  }
+
+  async function handleRetrySelectedJobItems(itemIds: string[]) {
+    if (!tauriRuntime || isRetryingFailedJobs || itemIds.length === 0) {
+      return;
+    }
+
+    setIsRetryingFailedJobs(true);
+    setStatusMessage(null);
+    try {
+      const result = await retryJobItems({ item_ids: itemIds });
+      await Promise.all([refreshJobCenter(), refreshLocalState()]);
+      void refreshActivityCenter();
+      setStatusMessage(
+        currentLocale === "zh-CN"
+          ? `\u5df2\u91cd\u65b0\u6392\u961f ${result.affected_count} \u4e2a\u9009\u4e2d\u4f5c\u4e1a\u3002`
+          : `Requeued ${result.affected_count} selected jobs.`,
+      );
+    } catch (error) {
+      setStatusMessage(getErrorMessage(error));
+    } finally {
+      setIsRetryingFailedJobs(false);
     }
   }
 
@@ -708,6 +804,13 @@ export function App() {
       return;
     }
 
+    if (isPurgingCurrentAccount) {
+      return;
+    }
+
+    setIsPurgingCurrentAccount(true);
+    setStatusMessage(null);
+    setPurgeAccountStatusMessage(null);
     try {
       const nextSettings = await purgeCurrentAccountAndSignOut();
       await Promise.all([refreshLocalState(), refreshJobCenter()]);
@@ -718,7 +821,11 @@ export function App() {
           : "Purged local data for the current account and signed out.",
       );
     } catch (error) {
-      setStatusMessage(getErrorMessage(error));
+      const message = getErrorMessage(error);
+      setStatusMessage(message);
+      setPurgeAccountStatusMessage(message);
+    } finally {
+      setIsPurgingCurrentAccount(false);
     }
   }
 
@@ -905,6 +1012,19 @@ export function App() {
     setHomeMode(mode);
   }
 
+  if (!settings.github_configured) {
+    return (
+      <LoginPage
+        currentLocale={currentLocale}
+        isLoadingSession={isInitialSessionLoading}
+        isSigningIn={isSigningIn}
+        statusMessage={formattedStatusMessage}
+        onLocaleChange={handleLocaleChange}
+        onSignInWithGitHub={handleGitHubLogin}
+      />
+    );
+  }
+
   return (
     <main className="h-dvh overflow-hidden bg-background text-foreground">
       <section className="grid h-full min-h-0 grid-rows-[auto_minmax(0,1fr)] md:grid-cols-[220px_minmax(0,1fr)] md:grid-rows-1">
@@ -978,12 +1098,15 @@ export function App() {
                   onOpenFailedJobs={() => {
                     setJobCenterFilter("failed");
                     setActiveView("jobs");
+                    setIsBackgroundJobsDrawerOpen(false);
                   }}
                   onOpenJobCenter={() => {
                     setJobCenterFilter("all");
                     setActiveView("jobs");
+                    setIsBackgroundJobsDrawerOpen(false);
                   }}
                   onOpenActivityCenter={() => setIsActivityDrawerOpen(true)}
+                  onOpenBackgroundJobsDrawer={() => setIsBackgroundJobsDrawerOpen(true)}
                   onSyncStars={handleSyncStars}
                   pendingRepositoriesCount={dashboard.pending_repositories_count}
                   repositoriesCount={dashboard.repositories_count}
@@ -1009,6 +1132,7 @@ export function App() {
                     isSyncing={isSyncing}
                     isSavingAiSettings={isSavingAiSettings}
                     isTestingChat={isTestingChat}
+                    isPurgingCurrentAccount={isPurgingCurrentAccount}
                     isInstallingLocalEmbeddingModel={isInstallingLocalEmbeddingModel}
                     installingLocalEmbeddingModelId={installingLocalEmbeddingModelId}
                     localEmbeddingInstallProgress={localEmbeddingInstallProgress}
@@ -1016,6 +1140,7 @@ export function App() {
                       localEmbeddingInstallSpeedBytesPerSecond
                     }
                     statusMessage={formattedStatusMessage}
+                    purgeStatusMessage={purgeAccountStatusMessage}
                     onLocaleChange={handleLocaleChange}
                     onSignInWithGitHub={handleGitHubLogin}
                     onSyncStars={handleSyncStars}
@@ -1031,9 +1156,26 @@ export function App() {
               ) : isJobCenterOpen ? (
                 <section className="min-h-[520px]">
                   <JobCenterPage
+                    emptyDescription={
+                      !settings.chat_configured || !settings.embedding_configured
+                        ? t("jobs.empty.configureAiDescription")
+                        : dashboard.repositories_count === 0
+                          ? t("jobs.empty.syncStarsDescription")
+                          : undefined
+                    }
+                    emptyTitle={
+                      !settings.chat_configured || !settings.embedding_configured
+                        ? t("jobs.empty.configureAiTitle")
+                        : dashboard.repositories_count === 0
+                          ? t("jobs.empty.syncStarsTitle")
+                          : undefined
+                    }
                     filter={jobCenterFilter}
+                    isRetryingFailedJobs={isRetryingFailedJobs}
                     payload={jobCenterPayload}
                     onFilterChange={setJobCenterFilter}
+                    onRetryFailedJobs={handleRetryFailedJobs}
+                    onRetrySelectedJobItems={handleRetrySelectedJobItems}
                   />
                 </section>
               ) : (
@@ -1087,6 +1229,17 @@ export function App() {
         payload={activityPayload}
         onClose={() => setIsActivityDrawerOpen(false)}
       />
+      <BackgroundJobsDrawer
+        currentLocale={currentLocale}
+        isOpen={isBackgroundJobsDrawerOpen}
+        payload={jobCenterPayload}
+        onClose={() => setIsBackgroundJobsDrawerOpen(false)}
+        onOpenJobCenter={() => {
+          setJobCenterFilter("all");
+          setActiveView("jobs");
+          setIsBackgroundJobsDrawerOpen(false);
+        }}
+      />
     </main>
   );
 }
@@ -1128,6 +1281,10 @@ function ShellNavButton({
 export default App;
 
 function getErrorMessage(error: unknown): string {
+  if (typeof error === "string" && error.trim().length > 0) {
+    return error;
+  }
+
   if (typeof error === "object" && error !== null && "message" in error) {
     const message = Reflect.get(error, "message");
     if (typeof message === "string" && message.trim().length > 0) {

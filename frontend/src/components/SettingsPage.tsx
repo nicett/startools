@@ -18,7 +18,9 @@ interface SettingsPageProps {
   isSyncing: boolean;
   isSavingAiSettings: boolean;
   isTestingChat: boolean;
+  isPurgingCurrentAccount?: boolean;
   statusMessage?: string | null;
+  purgeStatusMessage?: string | null;
   localEmbeddingModels?: LocalEmbeddingModelsPayload | null;
   isInstallingLocalEmbeddingModel?: boolean;
   installingLocalEmbeddingModelId?: string | null;
@@ -62,6 +64,10 @@ function providerLabel(provider: string, t: (key: string) => string) {
     return t("settings.anthropic");
   }
 
+  if (provider === "ollama") {
+    return t("settings.ollama");
+  }
+
   return t("settings.openAiCompatible");
 }
 
@@ -92,7 +98,9 @@ export function SettingsPage({
   currentLocale,
   isSavingAiSettings,
   isTestingChat,
+  isPurgingCurrentAccount = false,
   statusMessage,
+  purgeStatusMessage,
   localEmbeddingModels,
   isInstallingLocalEmbeddingModel = false,
   installingLocalEmbeddingModelId = null,
@@ -127,7 +135,9 @@ export function SettingsPage({
   );
   const [inputPrice, setInputPrice] = useState(settings.input_price_per_million?.toString() ?? "");
   const [outputPrice, setOutputPrice] = useState(settings.output_price_per_million?.toString() ?? "");
+  const [isPurgeConfirmationOpen, setIsPurgeConfirmationOpen] = useState(false);
   const [purgeInput, setPurgeInput] = useState("");
+  const [purgeConfirmationError, setPurgeConfirmationError] = useState<string | null>(null);
 
   useEffect(() => {
     setChatProvider(settings.chat_provider ?? "openai-compatible");
@@ -143,11 +153,16 @@ export function SettingsPage({
     setEmbeddingLocalModel(initialLocalEmbeddingModel(settings));
     setInputPrice(settings.input_price_per_million?.toString() ?? "");
     setOutputPrice(settings.output_price_per_million?.toString() ?? "");
+    setIsPurgeConfirmationOpen(false);
     setPurgeInput("");
+    setPurgeConfirmationError(null);
   }, [currentLocale, settings]);
 
   const chatProviderOptions = useMemo(
-    () => Array.from(new Set(["openai-compatible", "anthropic", chatProvider].filter(Boolean))),
+    () =>
+      Array.from(
+        new Set(["openai-compatible", "ollama", "anthropic", chatProvider].filter(Boolean)),
+      ),
     [chatProvider],
   );
   const embeddingProviderOptions = useMemo(
@@ -307,6 +322,20 @@ export function SettingsPage({
     }
 
     onSaveAiSettings(input);
+  }
+
+  function handlePurgeClick() {
+    if (isPurgingCurrentAccount) {
+      return;
+    }
+
+    if (!purgeEnabled) {
+      setPurgeConfirmationError(t("settings.purgeConfirmMismatch"));
+      return;
+    }
+
+    setPurgeConfirmationError(null);
+    onPurgeCurrentAccountAndSignOut();
   }
 
   return (
@@ -766,30 +795,58 @@ export function SettingsPage({
           </div>
 
           <p className="text-sm text-muted-foreground">{t("settings.accountStorageNotice")}</p>
-          <p className="text-sm text-red-600">{t("settings.purgeWarning")}</p>
+          {isPurgeConfirmationOpen ? (
+            <div className="space-y-3">
+              <p className="text-sm text-red-600">{t("settings.purgeWarning")}</p>
 
-          <label className="grid gap-1 text-sm" htmlFor="purge-confirmation-input">
-            <span className="text-muted-foreground">
-              {t("settings.purgeConfirmLabel", { text: purgeConfirmationText })}
-            </span>
-            <input
-              className={fieldClassName}
-              disabled={!settings.github_configured}
-              id="purge-confirmation-input"
-              onChange={(event) => setPurgeInput(event.target.value)}
-              type="text"
-              value={purgeInput}
-            />
-          </label>
+              <label className="grid gap-1 text-sm" htmlFor="purge-confirmation-input">
+                <span className="text-muted-foreground">
+                  {t("settings.purgeConfirmLabel", { text: purgeConfirmationText })}
+                </span>
+                <input
+                  className={fieldClassName}
+                  disabled={!settings.github_configured || isPurgingCurrentAccount}
+                  id="purge-confirmation-input"
+                  onChange={(event) => {
+                    setPurgeInput(event.target.value);
+                    setPurgeConfirmationError(null);
+                  }}
+                  type="text"
+                  value={purgeInput}
+                />
+              </label>
 
-          <button
-            className={`${buttonClassName} border-red-500 text-red-600 disabled:border-red-300 disabled:text-red-300`}
-            disabled={!purgeEnabled}
-            onClick={onPurgeCurrentAccountAndSignOut}
-            type="button"
-          >
-            {t("settings.purgeAndSignOut")}
-          </button>
+              {purgeConfirmationError ? (
+                <p className="text-sm text-red-600">{purgeConfirmationError}</p>
+              ) : null}
+              {purgeStatusMessage ? (
+                <p className="text-sm text-red-600">{purgeStatusMessage}</p>
+              ) : null}
+
+              <button
+                className={`${buttonClassName} border-red-500 text-red-600 disabled:border-red-300 disabled:text-red-300`}
+                aria-disabled={!purgeEnabled || isPurgingCurrentAccount}
+                disabled={!settings.github_configured || isPurgingCurrentAccount}
+                onClick={handlePurgeClick}
+                type="button"
+              >
+                {isPurgingCurrentAccount
+                  ? t("settings.purgingAndSigningOut")
+                  : t("settings.purgeAndSignOut")}
+              </button>
+            </div>
+          ) : (
+            <button
+              className={`${buttonClassName} border-red-500 text-red-600 disabled:border-red-300 disabled:text-red-300`}
+              disabled={!settings.github_configured || isPurgingCurrentAccount}
+              onClick={() => setIsPurgeConfirmationOpen(true)}
+              type="button"
+            >
+              {isPurgingCurrentAccount
+                ? t("settings.purgingAndSigningOut")
+                : t("settings.purgeAndSignOut")}
+            </button>
+          )}
         </div>
       </div>
     </section>

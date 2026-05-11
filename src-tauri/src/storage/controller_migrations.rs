@@ -91,6 +91,7 @@ pub async fn run(pool: &SqlitePool) -> AppResult<()> {
             payload_json TEXT NOT NULL DEFAULT '{}',
             result_json TEXT,
             error_message TEXT,
+            attempt_count INTEGER NOT NULL DEFAULT 0,
             created_at_ts INTEGER NOT NULL DEFAULT (unixepoch()),
             updated_at_ts INTEGER NOT NULL DEFAULT (unixepoch()),
             started_at_ts INTEGER,
@@ -131,6 +132,13 @@ pub async fn run(pool: &SqlitePool) -> AppResult<()> {
             .map_err(|err| AppError::Storage(err.to_string()))?;
     }
 
+    ensure_column(
+        pool,
+        "job_items",
+        "attempt_count",
+        "INTEGER NOT NULL DEFAULT 0",
+    )
+    .await?;
     ensure_column(pool, "app_settings", "active_embedding_provider", "TEXT").await?;
     ensure_column(pool, "app_settings", "active_embedding_model", "TEXT").await?;
 

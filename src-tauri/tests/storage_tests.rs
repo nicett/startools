@@ -369,7 +369,7 @@ async fn migrations_upgrade_existing_repository_table_and_create_metadata_tables
     assert_eq!(repo.language.as_deref(), Some("Rust"));
     assert_eq!(repo.stargazers_count, 100);
     assert_eq!(repo.forks_count, 10);
-    assert_eq!(repo.is_starred, true);
+    assert!(repo.is_starred);
     assert!(repo.topics.is_empty());
 
     for table_name in [

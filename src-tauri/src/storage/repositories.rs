@@ -472,7 +472,7 @@ impl Db {
         let mut tx = self.pool().begin().await.map_err(|err| {
             AppError::Storage(format!("begin repository upsert transaction: {err}"))
         })?;
-        let repository_id = upsert_repository_with_connection(&mut *tx, &input).await?;
+        let repository_id = upsert_repository_with_connection(tx.as_mut(), &input).await?;
         tx.commit().await.map_err(|err| {
             AppError::Storage(format!("commit repository upsert transaction: {err}"))
         })?;
@@ -842,11 +842,11 @@ impl Db {
             ))
         })?;
 
-        upsert_repo_analysis_with_connection(&mut *tx, repository_id, output).await?;
-        mark_repo_embeddings_stale_with_connection(&mut *tx, repository_id).await?;
+        upsert_repo_analysis_with_connection(tx.as_mut(), repository_id, output).await?;
+        mark_repo_embeddings_stale_with_connection(tx.as_mut(), repository_id).await?;
 
         if let Some(usage) = usage {
-            insert_usage_with_connection(&mut *tx, usage).await.map_err(|err| match err {
+            insert_usage_with_connection(tx.as_mut(), usage).await.map_err(|err| match err {
                 AppError::Storage(message) => AppError::Storage(format!(
                     "insert usage while saving repo analysis for repository {repository_id}: {message}"
                 )),
@@ -939,8 +939,9 @@ impl Db {
         })?;
 
         let collection_id =
-            upsert_collection_with_connection(&mut *tx, title, description, summary_json).await?;
-        replace_collection_items_with_connection(&mut *tx, collection_id, items).await?;
+            upsert_collection_with_connection(tx.as_mut(), title, description, summary_json)
+                .await?;
+        replace_collection_items_with_connection(tx.as_mut(), collection_id, items).await?;
 
         tx.commit().await.map_err(|err| {
             AppError::Storage(format!(

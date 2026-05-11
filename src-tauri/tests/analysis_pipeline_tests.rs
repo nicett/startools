@@ -1,16 +1,10 @@
 use async_trait::async_trait;
-use serde_json::json;
 use startools_lib::ai::{AiResponse, RepoAnalysisInput, RepoAnalysisOutput, RepoAnalyzer};
-use startools_lib::analysis::{
-    analyze_repository, analyze_repository_with_embedding_index_options,
-};
-use startools_lib::domain::{TaskKind, TaskStatus, UsageRecord};
+use startools_lib::analysis::analyze_repository;
+use startools_lib::domain::UsageRecord;
 use startools_lib::error::AppError;
 use startools_lib::storage::search::{RepoEmbeddingStatusInput, RepoEmbeddingStatusKind};
-use startools_lib::storage::{Db, JobKind, JobStatus, RepositoryInput};
-use startools_lib::tasks::runner::{
-    claim_repository_tasks_up_to_limit, RepositoryTaskClaimBatch, REPOSITORY_TASK_CONCURRENCY,
-};
+use startools_lib::storage::{Db, RepositoryInput};
 use std::sync::{Arc, Mutex};
 
 fn sample_repository_input(account_id: i64, github_id: i64) -> RepositoryInput {
@@ -385,46 +379,7 @@ async fn repository_analysis_records_provider_and_model_from_analyzer() {
 }
 
 #[tokio::test]
-async fn repository_analysis_creates_embedding_index_job_item_after_success() {
-    let db = Db::in_memory().await.unwrap();
-    let repo_id = seed_repo(&db).await;
-
-    analyze_repository_with_embedding_index_options(
-        &db,
-        &MockAnalyzer {
-            output: sample_output("Desktop app framework", 92),
-            usage: Some(sample_usage()),
-            provider: "mock",
-            model: "mock",
-        },
-        repo_id,
-        false,
-        Some("local-fastembed"),
-        Some("intfloat/multilingual-e5-base"),
-    )
-    .await
-    .unwrap();
-
-    let old_task_count: (i64,) =
-        sqlx::query_as("SELECT COUNT(*) FROM tasks WHERE kind = 'build_repo_vector_index'")
-            .fetch_one(db.pool())
-            .await
-            .unwrap();
-    assert_eq!(old_task_count.0, 0);
-
-    let job_id = "embedding-index:1:local-fastembed:intfloat__multilingual-e5-base";
-    let job = db.job_by_id(job_id).await.unwrap().unwrap();
-    assert_eq!(job.kind, JobKind::EmbeddingIndex);
-    assert_eq!(job.status, JobStatus::Running);
-
-    let items = db.job_items_for_job(job_id).await.unwrap();
-    assert_eq!(items.len(), 1);
-    assert_eq!(items[0].target_id, repo_id.to_string());
-    assert_eq!(items[0].status, JobStatus::Pending);
-}
-
-#[tokio::test]
-async fn repository_analysis_marks_existing_embedding_stale_before_creating_job_item() {
+async fn repository_analysis_marks_existing_embedding_stale_without_creating_embedding_job() {
     let db = Db::in_memory().await.unwrap();
     let repo_id = seed_repo(&db).await;
     db.upsert_repo_embedding_status(RepoEmbeddingStatusInput {
@@ -439,7 +394,7 @@ async fn repository_analysis_marks_existing_embedding_stale_before_creating_job_
     .await
     .unwrap();
 
-    analyze_repository_with_embedding_index_options(
+    analyze_repository(
         &db,
         &MockAnalyzer {
             output: sample_output("Updated desktop app framework", 94),
@@ -448,9 +403,6 @@ async fn repository_analysis_marks_existing_embedding_stale_before_creating_job_
             model: "mock",
         },
         repo_id,
-        false,
-        Some("local-fastembed"),
-        Some("intfloat/multilingual-e5-base"),
     )
     .await
     .unwrap();
@@ -461,154 +413,9 @@ async fn repository_analysis_marks_existing_embedding_stale_before_creating_job_
         .unwrap()
         .unwrap();
     assert_eq!(status.status, RepoEmbeddingStatusKind::Stale);
-
-    let items = db
-        .job_items_for_job("embedding-index:1:local-fastembed:intfloat__multilingual-e5-base")
+    assert!(db
+        .job_by_id("embedding-index:1:local-fastembed:intfloat__multilingual-e5-base")
         .await
-        .unwrap();
-    assert_eq!(items.len(), 1);
-    assert_eq!(items[0].target_id, repo_id.to_string());
-}
-
-#[tokio::test]
-async fn repository_task_worker_claims_multiple_supported_tasks_up_to_limit() {
-    let db = Db::in_memory().await.unwrap();
-    let repo_id = seed_repo(&db).await;
-
-    let unsupported_task_id = db
-        .enqueue_task(startools_lib::storage::NewTask {
-            kind: TaskKind::SyncStars,
-            payload: json!({ "repository_id": repo_id }),
-        })
-        .await
-        .unwrap();
-    let first_supported_task_id = db
-        .enqueue_task(startools_lib::storage::NewTask {
-            kind: TaskKind::AnalyzeRepo,
-            payload: json!({ "repository_id": repo_id }),
-        })
-        .await
-        .unwrap();
-    let second_supported_task_id = db
-        .enqueue_task(startools_lib::storage::NewTask {
-            kind: TaskKind::BuildRepoVectorIndex,
-            payload: json!({ "repository_id": repo_id }),
-        })
-        .await
-        .unwrap();
-    let third_supported_task_id = db
-        .enqueue_task(startools_lib::storage::NewTask {
-            kind: TaskKind::AnalyzeRepo,
-            payload: json!({ "repository_id": repo_id }),
-        })
-        .await
-        .unwrap();
-
-    let claimed = claim_repository_tasks_up_to_limit(
-        &db,
-        &[TaskKind::AnalyzeRepo, TaskKind::BuildRepoVectorIndex],
-        REPOSITORY_TASK_CONCURRENCY,
-    )
-    .await
-    .unwrap();
-
-    assert_eq!(claimed.tasks.len(), REPOSITORY_TASK_CONCURRENCY);
-    assert_eq!(claimed.tasks[0].id, first_supported_task_id);
-    assert_eq!(claimed.tasks[0].kind, TaskKind::AnalyzeRepo);
-    assert_eq!(claimed.tasks[1].id, second_supported_task_id);
-    assert_eq!(claimed.tasks[1].kind, TaskKind::BuildRepoVectorIndex);
-    assert!(claimed.claim_error.is_none());
-
-    let unsupported_task = db.get_task(unsupported_task_id).await.unwrap().unwrap();
-    assert_eq!(unsupported_task.status, TaskStatus::Pending);
-
-    let third_supported_task = db.get_task(third_supported_task_id).await.unwrap().unwrap();
-    assert_eq!(third_supported_task.status, TaskStatus::Pending);
-}
-
-#[tokio::test]
-async fn repository_task_worker_claim_helper_caps_limit_to_concurrency() {
-    let db = Db::in_memory().await.unwrap();
-    let repo_id = seed_repo(&db).await;
-
-    for _ in 0..4 {
-        db.enqueue_task(startools_lib::storage::NewTask {
-            kind: TaskKind::AnalyzeRepo,
-            payload: json!({ "repository_id": repo_id }),
-        })
-        .await
-        .unwrap();
-    }
-
-    let claimed = claim_repository_tasks_up_to_limit(
-        &db,
-        &[TaskKind::AnalyzeRepo],
-        REPOSITORY_TASK_CONCURRENCY + 10,
-    )
-    .await
-    .unwrap();
-
-    assert_eq!(claimed.tasks.len(), REPOSITORY_TASK_CONCURRENCY);
-    assert!(claimed.claim_error.is_none());
-    let next_task = db.claim_next_task().await.unwrap().unwrap();
-    assert_eq!(next_task.kind, TaskKind::AnalyzeRepo);
-}
-
-#[tokio::test]
-async fn repository_task_worker_keeps_partially_claimed_tasks_when_later_claim_fails() {
-    let db = Db::in_memory().await.unwrap();
-    let repo_id = seed_repo(&db).await;
-
-    let first_task_id = db
-        .enqueue_task(startools_lib::storage::NewTask {
-            kind: TaskKind::AnalyzeRepo,
-            payload: json!({ "repository_id": repo_id }),
-        })
-        .await
-        .unwrap();
-    let second_task_id = db
-        .enqueue_task(startools_lib::storage::NewTask {
-            kind: TaskKind::AnalyzeRepo,
-            payload: json!({ "repository_id": repo_id }),
-        })
-        .await
-        .unwrap();
-
-    sqlx::query(
-        r#"CREATE TRIGGER fail_second_claim
-        BEFORE UPDATE ON tasks
-        WHEN NEW.status = 'running'
-          AND (SELECT COUNT(*) FROM tasks WHERE status = 'running') >= 1
-        BEGIN
-            SELECT RAISE(FAIL, 'forced claim failure');
-        END;"#,
-    )
-    .execute(db.pool())
-    .await
-    .unwrap();
-
-    let batch = claim_repository_tasks_up_to_limit(
-        &db,
-        &[TaskKind::AnalyzeRepo],
-        REPOSITORY_TASK_CONCURRENCY,
-    )
-    .await
-    .unwrap();
-
-    assert_eq!(batch.tasks.len(), 1);
-    assert_eq!(batch.tasks[0].id, first_task_id);
-    assert_eq!(batch.tasks[0].kind, TaskKind::AnalyzeRepo);
-    assert!(matches!(
-        batch,
-        RepositoryTaskClaimBatch {
-            claim_error: Some(_),
-            ..
-        }
-    ));
-
-    let first_task = db.get_task(first_task_id).await.unwrap().unwrap();
-    assert_eq!(first_task.status, TaskStatus::Running);
-
-    let second_task = db.get_task(second_task_id).await.unwrap().unwrap();
-    assert_eq!(second_task.status, TaskStatus::Pending);
+        .unwrap()
+        .is_none());
 }

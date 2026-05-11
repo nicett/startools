@@ -549,16 +549,17 @@ impl Db {
         Ok(())
     }
 
-    pub async fn has_pending_or_running_vector_index_tasks(
+    pub async fn has_pending_or_running_embedding_job_items(
         &self,
         embedding_provider: &str,
         embedding_model: &str,
     ) -> AppResult<bool> {
         let (count,): (i64,) = sqlx::query_as(
             r#"SELECT COUNT(*)
-            FROM tasks
-            WHERE kind = 'build_repo_vector_index'
+            FROM job_items
+            WHERE kind = 'embedding_index'
               AND status IN ('pending', 'running')
+              AND json_valid(payload_json)
               AND json_extract(payload_json, '$.embedding_provider') = ?1
               AND json_extract(payload_json, '$.embedding_model') = ?2"#,
         )
@@ -568,7 +569,7 @@ impl Db {
         .await
         .map_err(|err| {
             AppError::Storage(format!(
-                "count pending vector index tasks for {embedding_provider}:{embedding_model}: {err}"
+                "count pending embedding job items for {embedding_provider}:{embedding_model}: {err}"
             ))
         })?;
 
@@ -1021,36 +1022,6 @@ impl Db {
         })?;
 
         Ok(rows.into_iter().map(|(repo_id,)| repo_id).collect())
-    }
-
-    pub async fn has_pending_repository_vector_index_task_for_model(
-        &self,
-        repo_id: i64,
-        provider: &str,
-        model: &str,
-    ) -> AppResult<bool> {
-        let (count,): (i64,) = sqlx::query_as(
-            r#"SELECT COUNT(*)
-            FROM tasks
-            WHERE kind = 'build_repo_vector_index'
-              AND status IN ('pending', 'running')
-              AND json_valid(payload_json)
-              AND CAST(json_extract(payload_json, '$.repository_id') AS INTEGER) = ?1
-              AND json_extract(payload_json, '$.embedding_provider') = ?2
-              AND json_extract(payload_json, '$.embedding_model') = ?3"#,
-        )
-        .bind(repo_id)
-        .bind(provider)
-        .bind(model)
-        .fetch_one(self.pool())
-        .await
-        .map_err(|err| {
-            AppError::Storage(format!(
-                "check pending repository vector index task for {repo_id}:{provider}:{model}: {err}"
-            ))
-        })?;
-
-        Ok(count > 0)
     }
 
     pub async fn increment_embedding_index_job_completed(

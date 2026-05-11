@@ -1,7 +1,8 @@
 use async_trait::async_trait;
 use startools_lib::error::{AppError, AppResult};
 use startools_lib::search::ai_finder::{
-    run_ai_finder_payload, run_ai_finder_payload_with_vector_store, AiFinderInput,
+    run_ai_finder_payload, run_ai_finder_payload_for_account,
+    run_ai_finder_payload_with_vector_store, AiFinderInput,
 };
 use startools_lib::search::repository_indexer::repository_scope_from_vector_doc_id;
 use startools_lib::search::{VectorSearchHit, VectorStore, VectorUpsert};
@@ -10,6 +11,7 @@ use startools_lib::storage::{
 };
 use std::sync::{Arc, Mutex};
 
+#[allow(clippy::too_many_arguments)]
 fn sample_repository_input(
     account_id: i64,
     github_id: i64,
@@ -322,6 +324,88 @@ async fn ai_finder_ignores_noisy_low_signal_tokens() {
 }
 
 #[tokio::test]
+async fn ai_finder_can_search_mounted_account_without_account_db_current_account() {
+    let db = Db::in_memory().await.unwrap();
+    let mounted_account_id = 124;
+    let repository_id = db
+        .upsert_repository(sample_repository_input(
+            mounted_account_id,
+            201,
+            "mounted/react-admin",
+            Some("React admin dashboard components"),
+            vec!["react", "admin", "dashboard"],
+            Some("TypeScript"),
+            "2026-04-05T10:00:00Z",
+            "2026-04-18T00:00:00Z",
+        ))
+        .await
+        .unwrap();
+    db.upsert_repo_analysis(
+        repository_id,
+        &sample_output("React admin dashboard toolkit", 91),
+    )
+    .await
+    .unwrap();
+
+    let payload = run_ai_finder_payload_for_account(
+        &db,
+        mounted_account_id,
+        AiFinderInput {
+            query: "react admin dashboard".to_string(),
+            clarification_answer: None,
+            locale: Some("en".to_string()),
+        },
+        None,
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(payload.search_mode, "basic");
+    assert_eq!(payload.candidates.len(), 1);
+    assert_eq!(payload.candidates[0].full_name, "mounted/react-admin");
+}
+
+#[tokio::test]
+async fn ai_finder_infers_single_repository_account_when_current_account_is_missing() {
+    let db = Db::in_memory().await.unwrap();
+    let account_id = 124;
+    let repository_id = db
+        .upsert_repository(sample_repository_input(
+            account_id,
+            202,
+            "inferred/react-admin",
+            Some("React admin dashboard components"),
+            vec!["react", "admin", "dashboard"],
+            Some("TypeScript"),
+            "2026-04-05T10:00:00Z",
+            "2026-04-18T00:00:00Z",
+        ))
+        .await
+        .unwrap();
+    db.upsert_repo_analysis(
+        repository_id,
+        &sample_output("React admin dashboard toolkit", 91),
+    )
+    .await
+    .unwrap();
+
+    let payload = run_ai_finder_payload(
+        &db,
+        AiFinderInput {
+            query: "react admin dashboard".to_string(),
+            clarification_answer: None,
+            locale: Some("en".to_string()),
+        },
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(payload.search_mode, "basic");
+    assert_eq!(payload.candidates.len(), 1);
+    assert_eq!(payload.candidates[0].full_name, "inferred/react-admin");
+}
+
+#[tokio::test]
 async fn ai_finder_can_return_semantic_matches_without_indexing_during_query() {
     let db = seeded_db().await;
     let account = db.current_account().await.unwrap().unwrap();
@@ -366,8 +450,10 @@ async fn ai_finder_can_return_semantic_matches_without_indexing_during_query() {
         .iter()
         .any(|group| group.kind == "semantic"));
 
-    let upserts = vector_store.upserts.lock().unwrap();
-    assert_eq!(upserts.len(), 0);
+    {
+        let upserts = vector_store.upserts.lock().unwrap();
+        assert_eq!(upserts.len(), 0);
+    }
 
     let docs = db
         .vector_documents_for_entity("repository", frameworkless_repository_id)

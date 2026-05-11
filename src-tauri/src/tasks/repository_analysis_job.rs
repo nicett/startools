@@ -2,7 +2,10 @@ use crate::{
     activity_events::now_ts,
     error::AppResult,
     job_events::{JobEventPayload, JobEventSink},
-    storage::{Db, JobInput, JobItemInput, JobItemUpdateInput, JobKind, JobStatus, JobUpdateInput},
+    storage::{
+        Db, JobEventInput, JobInput, JobItemInput, JobItemUpdateInput, JobKind, JobStatus,
+        JobUpdateInput,
+    },
 };
 
 const ANALYSIS_PENDING_STAGE: &str = "analysis_pending";
@@ -26,6 +29,10 @@ pub async fn ensure_repository_analysis_job_item(
     account_id: i64,
     repository_id: i64,
 ) -> AppResult<()> {
+    if has_unfinished_repository_analysis_job_item(db, account_id, repository_id).await? {
+        return Ok(());
+    }
+
     let job_id = repository_analysis_job_id(account_id);
     db.upsert_job(JobInput {
         id: job_id.clone(),
@@ -72,6 +79,32 @@ pub async fn has_active_repository_analysis_job_item(
     account_id: i64,
     repository_id: i64,
 ) -> AppResult<bool> {
+    has_repository_analysis_job_item_matching(db, account_id, repository_id, |status| {
+        matches!(status, JobStatus::Pending | JobStatus::Running)
+    })
+    .await
+}
+
+pub async fn has_unfinished_repository_analysis_job_item(
+    db: &Db,
+    account_id: i64,
+    repository_id: i64,
+) -> AppResult<bool> {
+    has_repository_analysis_job_item_matching(db, account_id, repository_id, |status| {
+        matches!(
+            status,
+            JobStatus::Pending | JobStatus::Running | JobStatus::Waiting | JobStatus::Failed
+        )
+    })
+    .await
+}
+
+async fn has_repository_analysis_job_item_matching(
+    db: &Db,
+    account_id: i64,
+    repository_id: i64,
+    matches_status: impl Fn(JobStatus) -> bool,
+) -> AppResult<bool> {
     let job_id = repository_analysis_job_id(account_id);
     let target_id = repository_id.to_string();
     let exists = db
@@ -81,7 +114,7 @@ pub async fn has_active_repository_analysis_job_item(
         .any(|item| {
             item.target_type == "repository"
                 && item.target_id == target_id
-                && matches!(item.status, JobStatus::Pending | JobStatus::Running)
+                && matches_status(item.status)
         });
 
     Ok(exists)
@@ -154,19 +187,47 @@ pub async fn emit_repository_analysis_job_event(
         .into_iter()
         .find(|item| item.target_id == target_id);
 
+    let stage = item
+        .as_ref()
+        .map(|item| item.stage.clone())
+        .unwrap_or_else(|| job.stage.clone());
+    let message = job
+        .message
+        .clone()
+        .unwrap_or_else(|| "Analyzing repositories".to_string());
+    let error = error.or_else(|| job.error_message.clone());
+    let target_label = item
+        .as_ref()
+        .and_then(|item| item.target_label.clone())
+        .unwrap_or_else(|| format!("repository {target_id}"));
+    let message = match stage.as_str() {
+        ANALYSIS_RUNNING_STAGE => format!("Analyzing {target_label}"),
+        ANALYSIS_READY_STAGE => format!("Analysis completed for {target_label}"),
+        ANALYSIS_FAILED_STAGE => format!("Analysis failed for {target_label}"),
+        _ => message,
+    };
+
+    db.insert_job_event(JobEventInput {
+        job_id: job.id.clone(),
+        item_id: item.as_ref().map(|item| item.id.clone()),
+        kind: JobKind::RepositoryAnalysis,
+        status: job.status,
+        stage: stage.clone(),
+        message: Some(message.clone()),
+        current_count: Some(job.current_count),
+        total_count: Some(job.total_count),
+        error_message: error.clone(),
+    })
+    .await?;
+
     event_sink.emit_job_event(JobEventPayload {
         job_id: job.id,
         item_id: item.as_ref().map(|item| item.id.clone()),
         kind: JobKind::RepositoryAnalysis.as_str().to_string(),
         status: job.status.as_str().to_string(),
-        stage: item
-            .as_ref()
-            .map(|item| item.stage.clone())
-            .unwrap_or_else(|| job.stage.clone()),
+        stage,
         title: job.title,
-        message: job
-            .message
-            .unwrap_or_else(|| "Analyzing repositories".to_string()),
+        message,
         current: Some(job.current_count),
         total: Some(job.total_count),
         failed: Some(job.failed_count),
@@ -175,7 +236,7 @@ pub async fn emit_repository_analysis_job_event(
         target_label: item.and_then(|item| item.target_label),
         embedding_provider: None,
         embedding_model: None,
-        error: error.or(job.error_message),
+        error,
         updated_at_ts: job.updated_at_ts.max(now_ts()),
     });
 

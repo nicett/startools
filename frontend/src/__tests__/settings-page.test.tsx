@@ -106,6 +106,11 @@ function renderSettings(
   models: LocalEmbeddingModelsPayload | null = localEmbeddingModels,
   installProgress: LocalEmbeddingModelInstallProgressPayload | null = null,
   installSpeedBytesPerSecond: number | null = null,
+  options: {
+    isPurgingCurrentAccount?: boolean;
+    statusMessage?: string | null;
+    purgeStatusMessage?: string | null;
+  } = {},
 ) {
   return render(
     <SettingsPage
@@ -119,10 +124,13 @@ function renderSettings(
       isSyncing={false}
       isSavingAiSettings={false}
       isTestingChat={false}
+      isPurgingCurrentAccount={options.isPurgingCurrentAccount ?? false}
       isInstallingLocalEmbeddingModel={Boolean(installProgress)}
       installingLocalEmbeddingModelId={installProgress?.model_id ?? null}
       localEmbeddingInstallProgress={installProgress}
       localEmbeddingInstallSpeedBytesPerSecond={installSpeedBytesPerSecond}
+      statusMessage={options.statusMessage ?? null}
+      purgeStatusMessage={options.purgeStatusMessage ?? null}
       onLocaleChange={vi.fn()}
       onSignInWithGitHub={vi.fn()}
       onSyncStars={vi.fn()}
@@ -168,6 +176,18 @@ test("renders local credentials notice", () => {
   );
 
   expect(screen.getByText(/当前设备本地/)).toBeInTheDocument();
+});
+
+test("renders Ollama as an explicit chat provider option", async () => {
+  await i18n.changeLanguage("en");
+
+  renderSettings({}, "en");
+
+  const provider = screen.getByRole("combobox", { name: /Chat provider/i });
+  const ollamaOption = screen.getByRole("option", { name: "Ollama" });
+
+  expect(provider).toContainElement(ollamaOption);
+  expect(ollamaOption).toHaveValue("ollama");
 });
 
 test("renders configured model values", () => {
@@ -767,41 +787,148 @@ test("renders zero-byte storage telemetry without failing", async () => {
   expect(screen.getAllByText("0 B")).toHaveLength(3);
 });
 
-test("keeps purge button disabled until zh-CN confirmation text matches the trimmed confirmation word", async () => {
+test("expands purge confirmation on first click without purging immediately", async () => {
+  await i18n.changeLanguage("en");
+  const user = userEvent.setup();
+  const onPurgeCurrentAccountAndSignOut = vi.fn();
+
+  renderSettings(
+    {},
+    "en",
+    vi.fn(),
+    vi.fn(),
+    onPurgeCurrentAccountAndSignOut,
+  );
+
+  expect(screen.queryByLabelText('Type "CONFIRM" to continue')).not.toBeInTheDocument();
+
+  await user.click(screen.getByRole("button", { name: "Purge and Sign out" }));
+
+  expect(screen.getByLabelText('Type "CONFIRM" to continue')).toBeInTheDocument();
+  expect(onPurgeCurrentAccountAndSignOut).not.toHaveBeenCalled();
+});
+
+test("shows feedback instead of ignoring clicks when purge confirmation does not match", async () => {
+  await i18n.changeLanguage("en");
+  const user = userEvent.setup();
+  const onPurgeCurrentAccountAndSignOut = vi.fn();
+
+  renderSettings(
+    {},
+    "en",
+    vi.fn(),
+    vi.fn(),
+    onPurgeCurrentAccountAndSignOut,
+  );
+
+  await user.click(screen.getByRole("button", { name: "Purge and Sign out" }));
+  await user.type(screen.getByLabelText('Type "CONFIRM" to continue'), "confirm");
+  await user.click(screen.getByRole("button", { name: "Purge and Sign out" }));
+
+  expect(screen.getByText("Confirmation text does not match.")).toBeInTheDocument();
+  expect(onPurgeCurrentAccountAndSignOut).not.toHaveBeenCalled();
+});
+
+test("calls purge when zh-CN confirmation text matches", async () => {
+  const user = userEvent.setup();
+  const onPurgeCurrentAccountAndSignOut = vi.fn();
+
+  renderSettings(
+    {},
+    "zh-CN",
+    vi.fn(),
+    vi.fn(),
+    onPurgeCurrentAccountAndSignOut,
+  );
+
+  await user.click(screen.getByRole("button", { name: "清理并退出" }));
+  await user.type(screen.getByLabelText('输入“确认”以继续'), "确认");
+  await user.click(screen.getByRole("button", { name: "清理并退出" }));
+
+  expect(onPurgeCurrentAccountAndSignOut).toHaveBeenCalledTimes(1);
+});
+
+test("shows purge progress and blocks duplicate purge clicks while request is running", async () => {
+  const onPurgeCurrentAccountAndSignOut = vi.fn();
+
+  renderSettings(
+    {},
+    "zh-CN",
+    vi.fn(),
+    vi.fn(),
+    onPurgeCurrentAccountAndSignOut,
+    localEmbeddingModels,
+    null,
+    null,
+    { isPurgingCurrentAccount: true },
+  );
+
+  const purgeButton = screen.getByRole("button", { name: "正在清理..." });
+  expect(purgeButton).toBeDisabled();
+  expect(onPurgeCurrentAccountAndSignOut).not.toHaveBeenCalled();
+});
+
+test("shows purge command failures next to the purge confirmation controls", async () => {
+  const user = userEvent.setup();
+
+  renderSettings(
+    {},
+    "zh-CN",
+    vi.fn(),
+    vi.fn(),
+    vi.fn(),
+    localEmbeddingModels,
+    null,
+    null,
+    { purgeStatusMessage: "Cannot purge account while repository jobs are still running" },
+  );
+
+  await user.click(screen.getByRole("button", { name: "清理并退出" }));
+
+  expect(
+    screen.getByText("Cannot purge account while repository jobs are still running"),
+  ).toBeInTheDocument();
+});
+
+test("blocks purge until zh-CN confirmation text matches the trimmed confirmation word", async () => {
   const user = userEvent.setup();
 
   renderSettings({}, "zh-CN");
+
+  await user.click(screen.getByRole("button", { name: "清理并退出" }));
 
   const purgeButton = screen.getByRole("button", { name: "清理并退出" });
   const confirmationInput = screen.getByLabelText('输入“确认”以继续');
 
   expect(screen.getByRole("button", { name: "退出登录" })).toBeInTheDocument();
-  expect(purgeButton).toBeDisabled();
+  expect(purgeButton).toHaveAttribute("aria-disabled", "true");
 
   await user.type(confirmationInput, "确认中");
-  expect(purgeButton).toBeDisabled();
+  expect(purgeButton).toHaveAttribute("aria-disabled", "true");
 
   await user.clear(confirmationInput);
   await user.type(confirmationInput, " 确认 ");
-  expect(purgeButton).toBeEnabled();
+  expect(purgeButton).toHaveAttribute("aria-disabled", "false");
 });
 
-test("keeps purge button disabled until en confirmation text matches the trimmed confirmation word", async () => {
+test("blocks purge until en confirmation text matches the trimmed confirmation word", async () => {
   await i18n.changeLanguage("en");
   const user = userEvent.setup();
 
   renderSettings({}, "en");
 
+  await user.click(screen.getByRole("button", { name: "Purge and Sign out" }));
+
   const purgeButton = screen.getByRole("button", { name: "Purge and Sign out" });
   const confirmationInput = screen.getByLabelText('Type "CONFIRM" to continue');
 
   expect(screen.getByRole("button", { name: "Sign out" })).toBeInTheDocument();
-  expect(purgeButton).toBeDisabled();
+  expect(purgeButton).toHaveAttribute("aria-disabled", "true");
 
   await user.type(confirmationInput, "confirm");
-  expect(purgeButton).toBeDisabled();
+  expect(purgeButton).toHaveAttribute("aria-disabled", "true");
 
   await user.clear(confirmationInput);
   await user.type(confirmationInput, " CONFIRM ");
-  expect(purgeButton).toBeEnabled();
+  expect(purgeButton).toHaveAttribute("aria-disabled", "false");
 });

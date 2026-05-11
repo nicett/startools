@@ -6,7 +6,6 @@ pub mod repositories;
 pub mod search;
 pub mod settings;
 pub mod sync_runs;
-pub mod tasks;
 pub mod usage;
 
 use std::{path::Path, time::Duration};
@@ -19,8 +18,8 @@ use sqlx::{
 use crate::error::{AppError, AppResult};
 
 pub use jobs::{
-    JobCenterFilter, JobInput, JobItemCounts, JobItemInput, JobItemRow, JobItemUpdateInput,
-    JobKind, JobRow, JobStage, JobStatus, JobUpdateInput,
+    JobCenterFilter, JobEventInput, JobEventRow, JobInput, JobItemCounts, JobItemInput, JobItemRow,
+    JobItemUpdateInput, JobKind, JobRow, JobStage, JobStatus, JobUpdateInput,
 };
 pub use repositories::RepositoryInput;
 pub use settings::{AppSettings, SettingsInput};
@@ -28,7 +27,6 @@ pub use sync_runs::{
     NewSyncRun, NewSyncRunChange, SyncCenterSnapshot, SyncChangeKind, SyncRunStage, SyncRunStatus,
     SyncTriggerSource,
 };
-pub use tasks::{NewTask, StoredTask};
 pub use usage::{UsageInput, UsageTotals};
 
 #[derive(Clone)]

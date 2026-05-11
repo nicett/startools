@@ -88,6 +88,7 @@ export interface ActivityCenterPayload {
 }
 
 export type JobStatus = "pending" | "running" | "waiting" | "succeeded" | "failed" | "cancelled";
+export type JobCenterPageFilter = "all" | "running" | "waiting" | "failed" | "completed";
 export type JobKind =
   | "sync_stars"
   | "model_download"
@@ -109,13 +110,69 @@ export interface JobCenterItem {
   title: string;
   message: string | null;
   progress: ActivityProgress | null;
+  succeeded_count: number;
+  pending_count: number;
+  running_count: number;
   failed_count: number;
+  details: JobCenterDetail[];
+  events?: JobCenterEvent[];
   error: string | null;
   updated_at_ts: number;
 }
 
+export interface JobCenterEvent {
+  id: number;
+  job_id: string;
+  item_id: string | null;
+  kind: JobKind;
+  status: JobStatus;
+  stage: string;
+  message: string | null;
+  current_count: number | null;
+  total_count: number | null;
+  error: string | null;
+  created_at_ts: number;
+}
+
+export interface JobCenterDetail {
+  item_id: string;
+  job_id: string;
+  kind: JobKind;
+  target_type: string;
+  target_id: string;
+  target_label: string | null;
+  status: JobStatus;
+  stage: string;
+  attempt_count: number;
+  payload_json: unknown;
+  result_json: unknown | null;
+  error: string | null;
+  updated_at_ts: number;
+}
+
+export interface JobWorkerSummary {
+  key: JobKind;
+  kind: JobKind;
+  label: string;
+  status: JobStatus | "idle";
+  stage: string;
+  current_item: JobCenterDetail | null;
+  completed_count: number;
+  total_count: number;
+  queued_count: number;
+  pending_count: number;
+  running_count: number;
+  failed_count: number;
+  succeeded_count: number;
+  last_updated_at: number | null;
+  updated_at_ts: number | null;
+  stale_after_seconds: number;
+}
+
 export interface JobCenterPayload {
   overview: JobCenterOverview;
+  workers: JobWorkerSummary[];
+  failed_items: JobCenterDetail[];
   items: JobCenterItem[];
 }
 
@@ -124,6 +181,14 @@ export interface JobStartPayload {
   accepted: boolean;
   status: JobStatus;
   message: string;
+}
+
+export interface JobMaintenancePayload {
+  affected_count: number;
+}
+
+export interface RetryJobItemsInput {
+  item_ids: string[];
 }
 
 export interface JobEventPayload {
@@ -422,7 +487,6 @@ export interface SyncStarsResult {
 
 export interface GitHubLoginPayload {
   github_login: string;
-  sync: SyncStarsResult;
 }
 
 export interface SyncRequestPayload {

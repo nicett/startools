@@ -1,38 +1,5 @@
-use startools_lib::domain::{Account, TaskKind, TaskStatus, UsageRecord};
+use startools_lib::domain::{Account, UsageRecord};
 use startools_lib::error::{AppError, CommandError};
-
-#[test]
-fn task_kind_serializes_as_snake_case() {
-    let value = serde_json::to_value(TaskKind::AnalyzeRepo).unwrap();
-    assert_eq!(value, "analyze_repo");
-}
-
-#[test]
-fn task_kind_serializes_build_repo_vector_index_as_snake_case() {
-    let value = serde_json::to_value(TaskKind::BuildRepoVectorIndex).unwrap();
-    assert_eq!(value, "build_repo_vector_index");
-}
-
-#[test]
-fn task_status_recovers_running_as_pending() {
-    assert_eq!(
-        TaskStatus::Running.recovered_after_startup(),
-        TaskStatus::Pending
-    );
-    assert_eq!(
-        TaskStatus::Paused.recovered_after_startup(),
-        TaskStatus::Paused
-    );
-}
-
-#[test]
-fn task_status_serializes_and_deserializes_running() {
-    let serialized = serde_json::to_value(TaskStatus::Running).unwrap();
-    assert_eq!(serialized, "running");
-
-    let deserialized: TaskStatus = serde_json::from_value(serialized).unwrap();
-    assert_eq!(deserialized, TaskStatus::Running);
-}
 
 #[test]
 fn usage_record_calculates_estimated_cost() {

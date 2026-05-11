@@ -1,52 +1,30 @@
 use async_trait::async_trait;
-use serde_json::Value;
 use std::sync::Arc;
-use tokio::time::{sleep, Duration};
+use tokio::time::{sleep, timeout, Duration};
 
 use crate::{
-    activity_events::{
-        now_ts, repo_task_job_id, ActivityEventKind, ActivityEventPayload, ActivityEventSink,
-        ActivityEventStage, ActivityEventStatus, NoopActivityEventSink,
-    },
+    activity_events::ActivityEventSink,
     ai::{rig_chat_config_from_settings, RepoAnalyzer, RigRepoAnalyzer},
-    analysis::analyze_repository_with_embedding_index_options,
+    analysis::analyze_repository,
     app_state::AppState,
-    domain::{TaskKind, TaskStatus},
     error::{AppError, AppResult},
     github::{GitHubClient, GitHubRepository},
-    job_events::{JobEventSink, NoopJobEventSink},
+    job_events::JobEventSink,
     search::{
         build_vector_store_from_settings,
         embedding_index_job::{
             run_next_unified_embedding_index_item, start_or_resume_unified_embedding_index_job,
-            unified_embedding_index_job_id,
         },
         embedding_index_readiness::promote_active_embedding_model_if_strictly_ready,
-        repository_indexer::build_repository_vector_index_for_model,
         VectorStore,
     },
-    storage::{
-        search::{RepoEmbeddingStatusInput, RepoEmbeddingStatusKind},
-        AppSettings, Db, JobItemUpdateInput, JobKind, JobStage, JobStatus, JobUpdateInput,
-        RepositoryInput, StoredTask,
-    },
+    storage::{AppSettings, Db, JobKind, JobStatus, JobUpdateInput, RepositoryInput},
     tasks::repository_analysis_job::{
         emit_repository_analysis_job_event, mark_repository_analysis_job_item_failed,
         mark_repository_analysis_job_item_running, mark_repository_analysis_job_item_succeeded,
+        repository_analysis_job_id,
     },
 };
-
-pub trait TaskHandler: Send + Sync {
-    fn can_handle(&self, task: &StoredTask) -> bool;
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct TaskRunOutcome {
-    pub task_id: i64,
-    pub kind: TaskKind,
-    pub status: TaskStatus,
-    pub error: Option<String>,
-}
 
 #[async_trait]
 pub trait RepositoryMetadataRefresher: Send + Sync {
@@ -64,20 +42,10 @@ impl RepositoryMetadataRefresher for GitHubRepositoryRefresher {
     }
 }
 
-#[doc(hidden)]
-#[derive(Debug, Default)]
-pub struct RepositoryTaskClaimBatch {
-    pub tasks: Vec<StoredTask>,
-    pub claim_error: Option<String>,
-}
-
 const TASK_WORKER_POLL_INTERVAL: Duration = Duration::from_secs(2);
-#[doc(hidden)]
-pub const REPOSITORY_TASK_CONCURRENCY: usize = 2;
-
-pub async fn recover_tasks(db: &Db) -> AppResult<u64> {
-    db.recover_interrupted_tasks().await
-}
+const REPOSITORY_ANALYSIS_TIMEOUT: Duration = Duration::from_secs(300);
+const ANALYSIS_WAITING_STAGE: &str = "analysis_waiting";
+const REPEATED_SYSTEMIC_ERROR_PAUSE_THRESHOLD: usize = 3;
 
 pub async fn recover_repository_job_items(db: &Db) -> AppResult<u64> {
     let embedding = db
@@ -89,162 +57,24 @@ pub async fn recover_repository_job_items(db: &Db) -> AppResult<u64> {
     Ok(embedding + repository_analysis)
 }
 
-pub async fn convert_legacy_repository_tasks_to_job_items(db: &Db) -> AppResult<u64> {
-    let rows = sqlx::query_as::<_, (i64, String, String)>(
-        r#"SELECT id, kind, payload_json
-        FROM tasks
-        WHERE status IN ('pending', 'running', 'failed')
-          AND kind IN ('analyze_repo', 'build_repo_vector_index')
-        ORDER BY id ASC"#,
-    )
-    .fetch_all(db.pool())
-    .await
-    .map_err(|err| AppError::Storage(format!("load legacy repository tasks: {err}")))?;
-
-    let mut converted_count = 0_u64;
-    for (task_id, kind, payload_json) in rows {
-        let payload: Value = serde_json::from_str(&payload_json).map_err(|err| {
-            AppError::Storage(format!("parse legacy task {task_id} payload: {err}"))
-        })?;
-        let Some(repository_id) = payload.get("repository_id").and_then(Value::as_i64) else {
-            db.mark_legacy_task_converted(task_id).await?;
-            continue;
-        };
-        let Some(repository) = db.get_repository(repository_id).await? else {
-            db.mark_legacy_task_converted(task_id).await?;
-            continue;
-        };
-
-        match kind.as_str() {
-            "analyze_repo" => {
-                crate::tasks::repository_analysis_job::ensure_repository_analysis_job_item(
-                    db,
-                    repository.account_id,
-                    repository_id,
-                )
-                .await?;
-                converted_count += 1;
-            }
-            "build_repo_vector_index" => {
-                let provider = payload
-                    .get("embedding_provider")
-                    .and_then(Value::as_str)
-                    .map(str::trim)
-                    .filter(|value| !value.is_empty());
-                let model = payload
-                    .get("embedding_model")
-                    .and_then(Value::as_str)
-                    .map(str::trim)
-                    .filter(|value| !value.is_empty());
-                if let (Some(provider), Some(model)) = (provider, model) {
-                    start_or_resume_unified_embedding_index_job(
-                        db,
-                        repository.account_id,
-                        provider,
-                        model,
-                        None,
-                        None,
-                    )
-                    .await?;
-                    converted_count += 1;
-                }
-            }
-            _ => {}
-        }
-
-        db.mark_legacy_task_converted(task_id).await?;
-    }
-
-    Ok(converted_count)
-}
-
-pub async fn run_next_repository_task(
-    db: &Db,
-    analyzer: Option<&dyn RepoAnalyzer>,
-    vector_store: Option<&dyn VectorStore>,
-) -> AppResult<Option<TaskRunOutcome>> {
-    run_next_repository_task_with_refresher(db, analyzer, vector_store, None).await
-}
-
-pub async fn run_next_repository_task_with_refresher(
-    db: &Db,
-    analyzer: Option<&dyn RepoAnalyzer>,
-    vector_store: Option<&dyn VectorStore>,
-    refresher: Option<&dyn RepositoryMetadataRefresher>,
-) -> AppResult<Option<TaskRunOutcome>> {
-    run_next_repository_task_with_activity_and_job_events(
-        db,
-        analyzer,
-        vector_store,
-        refresher,
-        Arc::new(NoopActivityEventSink),
-        Arc::new(NoopJobEventSink),
-    )
-    .await
-}
-
-pub async fn run_next_repository_task_with_events(
-    db: &Db,
-    analyzer: Option<&dyn RepoAnalyzer>,
-    vector_store: Option<&dyn VectorStore>,
-    refresher: Option<&dyn RepositoryMetadataRefresher>,
-    event_sink: Arc<dyn ActivityEventSink>,
-) -> AppResult<Option<TaskRunOutcome>> {
-    run_next_repository_task_with_activity_and_job_events(
-        db,
-        analyzer,
-        vector_store,
-        refresher,
-        event_sink,
-        Arc::new(NoopJobEventSink),
-    )
-    .await
-}
-
-pub async fn run_next_repository_task_with_activity_and_job_events(
-    db: &Db,
-    analyzer: Option<&dyn RepoAnalyzer>,
-    vector_store: Option<&dyn VectorStore>,
-    refresher: Option<&dyn RepositoryMetadataRefresher>,
-    activity_event_sink: Arc<dyn ActivityEventSink>,
-    job_event_sink: Arc<dyn JobEventSink>,
-) -> AppResult<Option<TaskRunOutcome>> {
-    let supported_kinds =
-        supported_repository_task_kinds(analyzer.is_some(), vector_store.is_some());
-    if supported_kinds.is_empty() {
-        return Ok(None);
-    }
-
-    let claim_batch = claim_repository_tasks_up_to_limit(db, &supported_kinds, 1).await?;
-    let Some(task) = claim_batch.tasks.into_iter().next() else {
-        return Ok(None);
-    };
-
-    run_claimed_repository_task_with_settings_db(
-        db,
-        db,
-        analyzer,
-        vector_store,
-        refresher,
-        task,
-        activity_event_sink,
-        job_event_sink,
-    )
-    .await
-    .map(Some)
-}
-
-pub fn spawn_repository_task_worker(state: AppState) {
+pub fn spawn_repository_analysis_worker(state: AppState) {
     tauri::async_runtime::spawn(async move {
-        if let Err(error) = run_repository_task_worker(state).await {
-            eprintln!("repository task worker stopped: {error}");
+        if let Err(error) = run_repository_analysis_worker(state).await {
+            eprintln!("repository analysis worker stopped: {error}");
         }
     });
 }
 
-async fn run_repository_task_worker(state: AppState) -> AppResult<()> {
+pub fn spawn_vector_index_worker(state: AppState) {
+    tauri::async_runtime::spawn(async move {
+        if let Err(error) = run_vector_index_worker(state).await {
+            eprintln!("vector index worker stopped: {error}");
+        }
+    });
+}
+
+async fn run_repository_analysis_worker(state: AppState) -> AppResult<()> {
     if let Some(account) = state.mounted_account() {
-        convert_legacy_repository_tasks_to_job_items(&account.db).await?;
         recover_repository_job_items(&account.db).await?;
     }
 
@@ -256,17 +86,12 @@ async fn run_repository_task_worker(state: AppState) -> AppResult<()> {
 
         let settings = state.controller_db.get_settings().await?;
         let analyzer = configured_analyzer(settings.as_ref())?;
-        let vector_store =
-            configured_vector_store(settings.as_ref(), &account.vector_db_path).await?;
         let analyzer = analyzer.as_ref().map(|value| value as &dyn RepoAnalyzer);
-        let vector_store = vector_store.as_ref().map(|value| value.as_ref());
 
-        match run_next_repository_job(
+        match run_next_repository_analysis_job_item(
             &account.db,
             &state.controller_db,
-            account.account_id,
             analyzer,
-            vector_store,
             None,
             state.activity_event_sink(),
             state.job_event_sink(),
@@ -277,7 +102,7 @@ async fn run_repository_task_worker(state: AppState) -> AppResult<()> {
             Ok(false) => sleep(TASK_WORKER_POLL_INTERVAL).await,
             Err(error) => {
                 if !is_transient_database_lock(&error) {
-                    eprintln!("repository job worker iteration failed: {error}");
+                    eprintln!("repository analysis worker iteration failed: {error}");
                 }
                 sleep(TASK_WORKER_POLL_INTERVAL).await;
             }
@@ -285,50 +110,101 @@ async fn run_repository_task_worker(state: AppState) -> AppResult<()> {
     }
 }
 
-pub async fn run_next_repository_job(
-    db: &Db,
-    settings_db: &Db,
-    account_id: i64,
-    analyzer: Option<&dyn RepoAnalyzer>,
-    vector_store: Option<&dyn VectorStore>,
-    refresher: Option<&dyn RepositoryMetadataRefresher>,
-    activity_event_sink: Arc<dyn ActivityEventSink>,
-    job_event_sink: Arc<dyn JobEventSink>,
-) -> AppResult<bool> {
-    let settings = settings_db.get_settings().await?;
-    if let (Some((embedding_provider, embedding_model)), Some(vector_store)) =
-        (embedding_key_from_settings(settings.as_ref()), vector_store)
-    {
-        match run_next_unified_embedding_index_item(
-            db,
-            vector_store,
-            account_id,
+async fn run_vector_index_worker(state: AppState) -> AppResult<()> {
+    loop {
+        let Some(account) = state.mounted_account() else {
+            sleep(TASK_WORKER_POLL_INTERVAL).await;
+            continue;
+        };
+
+        let settings = state.controller_db.get_settings().await?;
+        let Some((embedding_provider, embedding_model)) =
+            embedding_key_from_settings(settings.as_ref())
+        else {
+            sleep(TASK_WORKER_POLL_INTERVAL).await;
+            continue;
+        };
+        let Some(vector_store) =
+            configured_vector_store(settings.as_ref(), &account.vector_db_path).await?
+        else {
+            sleep(TASK_WORKER_POLL_INTERVAL).await;
+            continue;
+        };
+
+        match run_next_vector_index_job(
+            &account.db,
+            &state.controller_db,
+            account.account_id,
+            vector_store.as_ref(),
             &embedding_provider,
             &embedding_model,
-            Some(job_event_sink.clone()),
+            None,
+            state.job_event_sink(),
         )
         .await
         {
-            Ok(true) => return Ok(true),
-            Ok(false) => {}
+            Ok(true) => {}
+            Ok(false) => sleep(TASK_WORKER_POLL_INTERVAL).await,
             Err(error) => {
                 if !is_transient_database_lock(&error) {
-                    eprintln!("embedding index job item execution failed: {error}");
+                    eprintln!("vector index worker iteration failed: {error}");
                 }
-                return Err(error);
+                sleep(TASK_WORKER_POLL_INTERVAL).await;
             }
         }
     }
+}
 
-    run_next_repository_analysis_job_item(
+#[allow(clippy::too_many_arguments)]
+pub async fn run_next_vector_index_job<V: VectorStore + ?Sized>(
+    db: &Db,
+    settings_db: &Db,
+    account_id: i64,
+    vector_store: &V,
+    embedding_provider: &str,
+    embedding_model: &str,
+    embedding_dim: Option<i64>,
+    job_event_sink: Arc<dyn JobEventSink>,
+) -> AppResult<bool> {
+    let completed = start_or_resume_unified_embedding_index_job(
         db,
-        settings_db,
-        analyzer,
-        refresher,
-        activity_event_sink,
-        job_event_sink,
+        account_id,
+        embedding_provider,
+        embedding_model,
+        embedding_dim,
+        Some(job_event_sink.clone()),
     )
-    .await
+    .await?;
+    if completed {
+        return Ok(false);
+    }
+
+    let processed = run_next_unified_embedding_index_item(
+        db,
+        vector_store,
+        account_id,
+        embedding_provider,
+        embedding_model,
+        Some(job_event_sink),
+    )
+    .await?;
+
+    if processed
+        && db
+            .repo_ids_requiring_embedding(embedding_provider, embedding_model)
+            .await?
+            .is_empty()
+    {
+        promote_active_embedding_model_if_strictly_ready(
+            settings_db,
+            db,
+            embedding_provider,
+            embedding_model,
+        )
+        .await?;
+    }
+
+    Ok(processed)
 }
 
 fn is_transient_database_lock(error: &AppError) -> bool {
@@ -336,67 +212,34 @@ fn is_transient_database_lock(error: &AppError) -> bool {
     message.contains("database is locked") || message.contains("code: 5")
 }
 
-#[doc(hidden)]
-pub async fn claim_repository_tasks_up_to_limit(
+pub async fn run_next_repository_analysis_job_item(
     db: &Db,
-    supported_kinds: &[TaskKind],
-    limit: usize,
-) -> AppResult<RepositoryTaskClaimBatch> {
-    let limit = limit.min(REPOSITORY_TASK_CONCURRENCY);
-    if supported_kinds.is_empty() || limit == 0 {
-        return Ok(RepositoryTaskClaimBatch::default());
-    }
-
-    let mut claimed_tasks = Vec::with_capacity(limit);
-    let mut claim_error = None;
-    while claimed_tasks.len() < limit {
-        match db.claim_next_task_of_kinds(supported_kinds).await {
-            Ok(Some(task)) => claimed_tasks.push(task),
-            Ok(None) => break,
-            Err(error) => {
-                if claimed_tasks.is_empty() {
-                    return Err(error);
-                }
-                claim_error = Some(error.to_string());
-                break;
-            }
-        }
-    }
-
-    Ok(RepositoryTaskClaimBatch {
-        tasks: claimed_tasks,
-        claim_error,
-    })
-}
-
-#[doc(hidden)]
-pub async fn run_claimed_repository_task(
-    db: &Db,
+    settings_db: &Db,
     analyzer: Option<&dyn RepoAnalyzer>,
-    vector_store: Option<&dyn VectorStore>,
     refresher: Option<&dyn RepositoryMetadataRefresher>,
-    task: StoredTask,
-) -> AppResult<TaskRunOutcome> {
-    run_claimed_repository_task_with_settings_db(
+    activity_event_sink: Arc<dyn ActivityEventSink>,
+    job_event_sink: Arc<dyn JobEventSink>,
+) -> AppResult<bool> {
+    run_next_repository_analysis_job_item_with_timeout(
         db,
-        db,
+        settings_db,
         analyzer,
-        vector_store,
         refresher,
-        task,
-        Arc::new(NoopActivityEventSink),
-        Arc::new(NoopJobEventSink),
+        activity_event_sink,
+        job_event_sink,
+        REPOSITORY_ANALYSIS_TIMEOUT,
     )
     .await
 }
 
-pub async fn run_next_repository_analysis_job_item(
+pub async fn run_next_repository_analysis_job_item_with_timeout(
     db: &Db,
     settings_db: &Db,
     analyzer: Option<&dyn RepoAnalyzer>,
     refresher: Option<&dyn RepositoryMetadataRefresher>,
     _activity_event_sink: Arc<dyn ActivityEventSink>,
     job_event_sink: Arc<dyn JobEventSink>,
+    analysis_timeout: Duration,
 ) -> AppResult<bool> {
     let Some(analyzer) = analyzer else {
         return Ok(false);
@@ -413,6 +256,11 @@ pub async fn run_next_repository_analysis_job_item(
             item.id, item.target_id
         ))
     })?;
+    let repository_label = item
+        .target_label
+        .clone()
+        .unwrap_or_else(|| format!("repository {repository_id}"));
+    let analyzer_label = format!("{}/{}", analyzer.provider(), analyzer.model());
 
     mark_repository_analysis_job_item_running(db, account_id, repository_id).await?;
     emit_repository_analysis_job_event(
@@ -424,16 +272,27 @@ pub async fn run_next_repository_analysis_job_item(
     )
     .await?;
 
-    let result = execute_repository_analysis_for_repository(
-        db,
-        settings_db,
-        analyzer,
-        refresher,
-        repository_id,
-        false,
-        false,
+    let result = match timeout(
+        analysis_timeout,
+        execute_repository_analysis_for_repository(
+            db,
+            settings_db,
+            analyzer,
+            refresher,
+            repository_id,
+            false,
+        ),
     )
-    .await;
+    .await
+    {
+        Ok(result) => result,
+        Err(_) => Err(AppError::Ai(format!(
+            "repository analysis timed out after {} seconds while analyzing {} with {}",
+            analysis_timeout.as_secs(),
+            repository_label,
+            analyzer_label
+        ))),
+    };
 
     match result {
         Ok(()) => {
@@ -451,6 +310,18 @@ pub async fn run_next_repository_analysis_job_item(
             let message = error.to_string();
             mark_repository_analysis_job_item_failed(db, account_id, repository_id, &message)
                 .await?;
+            if should_pause_repository_analysis_after_error(&error)
+                && repeated_failed_item_error_count(
+                    db,
+                    &repository_analysis_job_id(account_id),
+                    &message,
+                )
+                .await?
+                    >= REPEATED_SYSTEMIC_ERROR_PAUSE_THRESHOLD
+            {
+                pause_repository_analysis_job_after_repeated_error(db, account_id, &message)
+                    .await?;
+            }
             emit_repository_analysis_job_event(
                 job_event_sink.as_ref(),
                 db,
@@ -459,7 +330,6 @@ pub async fn run_next_repository_analysis_job_item(
                 Some(message.clone()),
             )
             .await?;
-            return Err(AppError::Storage(message));
         }
     }
 
@@ -471,7 +341,7 @@ async fn next_repository_analysis_job(db: &Db) -> AppResult<Option<(i64, String)
         r#"SELECT account_id, id
         FROM jobs
         WHERE kind = 'repository_analysis'
-          AND status IN ('pending', 'running', 'waiting')
+          AND status IN ('pending', 'running')
           AND account_id IS NOT NULL
           AND EXISTS (
             SELECT 1 FROM job_items
@@ -488,272 +358,47 @@ async fn next_repository_analysis_job(db: &Db) -> AppResult<Option<(i64, String)
     Ok(row)
 }
 
-async fn run_claimed_repository_task_with_settings_db(
-    db: &Db,
-    settings_db: &Db,
-    analyzer: Option<&dyn RepoAnalyzer>,
-    vector_store: Option<&dyn VectorStore>,
-    refresher: Option<&dyn RepositoryMetadataRefresher>,
-    task: StoredTask,
-    event_sink: Arc<dyn ActivityEventSink>,
-    job_event_sink: Arc<dyn JobEventSink>,
-) -> AppResult<TaskRunOutcome> {
-    let vector_index_key = match task.kind {
-        TaskKind::BuildRepoVectorIndex => vector_index_key_from_task(&task),
-        _ => None,
-    };
-    let result = execute_repository_task(
-        db,
-        settings_db,
-        analyzer,
-        vector_store,
-        refresher,
-        &task,
-        event_sink.as_ref(),
-        job_event_sink.as_ref(),
-    )
-    .await;
-
-    match result {
-        Ok(()) => {
-            db.mark_task_succeeded(task.id).await?;
-            if task.kind == TaskKind::AnalyzeRepo {
-                if let Some((account_id, repository_id)) =
-                    repository_account_and_id_from_task(db, &task).await?
-                {
-                    mark_repository_analysis_job_item_succeeded(db, account_id, repository_id)
-                        .await?;
-                    emit_repository_analysis_job_event(
-                        job_event_sink.as_ref(),
-                        db,
-                        account_id,
-                        repository_id,
-                        None,
-                    )
-                    .await?;
-                }
-            }
-            if let Some((embedding_provider, embedding_model)) = vector_index_key.as_ref() {
-                db.increment_vector_index_progress(embedding_provider, embedding_model)
-                    .await?;
-                db.increment_embedding_index_job_completed(embedding_provider, embedding_model)
-                    .await?;
-                update_unified_embedding_job_after_task_success(
-                    db,
-                    &task,
-                    embedding_provider,
-                    embedding_model,
-                )
-                .await?;
-                if !db
-                    .has_pending_or_running_vector_index_tasks(embedding_provider, embedding_model)
-                    .await?
-                    && db
-                        .repo_ids_requiring_embedding(embedding_provider, embedding_model)
-                        .await?
-                        .is_empty()
-                {
-                    db.mark_vector_index_ready(embedding_provider, embedding_model)
-                        .await?;
-                    db.mark_embedding_index_job_completed(embedding_provider, embedding_model)
-                        .await?;
-                    promote_active_embedding_model_if_strictly_ready(
-                        settings_db,
-                        db,
-                        embedding_provider,
-                        embedding_model,
-                    )
-                    .await?;
-                }
-            }
-            let (stage, message) = match task.kind {
-                TaskKind::BuildRepoVectorIndex => (
-                    ActivityEventStage::EmbeddingIndexReady,
-                    "Repository vector index updated",
-                ),
-                _ => (
-                    ActivityEventStage::AnalysisSavingResult,
-                    "Repository analysis completed",
-                ),
-            };
-            emit_repository_task_event(
-                event_sink.as_ref(),
-                &task,
-                ActivityEventStatus::Completed,
-                stage,
-                message,
-                None,
-            );
-            Ok(TaskRunOutcome {
-                task_id: task.id,
-                kind: task.kind,
-                status: TaskStatus::Succeeded,
-                error: None,
-            })
-        }
-        Err(error) => {
-            let message = error.to_string();
-            db.mark_task_failed(task.id, &message).await?;
-            if task.kind == TaskKind::AnalyzeRepo {
-                if let Some((account_id, repository_id)) =
-                    repository_account_and_id_from_task(db, &task).await?
-                {
-                    mark_repository_analysis_job_item_failed(
-                        db,
-                        account_id,
-                        repository_id,
-                        &message,
-                    )
-                    .await?;
-                    emit_repository_analysis_job_event(
-                        job_event_sink.as_ref(),
-                        db,
-                        account_id,
-                        repository_id,
-                        Some(message.clone()),
-                    )
-                    .await?;
-                }
-            }
-            if let Some((embedding_provider, embedding_model)) = vector_index_key.as_ref() {
-                db.mark_vector_index_failed(embedding_provider, embedding_model, &message)
-                    .await?;
-                db.mark_embedding_index_job_failed(embedding_provider, embedding_model, &message)
-                    .await?;
-                update_unified_embedding_job_after_task_failure(
-                    db,
-                    &task,
-                    embedding_provider,
-                    embedding_model,
-                    &message,
-                )
-                .await?;
-                if let Ok(repo_id) = repository_id_from_task(&task) {
-                    db.upsert_repo_embedding_status(RepoEmbeddingStatusInput {
-                        repo_id,
-                        embedding_provider: embedding_provider.to_string(),
-                        embedding_model: embedding_model.to_string(),
-                        embedding_dim: None,
-                        embedding_text_hash: String::new(),
-                        status: RepoEmbeddingStatusKind::Failed,
-                        error_message: Some(message.clone()),
-                    })
-                    .await?;
-                }
-            }
-            let stage = match task.kind {
-                TaskKind::BuildRepoVectorIndex => ActivityEventStage::EmbeddingWritingLancedb,
-                _ => ActivityEventStage::AnalysisRunningLlm,
-            };
-            emit_repository_task_event(
-                event_sink.as_ref(),
-                &task,
-                ActivityEventStatus::Failed,
-                stage,
-                "Repository task failed",
-                Some(&message),
-            );
-            Ok(TaskRunOutcome {
-                task_id: task.id,
-                kind: task.kind,
-                status: TaskStatus::Failed,
-                error: Some(message),
-            })
-        }
-    }
+fn should_pause_repository_analysis_after_error(error: &AppError) -> bool {
+    matches!(error, AppError::Ai(_) | AppError::Config(_))
 }
 
-async fn execute_repository_task(
+async fn repeated_failed_item_error_count(
     db: &Db,
-    settings_db: &Db,
-    analyzer: Option<&dyn RepoAnalyzer>,
-    vector_store: Option<&dyn VectorStore>,
-    refresher: Option<&dyn RepositoryMetadataRefresher>,
-    task: &StoredTask,
-    event_sink: &dyn ActivityEventSink,
-    job_event_sink: &dyn JobEventSink,
+    job_id: &str,
+    error_message: &str,
+) -> AppResult<usize> {
+    let count = db
+        .job_items_for_job(job_id)
+        .await?
+        .into_iter()
+        .filter(|item| {
+            item.status == JobStatus::Failed && item.error_message.as_deref() == Some(error_message)
+        })
+        .count();
+    Ok(count)
+}
+
+async fn pause_repository_analysis_job_after_repeated_error(
+    db: &Db,
+    account_id: i64,
+    error_message: &str,
 ) -> AppResult<()> {
-    match task.kind {
-        TaskKind::AnalyzeRepo => {
-            let analyzer = analyzer.ok_or_else(|| {
-                AppError::Config(
-                    "repository analyzer is unavailable for AnalyzeRepo tasks".to_string(),
-                )
-            })?;
-            emit_repository_task_event(
-                event_sink,
-                task,
-                ActivityEventStatus::Running,
-                ActivityEventStage::AnalysisFetchingReadme,
-                "Preparing repository context",
-                None,
-            );
-            let repository_id = repository_id_from_task(task)?;
-            if let Some(repository) = db.get_repository(repository_id).await? {
-                mark_repository_analysis_job_item_running(db, repository.account_id, repository_id)
-                    .await?;
-                emit_repository_analysis_job_event(
-                    job_event_sink,
-                    db,
-                    repository.account_id,
-                    repository_id,
-                    None,
-                )
-                .await?;
-            }
-            emit_repository_task_event(
-                event_sink,
-                task,
-                ActivityEventStatus::Running,
-                ActivityEventStage::AnalysisRunningLlm,
-                "Running repository analysis",
-                None,
-            );
-            execute_repository_analysis_for_repository(
-                db,
-                settings_db,
-                analyzer,
-                refresher,
-                repository_id,
-                bool_from_task(task, "force_vector_reindex"),
-                bool_from_task(task, "refresh_repository_metadata"),
-            )
-            .await
-        }
-        TaskKind::BuildRepoVectorIndex => {
-            let vector_store = vector_store.ok_or_else(|| {
-                AppError::Config(
-                    "vector store is unavailable for BuildRepoVectorIndex tasks".to_string(),
-                )
-            })?;
-            let repository_id = repository_id_from_task(task)?;
-            let embedding_provider = optional_string_from_task(task, "embedding_provider")
-                .unwrap_or_else(|| "legacy".to_string());
-            let embedding_model = optional_string_from_task(task, "embedding_model")
-                .unwrap_or_else(|| "legacy".to_string());
-            emit_repository_task_event(
-                event_sink,
-                task,
-                ActivityEventStatus::Running,
-                ActivityEventStage::EmbeddingGenerating,
-                "Generating repository embedding",
-                None,
-            );
-            build_repository_vector_index_for_model(
-                db,
-                vector_store,
-                repository_id,
-                &embedding_provider,
-                &embedding_model,
-                bool_from_task(task, "force"),
-            )
-            .await
-        }
-        other => Err(AppError::Storage(format!(
-            "run_claimed_repository_task does not support task kind {:?}",
-            other
-        ))),
-    }
+    let job_id = repository_analysis_job_id(account_id);
+    let counts = db.job_item_counts(&job_id).await?;
+    db.update_job(JobUpdateInput {
+        id: job_id,
+        status: JobStatus::Waiting,
+        stage: ANALYSIS_WAITING_STAGE.to_string(),
+        message: Some("Repository analysis paused".to_string()),
+        current_count: Some(counts.succeeded_count),
+        total_count: Some(counts.total_count),
+        failed_count: Some(counts.failed_count),
+        result_json: None,
+        error_message: Some(format!(
+            "Paused after {REPEATED_SYSTEMIC_ERROR_PAUSE_THRESHOLD} repeated AI/configuration errors: {error_message}"
+        )),
+    })
+    .await
 }
 
 async fn execute_repository_analysis_for_repository(
@@ -762,179 +407,12 @@ async fn execute_repository_analysis_for_repository(
     analyzer: &dyn RepoAnalyzer,
     refresher: Option<&dyn RepositoryMetadataRefresher>,
     repository_id: i64,
-    force_vector_reindex: bool,
     refresh_repository_metadata: bool,
 ) -> AppResult<()> {
     if refresh_repository_metadata {
         refresh_repository_metadata_for_analysis(db, settings_db, repository_id, refresher).await?;
     }
-    let desired_embedding_key = desired_embedding_key_from_settings_db(settings_db).await?;
-    analyze_repository_with_embedding_index_options(
-        db,
-        analyzer,
-        repository_id,
-        force_vector_reindex,
-        desired_embedding_key
-            .as_ref()
-            .map(|(provider, _)| provider.as_str()),
-        desired_embedding_key
-            .as_ref()
-            .map(|(_, model)| model.as_str()),
-    )
-    .await
-}
-
-async fn update_unified_embedding_job_after_task_success(
-    db: &Db,
-    task: &StoredTask,
-    embedding_provider: &str,
-    embedding_model: &str,
-) -> AppResult<()> {
-    let Some((job_id, item_id)) =
-        unified_embedding_job_and_item_id_for_task(db, task, embedding_provider, embedding_model)
-            .await?
-    else {
-        return Ok(());
-    };
-
-    db.update_job_item(JobItemUpdateInput {
-        id: item_id,
-        status: JobStatus::Succeeded,
-        stage: JobStage::EmbeddingReady.as_str().to_string(),
-        result_json: Some(serde_json::json!({
-            "repository_id": repository_id_from_task(task).ok()
-        })),
-        error_message: None,
-    })
-    .await?;
-
-    refresh_unified_embedding_job_counts(db, &job_id, embedding_model).await
-}
-
-async fn update_unified_embedding_job_after_task_failure(
-    db: &Db,
-    task: &StoredTask,
-    embedding_provider: &str,
-    embedding_model: &str,
-    error_message: &str,
-) -> AppResult<()> {
-    let Some((job_id, item_id)) =
-        unified_embedding_job_and_item_id_for_task(db, task, embedding_provider, embedding_model)
-            .await?
-    else {
-        return Ok(());
-    };
-
-    db.update_job_item(JobItemUpdateInput {
-        id: item_id,
-        status: JobStatus::Failed,
-        stage: JobStage::EmbeddingWritingIndex.as_str().to_string(),
-        result_json: None,
-        error_message: Some(error_message.to_string()),
-    })
-    .await?;
-
-    refresh_unified_embedding_job_counts(db, &job_id, embedding_model).await
-}
-
-async fn unified_embedding_job_and_item_id_for_task(
-    db: &Db,
-    task: &StoredTask,
-    embedding_provider: &str,
-    embedding_model: &str,
-) -> AppResult<Option<(String, String)>> {
-    let repo_id = repository_id_from_task(task)?;
-    let Some(repository) = db.get_repository(repo_id).await? else {
-        return Ok(None);
-    };
-    let job_id =
-        unified_embedding_index_job_id(repository.account_id, embedding_provider, embedding_model);
-    let target_id = repo_id.to_string();
-    let item = db
-        .job_items_for_job(&job_id)
-        .await?
-        .into_iter()
-        .find(|item| item.target_type == "repository" && item.target_id == target_id);
-
-    Ok(item.map(|item| (job_id, item.id)))
-}
-
-async fn repository_account_and_id_from_task(
-    db: &Db,
-    task: &StoredTask,
-) -> AppResult<Option<(i64, i64)>> {
-    let repository_id = repository_id_from_task(task)?;
-    let Some(repository) = db.get_repository(repository_id).await? else {
-        return Ok(None);
-    };
-
-    Ok(Some((repository.account_id, repository_id)))
-}
-
-async fn refresh_unified_embedding_job_counts(
-    db: &Db,
-    job_id: &str,
-    embedding_model: &str,
-) -> AppResult<()> {
-    let counts = db.job_item_counts(job_id).await?;
-    let status =
-        if counts.failed_count > 0 && counts.pending_count == 0 && counts.running_count == 0 {
-            JobStatus::Failed
-        } else if counts.pending_count == 0 && counts.running_count == 0 {
-            JobStatus::Succeeded
-        } else {
-            JobStatus::Running
-        };
-    let stage = match status {
-        JobStatus::Succeeded => JobStage::EmbeddingReady,
-        JobStatus::Failed => JobStage::EmbeddingWritingIndex,
-        _ => JobStage::EmbeddingGenerating,
-    };
-
-    db.update_job(JobUpdateInput {
-        id: job_id.to_string(),
-        status,
-        stage: stage.as_str().to_string(),
-        message: Some(format!("Building vector index for {embedding_model}")),
-        current_count: Some(counts.succeeded_count),
-        total_count: Some(counts.total_count),
-        failed_count: Some(counts.failed_count),
-        result_json: None,
-        error_message: None,
-    })
-    .await
-}
-
-fn emit_repository_task_event(
-    sink: &dyn ActivityEventSink,
-    task: &StoredTask,
-    status: ActivityEventStatus,
-    stage: ActivityEventStage,
-    message: &str,
-    error: Option<&str>,
-) {
-    let (kind, title) = match task.kind {
-        TaskKind::AnalyzeRepo => (ActivityEventKind::RepositoryAnalysis, "Repository analysis"),
-        TaskKind::BuildRepoVectorIndex => (ActivityEventKind::EmbeddingIndex, "Vector index"),
-        _ => (ActivityEventKind::RepositoryAnalysis, "Repository task"),
-    };
-
-    sink.emit_activity_event(ActivityEventPayload {
-        job_id: repo_task_job_id(task.id),
-        kind,
-        status,
-        stage,
-        title: title.to_string(),
-        message: message.to_string(),
-        current: None,
-        total: None,
-        repository_id: repository_id_from_task(task).ok(),
-        repository_full_name: optional_string_from_task(task, "repository_full_name"),
-        embedding_provider: optional_string_from_task(task, "embedding_provider"),
-        embedding_model: optional_string_from_task(task, "embedding_model"),
-        error: error.map(str::to_string),
-        updated_at_ts: now_ts(),
-    });
+    analyze_repository(db, analyzer, repository_id).await
 }
 
 async fn refresh_repository_metadata_for_analysis(
@@ -1008,79 +486,6 @@ async fn refresh_repository_metadata_for_analysis(
     .await?;
 
     Ok(())
-}
-
-fn supported_repository_task_kinds(
-    analyzer_available: bool,
-    vector_store_available: bool,
-) -> Vec<TaskKind> {
-    let mut supported = Vec::with_capacity(2);
-    if analyzer_available {
-        supported.push(TaskKind::AnalyzeRepo);
-    }
-    if vector_store_available {
-        supported.push(TaskKind::BuildRepoVectorIndex);
-    }
-    supported
-}
-
-fn repository_id_from_task(task: &StoredTask) -> AppResult<i64> {
-    task.payload
-        .get("repository_id")
-        .and_then(|value| value.as_i64())
-        .ok_or_else(|| {
-            AppError::Storage(format!(
-                "task {} payload is missing integer repository_id",
-                task.id
-            ))
-        })
-}
-
-fn bool_from_task(task: &StoredTask, field: &str) -> bool {
-    task.payload
-        .get(field)
-        .and_then(|value| value.as_bool())
-        .unwrap_or(false)
-}
-
-fn optional_string_from_task(task: &StoredTask, field: &str) -> Option<String> {
-    task.payload
-        .get(field)
-        .and_then(|value| value.as_str())
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .map(str::to_string)
-}
-
-fn vector_index_key_from_task(task: &StoredTask) -> Option<(String, String)> {
-    Some((
-        optional_string_from_task(task, "embedding_provider")?,
-        optional_string_from_task(task, "embedding_model")?,
-    ))
-}
-
-async fn desired_embedding_key_from_settings_db(db: &Db) -> AppResult<Option<(String, String)>> {
-    let Some(settings) = db.get_settings().await? else {
-        return Ok(None);
-    };
-    let Some(provider) = settings
-        .embedding_provider
-        .as_deref()
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-    else {
-        return Ok(None);
-    };
-    let Some(model) = settings
-        .embedding_model
-        .as_deref()
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-    else {
-        return Ok(None);
-    };
-
-    Ok(Some((provider.to_string(), model.to_string())))
 }
 
 fn embedding_key_from_settings(settings: Option<&AppSettings>) -> Option<(String, String)> {

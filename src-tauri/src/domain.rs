@@ -1,39 +1,6 @@
 use serde::{Deserialize, Serialize};
 use std::fmt;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum TaskKind {
-    SyncStars,
-    FetchRepoContext,
-    AnalyzeRepo,
-    BuildRepoVectorIndex,
-    EmbedRepoAnalysis,
-    EmbedReadmeSummary,
-    GenerateCollections,
-    SummarizeCollection,
-    EmbedCollectionSummary,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum TaskStatus {
-    Pending,
-    Running,
-    Succeeded,
-    Failed,
-    Paused,
-}
-
-impl TaskStatus {
-    pub fn recovered_after_startup(self) -> Self {
-        match self {
-            Self::Running => Self::Pending,
-            other => other,
-        }
-    }
-}
-
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 pub struct Account {
     pub id: i64,

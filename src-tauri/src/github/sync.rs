@@ -10,7 +10,7 @@ use crate::{
         Db, RepositoryInput,
     },
     tasks::repository_analysis_job::{
-        ensure_repository_analysis_job_item, has_active_repository_analysis_job_item,
+        ensure_repository_analysis_job_item, has_unfinished_repository_analysis_job_item,
     },
 };
 
@@ -64,7 +64,7 @@ pub async fn sync_starred_repositories_with_controller(
         .await
         .map_err(|err| AppError::Storage(format!("begin GitHub sync transaction: {err}")))?;
 
-    mark_account_repositories_unstarred_with_connection(&mut *tx, account_id).await?;
+    mark_account_repositories_unstarred_with_connection(tx.as_mut(), account_id).await?;
 
     let mut pages_fetched = 0_u32;
     let mut starred_seen = 0_u64;
@@ -87,19 +87,20 @@ pub async fn sync_starred_repositories_with_controller(
             let repository = starred_repository.repo;
             starred_seen += 1;
             seen_github_ids.insert(repository.id);
-            let was_known = previous_snapshots.get(&repository.id);
-            if was_known.is_none() {
+            if let Some(was_known) = previous_snapshots.get(&repository.id) {
+                if repository_metadata_changed(
+                    was_known,
+                    &repository,
+                    &starred_repository.starred_at,
+                    &repository.topics,
+                ) {
+                    repositories_metadata_updated += 1;
+                }
+            } else {
                 repositories_added += 1;
-            } else if repository_metadata_changed(
-                was_known.unwrap(),
-                &repository,
-                &starred_repository.starred_at,
-                &repository.topics,
-            ) {
-                repositories_metadata_updated += 1;
             }
             let repository_id = upsert_repository_with_connection(
-                &mut *tx,
+                tx.as_mut(),
                 &RepositoryInput {
                     account_id,
                     github_id: repository.id,
@@ -161,7 +162,9 @@ pub async fn sync_starred_repositories_with_controller(
             continue;
         }
 
-        if has_active_repository_analysis_job_item(account_db, account_id, repository_id).await? {
+        if has_unfinished_repository_analysis_job_item(account_db, account_id, repository_id)
+            .await?
+        {
             continue;
         }
 

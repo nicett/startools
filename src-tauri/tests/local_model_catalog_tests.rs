@@ -1,3 +1,5 @@
+#![allow(clippy::await_holding_lock)]
+
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -46,7 +48,7 @@ async fn creates_runtime_catalog_from_defaults_when_missing() {
 
     assert!(!catalog.models.is_empty());
     assert_eq!(catalog, reloaded_catalog);
-    assert_eq!(reloaded_catalog.models[0].recommended, true);
+    assert!(reloaded_catalog.models[0].recommended);
     assert_eq!(reloaded_catalog.models[0].total_bytes, Some(487_352_505));
 }
 

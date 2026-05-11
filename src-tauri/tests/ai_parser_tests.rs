@@ -2,8 +2,8 @@ use rig::completion::AssistantContent;
 use rig::OneOrMany;
 use startools_lib::{
     ai::{
-        assistant_text, map_anthropic_usage, map_openai_usage, parse_repo_analysis,
-        rig_chat_config_from_settings, RepoAnalysisInput, RigChatConfig,
+        assistant_text, map_anthropic_usage, map_openai_usage, ollama_native_chat_url,
+        parse_repo_analysis, rig_chat_config_from_settings, RepoAnalysisInput, RigChatConfig,
     },
     error::AppError,
     storage::AppSettings,
@@ -223,7 +223,7 @@ fn rig_chat_config_validates_required_fields() {
 
 #[test]
 fn rig_chat_config_accepts_supported_providers() {
-    for provider in ["openai", "openai-compatible", "anthropic"] {
+    for provider in ["openai", "openai-compatible", "anthropic", "ollama"] {
         RigChatConfig {
             provider: provider.to_string(),
             base_url: None,
@@ -284,6 +284,20 @@ fn rig_chat_config_rejects_empty_api_key() {
     let err = config.validate().unwrap_err();
     assert!(matches!(err, AppError::Config(_)));
     assert!(err.to_string().contains("chat api key is required"));
+}
+
+#[test]
+fn rig_chat_config_allows_empty_api_key_for_ollama() {
+    let config = RigChatConfig {
+        provider: "ollama".to_string(),
+        base_url: Some("http://localhost:11434".to_string()),
+        api_key: "  ".to_string(),
+        model: "qwen3.6:27b".to_string(),
+        input_price_per_million: None,
+        output_price_per_million: None,
+    };
+
+    config.validate().unwrap();
 }
 
 #[test]
@@ -359,6 +373,71 @@ fn rig_chat_config_from_settings_rejects_missing_required_fields() {
 
     assert!(matches!(err, AppError::Config(_)));
     assert!(err.to_string().contains("chat api key is required"));
+}
+
+#[test]
+fn ollama_native_chat_url_maps_explicit_ollama_base_url() {
+    let config = RigChatConfig {
+        provider: "ollama".to_string(),
+        base_url: Some("http://192.168.1.167:11434".to_string()),
+        api_key: "ollama".to_string(),
+        model: "qwen3.6:27b".to_string(),
+        input_price_per_million: None,
+        output_price_per_million: None,
+    };
+
+    assert_eq!(
+        ollama_native_chat_url(&config).as_deref(),
+        Some("http://192.168.1.167:11434/api/chat")
+    );
+}
+
+#[test]
+fn ollama_native_chat_url_normalizes_explicit_ollama_v1_base_url() {
+    let config = RigChatConfig {
+        provider: "ollama".to_string(),
+        base_url: Some("http://192.168.1.167:11434/v1".to_string()),
+        api_key: "ollama".to_string(),
+        model: "qwen3.6:27b".to_string(),
+        input_price_per_million: None,
+        output_price_per_million: None,
+    };
+
+    assert_eq!(
+        ollama_native_chat_url(&config).as_deref(),
+        Some("http://192.168.1.167:11434/api/chat")
+    );
+}
+
+#[test]
+fn ollama_native_chat_url_uses_localhost_default_when_base_url_is_missing() {
+    let config = RigChatConfig {
+        provider: "ollama".to_string(),
+        base_url: None,
+        api_key: "ollama".to_string(),
+        model: "qwen3.6:27b".to_string(),
+        input_price_per_million: None,
+        output_price_per_million: None,
+    };
+
+    assert_eq!(
+        ollama_native_chat_url(&config).as_deref(),
+        Some("http://localhost:11434/api/chat")
+    );
+}
+
+#[test]
+fn ollama_native_chat_url_ignores_openai_compatible_settings() {
+    let config = RigChatConfig {
+        provider: "openai-compatible".to_string(),
+        base_url: Some("http://127.0.0.1:11434/v1".to_string()),
+        api_key: "secret-key-123".to_string(),
+        model: "model-name".to_string(),
+        input_price_per_million: None,
+        output_price_per_million: None,
+    };
+
+    assert_eq!(ollama_native_chat_url(&config), None);
 }
 
 #[test]

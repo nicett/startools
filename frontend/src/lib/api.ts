@@ -8,12 +8,14 @@ import type {
   DashboardPayload,
   GitHubLoginPayload,
   JobCenterPayload,
+  JobMaintenancePayload,
   JobStartPayload,
   LocalEmbeddingModelInstallProgressPayload,
   LocalEmbeddingModelsPayload,
   RepositoryDetailPayload,
   RepositoryListInput,
   RepositoryListPayload,
+  RetryJobItemsInput,
   SaveSettingsInput,
   SettingsPayload,
   SyncRequestPayload,
@@ -37,6 +39,14 @@ export function getJobCenter(filter?: string): Promise<JobCenterPayload> {
 
 export function getActivityCenter(): Promise<ActivityCenterPayload> {
   return invoke<ActivityCenterPayload>("get_activity_center");
+}
+
+export function retryFailedJobs(): Promise<JobMaintenancePayload> {
+  return invoke<JobMaintenancePayload>("retry_failed_jobs");
+}
+
+export function retryJobItems(input: RetryJobItemsInput): Promise<JobMaintenancePayload> {
+  return invoke<JobMaintenancePayload>("retry_job_items", { input });
 }
 
 export function getSettings(): Promise<SettingsPayload> {

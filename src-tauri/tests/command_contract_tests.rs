@@ -4,18 +4,17 @@ use startools_lib::commands::{
     get_job_center_payload_for_state, get_repository_detail_payload, list_repositories_payload,
     load_dashboard_payload, load_settings_payload, load_settings_payload_with_storage_paths,
     load_settings_payload_with_storage_paths_and_local_embedding_data_dir,
-    retry_failed_jobs_payload_for_state, run_ai_finder_command_payload_for_state,
-    save_settings_payload_for_state,
+    retry_failed_jobs_payload_for_state, retry_job_items_payload_for_state,
+    run_ai_finder_command_payload_for_state, save_settings_payload_for_state,
     save_settings_payload_with_storage_paths_and_local_embedding_data_dir,
-    start_embedding_index_build_job_payload_for_state,
+    semantic_search_payloads_for_state, start_embedding_index_build_job_payload_for_state,
     start_model_download_payload_with_installer_for_test, AiFinderCandidatePayload, AiFinderInput,
     AiFinderPayload, AiFinderReasonGroupPayload, AnalyzeRepositoryPayload, ChatTestPayload,
     DashboardPayload, JobCenterInput, LocalEmbeddingModelInstallProgressPayload,
     LocalEmbeddingModelPayload, LocalEmbeddingModelsPayload, RepositoryDetailPayload,
-    RepositoryListInput, RepositoryListItemPayload, RepositoryListPayload, SettingsPayload,
-    SyncRequestPayload,
+    RepositoryListInput, RepositoryListItemPayload, RepositoryListPayload, RetryJobItemsInput,
+    SettingsPayload, SyncRequestPayload,
 };
-use startools_lib::domain::{TaskKind, TaskStatus};
 use startools_lib::search::ai_finder::run_ai_finder_payload;
 use startools_lib::search::local_embedding_runtime::local_embedding_cache_dir_from_data_dir;
 use startools_lib::storage::repositories::ensure_account_storage_initialized;
@@ -25,7 +24,7 @@ use startools_lib::storage::search::{
 };
 use startools_lib::storage::{
     sync_runs::{NewSyncRun, SyncTriggerSource},
-    Db, JobInput, JobItemInput, JobKind, JobStage, JobStatus, NewTask, RepositoryInput,
+    Db, JobEventInput, JobInput, JobItemInput, JobKind, JobStage, JobStatus, RepositoryInput,
     SettingsInput, UsageInput,
 };
 use std::{fs, path::PathBuf};
@@ -88,11 +87,11 @@ fn write_runtime_catalog(app_data_dir: &std::path::Path, catalog_fixture: &str) 
     .unwrap();
 }
 
-async fn pending_vector_task_count(db: &Db) -> i64 {
+async fn pending_embedding_job_item_count(db: &Db) -> i64 {
     sqlx::query_scalar::<_, i64>(
         r#"SELECT COUNT(*)
-        FROM tasks
-        WHERE kind = 'build_repo_vector_index'
+        FROM job_items
+        WHERE kind = 'embedding_index'
           AND status = 'pending'"#,
     )
     .fetch_one(db.pool())
@@ -225,6 +224,61 @@ async fn job_center_payload_serializes_expected_keys() {
 }
 
 #[tokio::test]
+async fn job_center_payload_includes_recent_job_events() {
+    let db = Db::in_memory().await.unwrap();
+    db.upsert_job(JobInput {
+        id: "repository-analysis:1".to_string(),
+        account_id: Some(1),
+        kind: JobKind::RepositoryAnalysis,
+        status: JobStatus::Running,
+        stage: "analysis_running_llm".to_string(),
+        title: "Repository analysis".to_string(),
+        message: Some("Analyzing repositories".to_string()),
+        current_count: 9,
+        total_count: 707,
+        failed_count: 0,
+        payload_json: serde_json::json!({"account_id":1}),
+        result_json: None,
+        error_message: None,
+    })
+    .await
+    .unwrap();
+    db.insert_job_event(JobEventInput {
+        job_id: "repository-analysis:1".to_string(),
+        item_id: Some("repository-analysis:1:repo:489".to_string()),
+        kind: JobKind::RepositoryAnalysis,
+        status: JobStatus::Running,
+        stage: "analysis_running_llm".to_string(),
+        message: Some("octo/example is being analyzed by the LLM".to_string()),
+        current_count: Some(9),
+        total_count: Some(707),
+        error_message: None,
+    })
+    .await
+    .unwrap();
+    let state = AppState::controller_only(db, "controller.sqlite".to_string());
+
+    let payload = get_job_center_payload_for_state(&state, JobCenterInput { filter: None })
+        .await
+        .unwrap();
+    let json = serde_json::to_value(payload).unwrap();
+    let event = &json["items"][0]["events"][0];
+
+    assert_eq!(event["job_id"], "repository-analysis:1");
+    assert_eq!(event["item_id"], "repository-analysis:1:repo:489");
+    assert_eq!(event["kind"], "repository_analysis");
+    assert_eq!(event["status"], "running");
+    assert_eq!(event["stage"], "analysis_running_llm");
+    assert_eq!(
+        event["message"],
+        "octo/example is being analyzed by the LLM"
+    );
+    assert_eq!(event["current_count"], 9);
+    assert_eq!(event["total_count"], 707);
+    assert!(event["error"].is_null());
+}
+
+#[tokio::test]
 async fn job_center_payload_includes_mounted_account_jobs() {
     let controller_db = Db::in_memory().await.unwrap();
     let account_db = Db::in_memory().await.unwrap();
@@ -291,7 +345,511 @@ async fn job_center_payload_includes_mounted_account_jobs() {
 }
 
 #[tokio::test]
-async fn clear_failed_jobs_ignores_legacy_repository_tasks() {
+async fn job_center_payload_includes_repository_job_item_counts_and_failures() {
+    let controller_db = Db::in_memory().await.unwrap();
+    let account_db = Db::in_memory().await.unwrap();
+    let account_id = account_db.upsert_account("octo", "token").await.unwrap();
+    let failed_repo_id = account_db
+        .upsert_repository(sample_repository_input(
+            account_id,
+            801,
+            "octo",
+            "failed-repo",
+        ))
+        .await
+        .unwrap();
+    let running_repo_id = account_db
+        .upsert_repository(sample_repository_input(
+            account_id,
+            802,
+            "octo",
+            "running-repo",
+        ))
+        .await
+        .unwrap();
+    let pending_repo_id = account_db
+        .upsert_repository(sample_repository_input(
+            account_id,
+            803,
+            "octo",
+            "pending-repo",
+        ))
+        .await
+        .unwrap();
+    let succeeded_repo_id = account_db
+        .upsert_repository(sample_repository_input(
+            account_id,
+            804,
+            "octo",
+            "succeeded-repo",
+        ))
+        .await
+        .unwrap();
+    let job_id = format!("repository-analysis:{account_id}");
+    account_db
+        .upsert_job(JobInput {
+            id: job_id.clone(),
+            account_id: Some(account_id),
+            kind: JobKind::RepositoryAnalysis,
+            status: JobStatus::Waiting,
+            stage: "analysis_waiting".to_string(),
+            title: "Repository analysis".to_string(),
+            message: Some("Paused after repeated AI errors".to_string()),
+            current_count: 1,
+            total_count: 4,
+            failed_count: 1,
+            payload_json: serde_json::json!({"account_id": account_id}),
+            result_json: None,
+            error_message: Some("model requires more system memory".to_string()),
+        })
+        .await
+        .unwrap();
+    for (repo_id, repo_name, status, error) in [
+        (
+            failed_repo_id,
+            "octo/failed-repo",
+            JobStatus::Failed,
+            Some("model requires more system memory"),
+        ),
+        (
+            running_repo_id,
+            "octo/running-repo",
+            JobStatus::Running,
+            None,
+        ),
+        (
+            pending_repo_id,
+            "octo/pending-repo",
+            JobStatus::Pending,
+            None,
+        ),
+        (
+            succeeded_repo_id,
+            "octo/succeeded-repo",
+            JobStatus::Succeeded,
+            None,
+        ),
+    ] {
+        account_db
+            .upsert_job_item(JobItemInput {
+                id: format!("{job_id}:repo:{repo_id}"),
+                job_id: job_id.clone(),
+                account_id: Some(account_id),
+                kind: JobKind::RepositoryAnalysis,
+                target_type: "repository".to_string(),
+                target_id: repo_id.to_string(),
+                target_label: Some(repo_name.to_string()),
+                status,
+                stage: "analysis_running_llm".to_string(),
+                payload_json: serde_json::json!({"repository_id": repo_id}),
+                result_json: None,
+                error_message: error.map(str::to_string),
+            })
+            .await
+            .unwrap();
+    }
+    let state = AppState::with_mounted_account(
+        controller_db.clone(),
+        "controller.sqlite".to_string(),
+        MountedAccountState::new(
+            controller_db,
+            account_id,
+            account_db,
+            "account.sqlite".to_string(),
+            "vectors".to_string(),
+        ),
+    );
+
+    let payload = get_job_center_payload_for_state(&state, JobCenterInput { filter: None })
+        .await
+        .unwrap();
+    let json = serde_json::to_value(payload).unwrap();
+    let item = &json["items"][0];
+
+    assert_eq!(item["job_id"], job_id);
+    assert_eq!(item["succeeded_count"], 1);
+    assert_eq!(item["failed_count"], 1);
+    assert_eq!(item["running_count"], 1);
+    assert_eq!(item["pending_count"], 1);
+    assert_eq!(item["details"][0]["target_label"], "octo/failed-repo");
+    assert_eq!(item["details"][0]["status"], "failed");
+    assert_eq!(
+        item["details"][0]["error"],
+        "model requires more system memory"
+    );
+}
+
+#[tokio::test]
+async fn job_center_payload_includes_worker_summaries_and_failed_item_diagnostics() {
+    let controller_db = Db::in_memory().await.unwrap();
+    let account_db = Db::in_memory().await.unwrap();
+    let account_id = account_db.upsert_account("octo", "token").await.unwrap();
+    let failed_repo_id = account_db
+        .upsert_repository(sample_repository_input(
+            account_id,
+            901,
+            "octo",
+            "failed-worker-repo",
+        ))
+        .await
+        .unwrap();
+    let running_repo_id = account_db
+        .upsert_repository(sample_repository_input(
+            account_id,
+            902,
+            "octo",
+            "running-worker-repo",
+        ))
+        .await
+        .unwrap();
+    let job_id = format!("repository-analysis:{account_id}");
+    account_db
+        .upsert_job(JobInput {
+            id: job_id.clone(),
+            account_id: Some(account_id),
+            kind: JobKind::RepositoryAnalysis,
+            status: JobStatus::Running,
+            stage: "analysis_running_llm".to_string(),
+            title: "Repository analysis".to_string(),
+            message: Some("Analyzing repositories".to_string()),
+            current_count: 0,
+            total_count: 2,
+            failed_count: 0,
+            payload_json: serde_json::json!({"account_id": account_id}),
+            result_json: None,
+            error_message: None,
+        })
+        .await
+        .unwrap();
+    for (repo_id, repo_name, status, error) in [
+        (
+            running_repo_id,
+            "octo/running-worker-repo",
+            JobStatus::Running,
+            None,
+        ),
+        (
+            failed_repo_id,
+            "octo/failed-worker-repo",
+            JobStatus::Failed,
+            Some("llm failed while analyzing repository"),
+        ),
+    ] {
+        account_db
+            .upsert_job_item(JobItemInput {
+                id: format!("{job_id}:repo:{repo_id}"),
+                job_id: job_id.clone(),
+                account_id: Some(account_id),
+                kind: JobKind::RepositoryAnalysis,
+                target_type: "repository".to_string(),
+                target_id: repo_id.to_string(),
+                target_label: Some(repo_name.to_string()),
+                status,
+                stage: "analysis_running_llm".to_string(),
+                payload_json: serde_json::json!({"repository_id": repo_id}),
+                result_json: status
+                    .eq(&JobStatus::Failed)
+                    .then(|| serde_json::json!({"error_kind": "llm"})),
+                error_message: error.map(str::to_string),
+            })
+            .await
+            .unwrap();
+    }
+    let state = AppState::with_mounted_account(
+        controller_db.clone(),
+        "controller.sqlite".to_string(),
+        MountedAccountState::new(
+            controller_db,
+            account_id,
+            account_db,
+            "account.sqlite".to_string(),
+            "vectors".to_string(),
+        ),
+    );
+
+    let payload = get_job_center_payload_for_state(&state, JobCenterInput { filter: None })
+        .await
+        .unwrap();
+    let json = serde_json::to_value(payload).unwrap();
+    let worker = json["workers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|worker| worker["kind"] == "repository_analysis")
+        .expect("repository analysis worker summary");
+
+    assert_eq!(json["overview"]["failed_count"], 1);
+    assert_eq!(worker["key"], "repository_analysis");
+    assert_eq!(worker["kind"], "repository_analysis");
+    assert_eq!(worker["label"], "Analysis Worker");
+    assert_eq!(worker["status"], "running");
+    assert_eq!(worker["stage"], "analysis_running_llm");
+    assert_eq!(worker["queued_count"], worker["pending_count"]);
+    assert_eq!(worker["last_updated_at"], worker["updated_at_ts"]);
+    assert_eq!(worker["stale_after_seconds"], 300);
+    assert_eq!(worker["failed_count"], 1);
+    assert_eq!(worker["running_count"], 1);
+    assert_eq!(worker["completed_count"], 0);
+    assert_eq!(worker["succeeded_count"], 0);
+    assert_eq!(worker["total_count"], 2);
+    assert_eq!(
+        worker["current_item"]["target_label"],
+        "octo/running-worker-repo"
+    );
+    assert_eq!(worker["current_item"]["status"], "running");
+    assert_eq!(worker["current_item"]["job_id"], job_id);
+    assert_eq!(worker["current_item"]["kind"], "repository_analysis");
+    assert_eq!(worker["current_item"]["attempt_count"], 0);
+    assert_eq!(
+        worker["current_item"]["payload_json"],
+        serde_json::json!({"repository_id": running_repo_id})
+    );
+    assert_eq!(
+        worker["current_item"]["result_json"],
+        serde_json::Value::Null
+    );
+
+    assert_eq!(json["failed_items"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        json["failed_items"][0]["target_label"],
+        "octo/failed-worker-repo"
+    );
+    assert_eq!(json["failed_items"][0]["status"], "failed");
+    assert_eq!(
+        json["failed_items"][0]["error"],
+        "llm failed while analyzing repository"
+    );
+    assert_eq!(json["failed_items"][0]["job_id"], job_id);
+    assert_eq!(json["failed_items"][0]["kind"], "repository_analysis");
+    assert_eq!(
+        json["failed_items"][0]["payload_json"],
+        serde_json::json!({"repository_id": failed_repo_id})
+    );
+    assert_eq!(
+        json["failed_items"][0]["result_json"],
+        serde_json::json!({"error_kind": "llm"})
+    );
+}
+
+#[tokio::test]
+async fn job_center_failed_filter_includes_running_jobs_with_failed_items() {
+    let controller_db = Db::in_memory().await.unwrap();
+    let account_db = Db::in_memory().await.unwrap();
+    let account_id = account_db.upsert_account("octo", "token").await.unwrap();
+    let failed_repo_id = account_db
+        .upsert_repository(sample_repository_input(
+            account_id,
+            903,
+            "octo",
+            "failed-filter-repo",
+        ))
+        .await
+        .unwrap();
+    let running_repo_id = account_db
+        .upsert_repository(sample_repository_input(
+            account_id,
+            904,
+            "octo",
+            "running-filter-repo",
+        ))
+        .await
+        .unwrap();
+    let job_id = format!("repository-analysis:{account_id}");
+    account_db
+        .upsert_job(JobInput {
+            id: job_id.clone(),
+            account_id: Some(account_id),
+            kind: JobKind::RepositoryAnalysis,
+            status: JobStatus::Running,
+            stage: "analysis_running_llm".to_string(),
+            title: "Repository analysis".to_string(),
+            message: Some("Analyzing repositories".to_string()),
+            current_count: 0,
+            total_count: 2,
+            failed_count: 0,
+            payload_json: serde_json::json!({"account_id": account_id}),
+            result_json: None,
+            error_message: None,
+        })
+        .await
+        .unwrap();
+    for (repo_id, repo_name, status, error) in [
+        (
+            failed_repo_id,
+            "octo/failed-filter-repo",
+            JobStatus::Failed,
+            Some("filtered failed item"),
+        ),
+        (
+            running_repo_id,
+            "octo/running-filter-repo",
+            JobStatus::Running,
+            None,
+        ),
+    ] {
+        account_db
+            .upsert_job_item(JobItemInput {
+                id: format!("{job_id}:repo:{repo_id}"),
+                job_id: job_id.clone(),
+                account_id: Some(account_id),
+                kind: JobKind::RepositoryAnalysis,
+                target_type: "repository".to_string(),
+                target_id: repo_id.to_string(),
+                target_label: Some(repo_name.to_string()),
+                status,
+                stage: "analysis_running_llm".to_string(),
+                payload_json: serde_json::json!({"repository_id": repo_id}),
+                result_json: None,
+                error_message: error.map(str::to_string),
+            })
+            .await
+            .unwrap();
+    }
+    let state = AppState::with_mounted_account(
+        controller_db.clone(),
+        "controller.sqlite".to_string(),
+        MountedAccountState::new(
+            controller_db,
+            account_id,
+            account_db,
+            "account.sqlite".to_string(),
+            "vectors".to_string(),
+        ),
+    );
+
+    let payload = get_job_center_payload_for_state(
+        &state,
+        JobCenterInput {
+            filter: Some("failed".to_string()),
+        },
+    )
+    .await
+    .unwrap();
+    let json = serde_json::to_value(payload).unwrap();
+
+    assert_eq!(json["items"].as_array().unwrap().len(), 1);
+    assert_eq!(json["items"][0]["job_id"], job_id);
+    assert_eq!(json["items"][0]["status"], "running");
+    assert_eq!(json["items"][0]["failed_count"], 1);
+    assert_eq!(json["failed_items"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        json["failed_items"][0]["target_label"],
+        "octo/failed-filter-repo"
+    );
+    assert_eq!(json["failed_items"][0]["error"], "filtered failed item");
+}
+
+#[tokio::test]
+async fn job_center_worker_current_item_uses_running_item_even_when_details_are_truncated() {
+    let controller_db = Db::in_memory().await.unwrap();
+    let account_db = Db::in_memory().await.unwrap();
+    let account_id = account_db.upsert_account("octo", "token").await.unwrap();
+    let running_repo_id = account_db
+        .upsert_repository(sample_repository_input(
+            account_id,
+            950,
+            "octo",
+            "visible-running-repo",
+        ))
+        .await
+        .unwrap();
+    let job_id = format!("repository-analysis:{account_id}");
+    account_db
+        .upsert_job(JobInput {
+            id: job_id.clone(),
+            account_id: Some(account_id),
+            kind: JobKind::RepositoryAnalysis,
+            status: JobStatus::Running,
+            stage: "analysis_running_llm".to_string(),
+            title: "Repository analysis".to_string(),
+            message: Some("Analyzing repositories".to_string()),
+            current_count: 0,
+            total_count: 52,
+            failed_count: 51,
+            payload_json: serde_json::json!({"account_id": account_id}),
+            result_json: None,
+            error_message: None,
+        })
+        .await
+        .unwrap();
+    for index in 0..51 {
+        let repo_id = account_db
+            .upsert_repository(sample_repository_input(
+                account_id,
+                1_000 + index,
+                "octo",
+                &format!("failed-detail-{index}"),
+            ))
+            .await
+            .unwrap();
+        account_db
+            .upsert_job_item(JobItemInput {
+                id: format!("{job_id}:repo:{repo_id}"),
+                job_id: job_id.clone(),
+                account_id: Some(account_id),
+                kind: JobKind::RepositoryAnalysis,
+                target_type: "repository".to_string(),
+                target_id: repo_id.to_string(),
+                target_label: Some(format!("octo/failed-detail-{index}")),
+                status: JobStatus::Failed,
+                stage: "analysis_failed".to_string(),
+                payload_json: serde_json::json!({"repository_id": repo_id}),
+                result_json: None,
+                error_message: Some("failed before current item".to_string()),
+            })
+            .await
+            .unwrap();
+    }
+    account_db
+        .upsert_job_item(JobItemInput {
+            id: format!("{job_id}:repo:{running_repo_id}"),
+            job_id: job_id.clone(),
+            account_id: Some(account_id),
+            kind: JobKind::RepositoryAnalysis,
+            target_type: "repository".to_string(),
+            target_id: running_repo_id.to_string(),
+            target_label: Some("octo/visible-running-repo".to_string()),
+            status: JobStatus::Running,
+            stage: "analysis_running_llm".to_string(),
+            payload_json: serde_json::json!({"repository_id": running_repo_id}),
+            result_json: None,
+            error_message: None,
+        })
+        .await
+        .unwrap();
+    let state = AppState::with_mounted_account(
+        controller_db.clone(),
+        "controller.sqlite".to_string(),
+        MountedAccountState::new(
+            controller_db,
+            account_id,
+            account_db,
+            "account.sqlite".to_string(),
+            "vectors".to_string(),
+        ),
+    );
+
+    let payload = get_job_center_payload_for_state(&state, JobCenterInput { filter: None })
+        .await
+        .unwrap();
+    let json = serde_json::to_value(payload).unwrap();
+    let worker = json["workers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|worker| worker["kind"] == "repository_analysis")
+        .expect("repository analysis worker summary");
+
+    assert_eq!(json["items"][0]["details"].as_array().unwrap().len(), 50);
+    assert_eq!(
+        worker["current_item"]["target_label"],
+        "octo/visible-running-repo"
+    );
+    assert_eq!(worker["current_item"]["status"], "running");
+}
+
+#[tokio::test]
+async fn clear_failed_jobs_clears_failed_jobs_only() {
     let controller_db = Db::in_memory().await.unwrap();
     let account_db = Db::in_memory().await.unwrap();
     account_db
@@ -310,22 +868,6 @@ async fn clear_failed_jobs_ignores_legacy_repository_tasks() {
             result_json: None,
             error_message: Some("llm failed".to_string()),
         })
-        .await
-        .unwrap();
-    let repository_id = account_db
-        .upsert_repository(sample_repository_input(1, 701, "octo", "legacy-clear"))
-        .await
-        .unwrap();
-    let legacy_task_id = account_db
-        .enqueue_task(NewTask {
-            kind: TaskKind::AnalyzeRepo,
-            payload: serde_json::json!({ "repository_id": repository_id }),
-        })
-        .await
-        .unwrap();
-    account_db.claim_task(legacy_task_id).await.unwrap();
-    account_db
-        .mark_task_failed(legacy_task_id, "legacy task failed")
         .await
         .unwrap();
     let state = AppState::with_mounted_account(
@@ -349,12 +891,10 @@ async fn clear_failed_jobs_ignores_legacy_repository_tasks() {
         .unwrap()
         .unwrap();
     assert_eq!(job.status, JobStatus::Cancelled);
-    let legacy_task = account_db.get_task(legacy_task_id).await.unwrap().unwrap();
-    assert_eq!(legacy_task.status, TaskStatus::Failed);
 }
 
 #[tokio::test]
-async fn retry_failed_jobs_ignores_legacy_repository_tasks() {
+async fn retry_failed_jobs_requeues_failed_job_items_only() {
     let controller_db = Db::in_memory().await.unwrap();
     let account_db = Db::in_memory().await.unwrap();
     let job_id = "repository-analysis:1";
@@ -393,22 +933,6 @@ async fn retry_failed_jobs_ignores_legacy_repository_tasks() {
         })
         .await
         .unwrap();
-    let repository_id = account_db
-        .upsert_repository(sample_repository_input(1, 702, "octo", "legacy-retry"))
-        .await
-        .unwrap();
-    let legacy_task_id = account_db
-        .enqueue_task(NewTask {
-            kind: TaskKind::AnalyzeRepo,
-            payload: serde_json::json!({ "repository_id": repository_id }),
-        })
-        .await
-        .unwrap();
-    account_db.claim_task(legacy_task_id).await.unwrap();
-    account_db
-        .mark_task_failed(legacy_task_id, "legacy task failed")
-        .await
-        .unwrap();
     let state = AppState::with_mounted_account(
         controller_db,
         "controller.sqlite".to_string(),
@@ -429,8 +953,92 @@ async fn retry_failed_jobs_ignores_legacy_repository_tasks() {
     assert_eq!(job.failed_count, 0);
     let items = account_db.job_items_for_job(job_id).await.unwrap();
     assert_eq!(items[0].status, JobStatus::Pending);
-    let legacy_task = account_db.get_task(legacy_task_id).await.unwrap().unwrap();
-    assert_eq!(legacy_task.status, TaskStatus::Failed);
+}
+
+#[tokio::test]
+async fn retry_job_items_requeues_selected_failed_items_only() {
+    let db = Db::in_memory().await.unwrap();
+    let account_id = db.upsert_account("octo", "token").await.unwrap();
+    let job_id = format!("repository-analysis:{account_id}");
+    db.upsert_job(JobInput {
+        id: job_id.clone(),
+        account_id: Some(account_id),
+        kind: JobKind::RepositoryAnalysis,
+        status: JobStatus::Failed,
+        stage: "analysis_failed".to_string(),
+        title: "Repository analysis".to_string(),
+        message: None,
+        current_count: 0,
+        total_count: 2,
+        failed_count: 2,
+        payload_json: serde_json::json!({}),
+        result_json: None,
+        error_message: Some("failed".to_string()),
+    })
+    .await
+    .unwrap();
+    let selected_id = format!("{job_id}:repo:1");
+    let unselected_id = format!("{job_id}:repo:2");
+    for (item_id, target_id) in [(&selected_id, "1"), (&unselected_id, "2")] {
+        db.upsert_job_item(JobItemInput {
+            id: item_id.clone(),
+            job_id: job_id.clone(),
+            account_id: Some(account_id),
+            kind: JobKind::RepositoryAnalysis,
+            target_type: "repository".to_string(),
+            target_id: target_id.to_string(),
+            target_label: Some(format!("octo/repo-{target_id}")),
+            status: JobStatus::Failed,
+            stage: "analysis_failed".to_string(),
+            payload_json: serde_json::json!({ "repository_id": target_id }),
+            result_json: None,
+            error_message: Some("OpenAI 500".to_string()),
+        })
+        .await
+        .unwrap();
+    }
+    let state = AppState::with_mounted_account(
+        db.clone(),
+        "controller.sqlite".to_string(),
+        MountedAccountState::new(
+            db.clone(),
+            account_id,
+            db.clone(),
+            "account.sqlite".to_string(),
+            "vectors".to_string(),
+        ),
+    );
+
+    let payload = retry_job_items_payload_for_state(
+        &state,
+        RetryJobItemsInput {
+            item_ids: vec![selected_id.clone()],
+        },
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(payload.affected_count, 1);
+    let items = db.job_items_for_job(&job_id).await.unwrap();
+    assert_eq!(
+        items
+            .iter()
+            .find(|item| item.id == selected_id)
+            .unwrap()
+            .status,
+        JobStatus::Pending
+    );
+    assert_eq!(
+        items
+            .iter()
+            .find(|item| item.id == unselected_id)
+            .unwrap()
+            .status,
+        JobStatus::Failed
+    );
+    let job = db.job_by_id(&job_id).await.unwrap().unwrap();
+    assert_eq!(job.status, JobStatus::Running);
+    assert_eq!(job.failed_count, 1);
 }
 
 #[tokio::test]
@@ -544,7 +1152,7 @@ async fn start_embedding_index_build_returns_job_start_payload() {
     assert_eq!(job.kind, JobKind::EmbeddingIndex);
     assert_eq!(job.status, JobStatus::Running);
     assert_eq!(job.total_count, 1);
-    assert_eq!(pending_vector_task_count(&account_db).await, 0);
+    assert_eq!(pending_embedding_job_item_count(&account_db).await, 1);
 
     let _ = std::fs::remove_dir_all(root);
 }
@@ -1584,7 +2192,7 @@ async fn dashboard_helper_scopes_account_fields_to_current_account() {
 }
 
 #[tokio::test]
-async fn dashboard_failed_tasks_exclude_other_accounts_failed_repository_tasks() {
+async fn dashboard_failed_jobs_exclude_other_accounts_failed_repository_jobs() {
     let db = Db::in_memory().await.unwrap();
     let alpha_id = db.upsert_account("alpha", "token-alpha").await.unwrap();
     let beta_id = db.upsert_account("beta", "token-beta").await.unwrap();
@@ -1613,17 +2221,39 @@ async fn dashboard_failed_tasks_exclude_other_accounts_failed_repository_tasks()
         .upsert_repository(sample_repository_input(beta_id, 201, "beta", "leaky-repo"))
         .await
         .unwrap();
-    let beta_failed_task_id = db
-        .enqueue_task(NewTask {
-            kind: TaskKind::AnalyzeRepo,
-            payload: serde_json::json!({ "repository_id": beta_repository_id }),
-        })
-        .await
-        .unwrap();
-    db.claim_task(beta_failed_task_id).await.unwrap();
-    db.mark_task_failed(beta_failed_task_id, "beta repo analysis failed")
-        .await
-        .unwrap();
+    db.upsert_job(JobInput {
+        id: "repository-analysis:beta".to_string(),
+        account_id: Some(beta_id),
+        kind: JobKind::RepositoryAnalysis,
+        status: JobStatus::Failed,
+        stage: "analysis_failed".to_string(),
+        title: "Repository analysis".to_string(),
+        message: Some("Repository analysis failed".to_string()),
+        current_count: 0,
+        total_count: 1,
+        failed_count: 1,
+        payload_json: serde_json::json!({ "account_id": beta_id }),
+        result_json: None,
+        error_message: Some("beta repo analysis failed".to_string()),
+    })
+    .await
+    .unwrap();
+    db.upsert_job_item(JobItemInput {
+        id: format!("repository-analysis:beta:repo:{beta_repository_id}"),
+        job_id: "repository-analysis:beta".to_string(),
+        account_id: Some(beta_id),
+        kind: JobKind::RepositoryAnalysis,
+        target_type: "repository".to_string(),
+        target_id: beta_repository_id.to_string(),
+        target_label: Some("beta/leaky-repo".to_string()),
+        status: JobStatus::Failed,
+        stage: "analysis_failed".to_string(),
+        payload_json: serde_json::json!({ "repository_id": beta_repository_id }),
+        result_json: None,
+        error_message: Some("beta repo analysis failed".to_string()),
+    })
+    .await
+    .unwrap();
 
     let payload = load_dashboard_payload(&db).await.unwrap();
 
@@ -1632,7 +2262,7 @@ async fn dashboard_failed_tasks_exclude_other_accounts_failed_repository_tasks()
 }
 
 #[tokio::test]
-async fn dashboard_counts_repository_job_items_and_ignores_legacy_tasks() {
+async fn dashboard_counts_repository_job_items() {
     let db = Db::in_memory().await.unwrap();
     let account_id = db.upsert_account("alpha", "token-alpha").await.unwrap();
     db.upsert_settings(SettingsInput {
@@ -1717,15 +2347,6 @@ async fn dashboard_counts_repository_job_items_and_ignores_legacy_tasks() {
         .await
         .unwrap();
     }
-
-    let legacy_task_id = db
-        .enqueue_task(NewTask {
-            kind: TaskKind::AnalyzeRepo,
-            payload: serde_json::json!({ "repository_id": running_repo_id }),
-        })
-        .await
-        .unwrap();
-    db.claim_task(legacy_task_id).await.unwrap();
 
     let payload = load_dashboard_payload(&db).await.unwrap();
 
@@ -1847,45 +2468,7 @@ async fn dashboard_is_empty_without_active_account() {
     .await
     .unwrap();
 
-    let repository_id = db
-        .upsert_repository(sample_repository_input(account_id, 101, "alpha", "one"))
-        .await
-        .unwrap();
-    let task_id = db
-        .enqueue_task(NewTask {
-            kind: TaskKind::AnalyzeRepo,
-            payload: serde_json::json!({ "repository_id": repository_id }),
-        })
-        .await
-        .unwrap();
-    db.claim_task(task_id).await.unwrap();
-
-    let completed_task_id = db
-        .enqueue_task(NewTask {
-            kind: TaskKind::BuildRepoVectorIndex,
-            payload: serde_json::json!({ "repository_id": repository_id }),
-        })
-        .await
-        .unwrap();
-    db.claim_task(completed_task_id).await.unwrap();
-    db.mark_task_succeeded(completed_task_id).await.unwrap();
-    sqlx::query(
-        "UPDATE tasks SET completed_at = datetime('now', '-2 hours'), updated_at = datetime('now', '-2 hours') WHERE id = ?1",
-    )
-    .bind(completed_task_id)
-    .execute(db.pool())
-    .await
-    .unwrap();
-
-    let failed_task_id = db
-        .enqueue_task(NewTask {
-            kind: TaskKind::AnalyzeRepo,
-            payload: serde_json::json!({ "repository_id": repository_id }),
-        })
-        .await
-        .unwrap();
-    db.claim_task(failed_task_id).await.unwrap();
-    db.mark_task_failed(failed_task_id, "repo analysis failed")
+    db.upsert_repository(sample_repository_input(account_id, 101, "alpha", "one"))
         .await
         .unwrap();
 
@@ -2129,13 +2712,6 @@ async fn analyze_repository_helper_enqueues_analysis_without_running_ai_inline()
     assert_eq!(payload.message, "Repository analysis queued.");
     assert!(db.get_repo_analysis(repository_id).await.unwrap().is_none());
 
-    let legacy_analysis_count: i64 =
-        sqlx::query_scalar("SELECT COUNT(*) FROM tasks WHERE kind = 'analyze_repo'")
-            .fetch_one(db.pool())
-            .await
-            .unwrap();
-    assert_eq!(legacy_analysis_count, 0);
-
     let job_id = format!("repository-analysis:{account_id}");
     let job = db.job_by_id(&job_id).await.unwrap().unwrap();
     assert_eq!(job.kind, JobKind::RepositoryAnalysis);
@@ -2147,6 +2723,87 @@ async fn analyze_repository_helper_enqueues_analysis_without_running_ai_inline()
     assert_eq!(items[0].kind, JobKind::RepositoryAnalysis);
     assert_eq!(items[0].target_id, repository_id.to_string());
     assert_eq!(items[0].status, JobStatus::Pending);
+}
+
+#[tokio::test]
+async fn analyze_repository_helper_does_not_auto_requeue_failed_analysis_item() {
+    let db = Db::in_memory().await.unwrap();
+    let account_id = db.upsert_account("octo", "token").await.unwrap();
+    db.upsert_settings(SettingsInput {
+        github_client_id: None,
+        github_client_secret: None,
+        github_token: Some("token".to_string()),
+        active_account_id: Some(account_id),
+        chat_provider: None,
+        chat_base_url: None,
+        chat_api_key: None,
+        chat_model: None,
+        embedding_provider: None,
+        embedding_base_url: None,
+        embedding_api_key: None,
+        embedding_model: None,
+        active_embedding_provider: None,
+        active_embedding_model: None,
+        input_price_per_million: None,
+        output_price_per_million: None,
+    })
+    .await
+    .unwrap();
+    let repository_id = db
+        .upsert_repository(sample_repository_input(
+            account_id,
+            102,
+            "octo",
+            "failed-repo",
+        ))
+        .await
+        .unwrap();
+    let job_id = format!("repository-analysis:{account_id}");
+    db.upsert_job(JobInput {
+        id: job_id.clone(),
+        account_id: Some(account_id),
+        kind: JobKind::RepositoryAnalysis,
+        status: JobStatus::Failed,
+        stage: "analysis_failed".to_string(),
+        title: "Repository analysis".to_string(),
+        message: Some("Repository analysis failed".to_string()),
+        current_count: 0,
+        total_count: 1,
+        failed_count: 1,
+        payload_json: serde_json::json!({"account_id": account_id}),
+        result_json: None,
+        error_message: Some("repository analysis timed out after 300 seconds".to_string()),
+    })
+    .await
+    .unwrap();
+    db.upsert_job_item(JobItemInput {
+        id: format!("{job_id}:repo:{repository_id}"),
+        job_id: job_id.clone(),
+        account_id: Some(account_id),
+        kind: JobKind::RepositoryAnalysis,
+        target_type: "repository".to_string(),
+        target_id: repository_id.to_string(),
+        target_label: Some("octo/failed-repo".to_string()),
+        status: JobStatus::Failed,
+        stage: "analysis_failed".to_string(),
+        payload_json: serde_json::json!({"repository_id": repository_id}),
+        result_json: None,
+        error_message: Some("repository analysis timed out after 300 seconds".to_string()),
+    })
+    .await
+    .unwrap();
+
+    let payload = analyze_repository_payload(&db, repository_id)
+        .await
+        .unwrap();
+
+    assert_eq!(payload.message, "Repository analysis already queued.");
+    let job = db.job_by_id(&job_id).await.unwrap().unwrap();
+    assert_eq!(job.status, JobStatus::Failed);
+    assert_eq!(job.failed_count, 1);
+    let items = db.job_items_for_job(&job_id).await.unwrap();
+    assert_eq!(items[0].status, JobStatus::Failed);
+    assert_eq!(items[0].stage, "analysis_failed");
 }
 
 #[tokio::test]
@@ -2189,6 +2846,37 @@ async fn settings_helper_ignores_blank_token_and_preserves_models() {
         Some("text-embedding-3-small")
     );
     assert!(payload.local_credentials_notice.contains("stored locally"));
+}
+
+#[tokio::test]
+async fn settings_helper_treats_ollama_chat_as_configured_without_api_key() {
+    let db = Db::in_memory().await.unwrap();
+    db.upsert_settings(SettingsInput {
+        github_client_id: None,
+        github_client_secret: None,
+        github_token: None,
+        active_account_id: None,
+        chat_provider: Some("ollama".to_string()),
+        chat_base_url: Some("http://localhost:11434".to_string()),
+        chat_api_key: None,
+        chat_model: Some("qwen3.6:27b".to_string()),
+        embedding_provider: None,
+        embedding_base_url: None,
+        embedding_api_key: None,
+        embedding_model: None,
+        active_embedding_provider: None,
+        active_embedding_model: None,
+        input_price_per_million: None,
+        output_price_per_million: None,
+    })
+    .await
+    .unwrap();
+
+    let payload = load_settings_payload(&db).await.unwrap();
+
+    assert_eq!(payload.chat_provider.as_deref(), Some("ollama"));
+    assert!(payload.chat_configured);
+    assert_eq!(payload.chat_api_key, None);
 }
 
 #[tokio::test]
@@ -2633,12 +3321,12 @@ async fn settings_payload_reports_active_search_ready_while_desired_index_builds
         4
     );
     assert_eq!(payload.embedding_search.active_index.status, "completed");
-    assert_eq!(payload.embedding_search.active_search_available, true);
+    assert!(payload.embedding_search.active_search_available);
     assert_eq!(
         payload.embedding_search.search_model.as_deref(),
         Some("intfloat/multilingual-e5-small")
     );
-    assert_eq!(payload.embedding_search.pending_promotion, true);
+    assert!(payload.embedding_search.pending_promotion);
 
     let _ = std::fs::remove_dir_all(root);
 }
@@ -2689,9 +3377,9 @@ async fn settings_payload_requires_remote_embedding_key_for_active_search() {
     .await
     .unwrap();
 
-    assert_eq!(payload.embedding_configured, false);
+    assert!(!payload.embedding_configured);
     assert_eq!(payload.embedding_search.active_index.status, "completed");
-    assert_eq!(payload.embedding_search.active_search_available, false);
+    assert!(!payload.embedding_search.active_search_available);
     assert_eq!(payload.embedding_search.search_provider, None);
     assert_eq!(payload.embedding_search.search_model, None);
     assert_eq!(
@@ -2751,9 +3439,9 @@ async fn settings_payload_rejects_unsupported_active_embedding_provider_for_sear
     .await
     .unwrap();
 
-    assert_eq!(payload.embedding_configured, false);
+    assert!(!payload.embedding_configured);
     assert_eq!(payload.embedding_search.active_index.status, "completed");
-    assert_eq!(payload.embedding_search.active_search_available, false);
+    assert!(!payload.embedding_search.active_search_available);
     assert_eq!(payload.embedding_search.search_provider, None);
     assert_eq!(payload.embedding_search.search_model, None);
     assert_eq!(
@@ -2988,7 +3676,7 @@ async fn saving_different_local_embedding_model_starts_embedding_index_job() {
     assert_eq!(job.total_count, 2);
     assert_eq!(job.completed_count, 0);
 
-    assert_eq!(pending_vector_task_count(&account_db).await, 0);
+    assert_eq!(pending_embedding_job_item_count(&account_db).await, 2);
     let unified_job = account_db
         .job_by_id("embedding-index:1:local-fastembed:intfloat__multilingual-e5-base")
         .await
@@ -3130,7 +3818,7 @@ async fn saving_embedding_model_with_completed_index_promotes_active_without_reb
         payload.active_embedding_model.as_deref(),
         Some("intfloat/multilingual-e5-base")
     );
-    assert_eq!(pending_vector_task_count(&account_db).await, 0);
+    assert_eq!(pending_embedding_job_item_count(&account_db).await, 0);
 
     let settings = controller_db.get_settings().await.unwrap().unwrap();
     assert_eq!(
@@ -3239,7 +3927,7 @@ async fn saving_embedding_model_with_missing_index_keeps_old_active_and_starts_j
         .unwrap();
     assert_eq!(job.status, EmbeddingIndexJobStatus::Running);
     assert_eq!(job.total_count, 2);
-    assert_eq!(pending_vector_task_count(&account_db).await, 0);
+    assert_eq!(pending_embedding_job_item_count(&account_db).await, 2);
     let unified_items = account_db
         .job_items_for_job("embedding-index:1:local-fastembed:intfloat__multilingual-e5-base")
         .await
@@ -3504,6 +4192,222 @@ async fn ai_finder_uses_active_ready_index_while_desired_index_is_rebuilding() {
 }
 
 #[tokio::test]
+async fn ai_finder_command_searches_mounted_account_without_account_db_current_account() {
+    let root = unique_temp_path("ai-finder-mounted-account-no-account-settings");
+
+    let controller_db = Db::controller_in_memory().await.unwrap();
+    controller_db
+        .upsert_settings(SettingsInput {
+            github_client_id: None,
+            github_client_secret: None,
+            github_token: None,
+            active_account_id: Some(124),
+            chat_provider: None,
+            chat_base_url: None,
+            chat_api_key: None,
+            chat_model: None,
+            embedding_provider: Some("openai-compatible".to_string()),
+            embedding_base_url: None,
+            embedding_api_key: Some("embedding-key".to_string()),
+            embedding_model: Some("text-embedding-3-small".to_string()),
+            active_embedding_provider: Some("openai-compatible".to_string()),
+            active_embedding_model: Some("text-embedding-3-small".to_string()),
+            input_price_per_million: None,
+            output_price_per_million: None,
+        })
+        .await
+        .unwrap();
+    let account_db = Db::in_memory().await.unwrap();
+    let mounted_account_id = 124;
+    let repository_id = account_db
+        .upsert_repository(sample_repository_input(
+            mounted_account_id,
+            402,
+            "mounted",
+            "react-admin",
+        ))
+        .await
+        .unwrap();
+    account_db
+        .upsert_repo_analysis(
+            repository_id,
+            &sample_output("React dashboard components", 90),
+        )
+        .await
+        .unwrap();
+    account_db
+        .upsert_repo_embedding_status(RepoEmbeddingStatusInput {
+            repo_id: repository_id,
+            embedding_provider: "openai-compatible".to_string(),
+            embedding_model: "text-embedding-3-small".to_string(),
+            embedding_dim: Some(1536),
+            embedding_text_hash: "hash-402".to_string(),
+            status: RepoEmbeddingStatusKind::Embedded,
+            error_message: None,
+        })
+        .await
+        .unwrap();
+    account_db
+        .upsert_vector_index_state(VectorIndexStateInput {
+            embedding_provider: "openai-compatible".to_string(),
+            embedding_model: "text-embedding-3-small".to_string(),
+            status: VectorIndexStatus::Ready,
+            total_repositories: 1,
+            indexed_repositories: 1,
+            last_error: None,
+        })
+        .await
+        .unwrap();
+    account_db
+        .upsert_embedding_index_job(EmbeddingIndexJobInput {
+            id: "embedding-index-openai-compatible-text-embedding-3-small".to_string(),
+            embedding_provider: "openai-compatible".to_string(),
+            embedding_model: "text-embedding-3-small".to_string(),
+            embedding_dim: Some(1536),
+            status: EmbeddingIndexJobStatus::Completed,
+            total_count: 1,
+            completed_count: 1,
+            failed_count: 0,
+            error_message: None,
+        })
+        .await
+        .unwrap();
+    let state = AppState::with_mounted_account(
+        controller_db.clone(),
+        root.join("controller.sqlite").to_string_lossy(),
+        MountedAccountState::new(
+            controller_db,
+            mounted_account_id,
+            account_db,
+            root.join("accounts/1000001/app.sqlite").to_string_lossy(),
+            root.join("accounts/1000001/vectors").to_string_lossy(),
+        ),
+    );
+
+    let payload = run_ai_finder_command_payload_for_state(
+        &state,
+        AiFinderInput {
+            query: "react dashboard".to_string(),
+            clarification_answer: None,
+            locale: Some("en".to_string()),
+        },
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(payload.search_mode, "semantic");
+    assert_eq!(payload.candidates.len(), 1);
+    assert_eq!(payload.candidates[0].full_name, "mounted/react-admin");
+
+    let _ = fs::remove_dir_all(root);
+}
+
+#[tokio::test]
+async fn semantic_search_command_uses_ai_finder_results_for_current_account() {
+    let root = unique_temp_path("semantic-search-ai-finder-results");
+
+    let controller_db = Db::controller_in_memory().await.unwrap();
+    controller_db
+        .upsert_settings(SettingsInput {
+            github_client_id: None,
+            github_client_secret: None,
+            github_token: None,
+            active_account_id: Some(124),
+            chat_provider: None,
+            chat_base_url: None,
+            chat_api_key: None,
+            chat_model: None,
+            embedding_provider: Some("openai-compatible".to_string()),
+            embedding_base_url: None,
+            embedding_api_key: Some("embedding-key".to_string()),
+            embedding_model: Some("text-embedding-3-small".to_string()),
+            active_embedding_provider: Some("openai-compatible".to_string()),
+            active_embedding_model: Some("text-embedding-3-small".to_string()),
+            input_price_per_million: None,
+            output_price_per_million: None,
+        })
+        .await
+        .unwrap();
+    let account_db = Db::in_memory().await.unwrap();
+    let mounted_account_id = 124;
+    let repository_id = account_db
+        .upsert_repository(sample_repository_input(
+            mounted_account_id,
+            405,
+            "mounted",
+            "searchable",
+        ))
+        .await
+        .unwrap();
+    account_db
+        .upsert_repo_analysis(
+            repository_id,
+            &sample_output("React dashboard search result", 90),
+        )
+        .await
+        .unwrap();
+    account_db
+        .upsert_repo_embedding_status(RepoEmbeddingStatusInput {
+            repo_id: repository_id,
+            embedding_provider: "openai-compatible".to_string(),
+            embedding_model: "text-embedding-3-small".to_string(),
+            embedding_dim: Some(1536),
+            embedding_text_hash: "hash-405".to_string(),
+            status: RepoEmbeddingStatusKind::Embedded,
+            error_message: None,
+        })
+        .await
+        .unwrap();
+    account_db
+        .upsert_vector_index_state(VectorIndexStateInput {
+            embedding_provider: "openai-compatible".to_string(),
+            embedding_model: "text-embedding-3-small".to_string(),
+            status: VectorIndexStatus::Ready,
+            total_repositories: 1,
+            indexed_repositories: 1,
+            last_error: None,
+        })
+        .await
+        .unwrap();
+    account_db
+        .upsert_embedding_index_job(EmbeddingIndexJobInput {
+            id: "embedding-index-openai-compatible-text-embedding-3-small".to_string(),
+            embedding_provider: "openai-compatible".to_string(),
+            embedding_model: "text-embedding-3-small".to_string(),
+            embedding_dim: Some(1536),
+            status: EmbeddingIndexJobStatus::Completed,
+            total_count: 1,
+            completed_count: 1,
+            failed_count: 0,
+            error_message: None,
+        })
+        .await
+        .unwrap();
+    let state = AppState::with_mounted_account(
+        controller_db.clone(),
+        root.join("controller.sqlite").to_string_lossy(),
+        MountedAccountState::new(
+            controller_db,
+            mounted_account_id,
+            account_db,
+            root.join("accounts/1000001/app.sqlite").to_string_lossy(),
+            root.join("accounts/1000001/vectors").to_string_lossy(),
+        ),
+    );
+
+    let results = semantic_search_payloads_for_state(&state, "react dashboard")
+        .await
+        .unwrap();
+
+    assert_eq!(results.len(), 1);
+    assert_eq!(results[0].entity_type, "repository");
+    assert_eq!(results[0].entity_id, repository_id);
+    assert_eq!(results[0].title, "mounted/searchable");
+
+    let _ = fs::remove_dir_all(root);
+}
+
+#[tokio::test]
 async fn ai_finder_rejects_completed_active_job_when_vector_index_is_not_ready() {
     let root = unique_temp_path("ai-finder-completed-active-job-missing-index");
 
@@ -3578,6 +4482,105 @@ async fn ai_finder_rejects_completed_active_job_when_vector_index_is_not_ready()
 }
 
 #[tokio::test]
+async fn settings_payload_allows_search_while_active_vector_index_is_still_building() {
+    let root = unique_temp_path("settings-partial-active-index-search");
+
+    let account_db = Db::in_memory().await.unwrap();
+    let account_id = account_db.upsert_account("octo", "token").await.unwrap();
+    account_db
+        .upsert_settings(SettingsInput {
+            github_client_id: None,
+            github_client_secret: None,
+            github_token: Some("token".to_string()),
+            active_account_id: Some(account_id),
+            chat_provider: None,
+            chat_base_url: None,
+            chat_api_key: None,
+            chat_model: None,
+            embedding_provider: Some("openai-compatible".to_string()),
+            embedding_base_url: None,
+            embedding_api_key: Some("embedding-key".to_string()),
+            embedding_model: Some("text-embedding-3-small".to_string()),
+            active_embedding_provider: Some("openai-compatible".to_string()),
+            active_embedding_model: Some("text-embedding-3-small".to_string()),
+            input_price_per_million: None,
+            output_price_per_million: None,
+        })
+        .await
+        .unwrap();
+    let embedded_repo = account_db
+        .upsert_repository(sample_repository_input(account_id, 503, "octo", "embedded"))
+        .await
+        .unwrap();
+    account_db
+        .upsert_repo_analysis(embedded_repo, &sample_output("Indexed repository", 90))
+        .await
+        .unwrap();
+    let pending_repo = account_db
+        .upsert_repository(sample_repository_input(account_id, 504, "octo", "pending"))
+        .await
+        .unwrap();
+    account_db
+        .upsert_repo_analysis(pending_repo, &sample_output("Waiting for vector index", 88))
+        .await
+        .unwrap();
+    account_db
+        .upsert_repo_embedding_status(RepoEmbeddingStatusInput {
+            repo_id: embedded_repo,
+            embedding_provider: "openai-compatible".to_string(),
+            embedding_model: "text-embedding-3-small".to_string(),
+            embedding_dim: Some(1536),
+            embedding_text_hash: "hash-503".to_string(),
+            status: RepoEmbeddingStatusKind::Embedded,
+            error_message: None,
+        })
+        .await
+        .unwrap();
+    account_db
+        .upsert_vector_index_state(VectorIndexStateInput {
+            embedding_provider: "openai-compatible".to_string(),
+            embedding_model: "text-embedding-3-small".to_string(),
+            status: VectorIndexStatus::Rebuilding,
+            total_repositories: 2,
+            indexed_repositories: 1,
+            last_error: None,
+        })
+        .await
+        .unwrap();
+    account_db
+        .upsert_embedding_index_job(EmbeddingIndexJobInput {
+            id: "embedding-index-openai-compatible-text-embedding-3-small".to_string(),
+            embedding_provider: "openai-compatible".to_string(),
+            embedding_model: "text-embedding-3-small".to_string(),
+            embedding_dim: Some(1536),
+            status: EmbeddingIndexJobStatus::Running,
+            total_count: 2,
+            completed_count: 1,
+            failed_count: 0,
+            error_message: None,
+        })
+        .await
+        .unwrap();
+
+    let payload = load_settings_payload_with_storage_paths(
+        &account_db,
+        root.join("app.sqlite").to_string_lossy().as_ref(),
+        root.join("vectors").to_string_lossy().as_ref(),
+    )
+    .await
+    .unwrap();
+
+    assert!(payload.embedding_search.active_search_available);
+    assert_eq!(
+        payload.embedding_search.search_model.as_deref(),
+        Some("text-embedding-3-small")
+    );
+    assert_eq!(payload.embedding_search.search_unavailable_reason, None);
+
+    let _ = fs::remove_dir_all(root);
+}
+
+#[tokio::test]
 async fn settings_payload_recovers_ready_vector_index_for_completed_embedded_legacy_job() {
     let root = unique_temp_path("settings-recovers-missing-vector-index");
 
@@ -3647,7 +4650,7 @@ async fn settings_payload_recovers_ready_vector_index_for_completed_embedded_leg
     .await
     .unwrap();
 
-    assert_eq!(payload.embedding_search.active_search_available, true);
+    assert!(payload.embedding_search.active_search_available);
     assert_eq!(payload.embedding_search.active_index.status, "completed");
     let vector_index = account_db
         .vector_index_state("openai-compatible", "text-embedding-3-small")
@@ -3657,6 +4660,104 @@ async fn settings_payload_recovers_ready_vector_index_for_completed_embedded_leg
     assert_eq!(vector_index.status, VectorIndexStatus::Ready);
     assert_eq!(vector_index.total_repositories, 1);
     assert_eq!(vector_index.indexed_repositories, 1);
+
+    let _ = fs::remove_dir_all(root);
+}
+
+#[tokio::test]
+async fn settings_payload_reports_embedding_dependency_counts_when_completed_job_counts_are_stale()
+{
+    let root = unique_temp_path("settings-stale-completed-embedding-counts");
+
+    let account_db = Db::in_memory().await.unwrap();
+    let account_id = account_db.upsert_account("octo", "token").await.unwrap();
+    account_db
+        .upsert_settings(SettingsInput {
+            github_client_id: None,
+            github_client_secret: None,
+            github_token: Some("token".to_string()),
+            active_account_id: Some(account_id),
+            chat_provider: None,
+            chat_base_url: None,
+            chat_api_key: None,
+            chat_model: None,
+            embedding_provider: Some("openai-compatible".to_string()),
+            embedding_base_url: None,
+            embedding_api_key: Some("embedding-key".to_string()),
+            embedding_model: Some("text-embedding-3-small".to_string()),
+            active_embedding_provider: Some("openai-compatible".to_string()),
+            active_embedding_model: Some("text-embedding-3-small".to_string()),
+            input_price_per_million: None,
+            output_price_per_million: None,
+        })
+        .await
+        .unwrap();
+    let embedded_repo = account_db
+        .upsert_repository(sample_repository_input(account_id, 501, "octo", "embedded"))
+        .await
+        .unwrap();
+    account_db
+        .upsert_repo_analysis(embedded_repo, &sample_output("Indexed repository", 90))
+        .await
+        .unwrap();
+    account_db
+        .upsert_repository(sample_repository_input(account_id, 502, "octo", "waiting"))
+        .await
+        .unwrap();
+    account_db
+        .upsert_repo_embedding_status(RepoEmbeddingStatusInput {
+            repo_id: embedded_repo,
+            embedding_provider: "openai-compatible".to_string(),
+            embedding_model: "text-embedding-3-small".to_string(),
+            embedding_dim: Some(1536),
+            embedding_text_hash: "hash-501".to_string(),
+            status: RepoEmbeddingStatusKind::Embedded,
+            error_message: None,
+        })
+        .await
+        .unwrap();
+    account_db
+        .upsert_vector_index_state(VectorIndexStateInput {
+            embedding_provider: "openai-compatible".to_string(),
+            embedding_model: "text-embedding-3-small".to_string(),
+            status: VectorIndexStatus::Ready,
+            total_repositories: 0,
+            indexed_repositories: 0,
+            last_error: None,
+        })
+        .await
+        .unwrap();
+    account_db
+        .upsert_embedding_index_job(EmbeddingIndexJobInput {
+            id: "embedding-index-openai-compatible-text-embedding-3-small".to_string(),
+            embedding_provider: "openai-compatible".to_string(),
+            embedding_model: "text-embedding-3-small".to_string(),
+            embedding_dim: Some(1536),
+            status: EmbeddingIndexJobStatus::Completed,
+            total_count: 0,
+            completed_count: 0,
+            failed_count: 0,
+            error_message: None,
+        })
+        .await
+        .unwrap();
+
+    let payload = load_settings_payload_with_storage_paths(
+        &account_db,
+        root.join("app.sqlite").to_string_lossy().as_ref(),
+        root.join("vectors").to_string_lossy().as_ref(),
+    )
+    .await
+    .unwrap();
+
+    assert!(payload.embedding_search.active_search_available);
+    assert_eq!(payload.embedding_search.active_index.total_repositories, 2);
+    assert_eq!(
+        payload.embedding_search.active_index.indexed_repositories,
+        1
+    );
+    assert_eq!(payload.vector_index.total_repositories, 2);
+    assert_eq!(payload.vector_index.indexed_repositories, 1);
 
     let _ = fs::remove_dir_all(root);
 }
@@ -3859,22 +4960,22 @@ async fn sign_out_clears_session_and_keeps_account_storage() {
         .unwrap();
     controller_db
         .upsert_settings(SettingsInput {
-            github_client_id: None,
-            github_client_secret: None,
+            github_client_id: Some("Iv1.local".to_string()),
+            github_client_secret: Some("ghs_local".to_string()),
             github_token: Some("token".to_string()),
             active_account_id: Some(account_id),
-            chat_provider: None,
-            chat_base_url: None,
-            chat_api_key: None,
-            chat_model: None,
-            embedding_provider: None,
-            embedding_base_url: None,
-            embedding_api_key: None,
-            embedding_model: None,
-            active_embedding_provider: None,
-            active_embedding_model: None,
-            input_price_per_million: None,
-            output_price_per_million: None,
+            chat_provider: Some("openai-compatible".to_string()),
+            chat_base_url: Some("https://api.example.test/v1".to_string()),
+            chat_api_key: Some("sk-test".to_string()),
+            chat_model: Some("gpt-test".to_string()),
+            embedding_provider: Some("local-fastembed".to_string()),
+            embedding_base_url: Some("https://api.example.test/v1".to_string()),
+            embedding_api_key: Some("emb-test".to_string()),
+            embedding_model: Some("intfloat/multilingual-e5-small".to_string()),
+            active_embedding_provider: Some("local-fastembed".to_string()),
+            active_embedding_model: Some("intfloat/multilingual-e5-small".to_string()),
+            input_price_per_million: Some(0.15),
+            output_price_per_million: Some(0.6),
         })
         .await
         .unwrap();
@@ -3916,22 +5017,22 @@ async fn purge_rejects_when_sync_is_running() {
         .unwrap();
     controller_db
         .upsert_settings(SettingsInput {
-            github_client_id: None,
-            github_client_secret: None,
+            github_client_id: Some("Iv1.local".to_string()),
+            github_client_secret: Some("ghs_local".to_string()),
             github_token: Some("token".to_string()),
             active_account_id: Some(account_id),
-            chat_provider: None,
-            chat_base_url: None,
-            chat_api_key: None,
-            chat_model: None,
-            embedding_provider: None,
-            embedding_base_url: None,
-            embedding_api_key: None,
-            embedding_model: None,
-            active_embedding_provider: None,
-            active_embedding_model: None,
-            input_price_per_million: None,
-            output_price_per_million: None,
+            chat_provider: Some("openai-compatible".to_string()),
+            chat_base_url: Some("https://api.example.test/v1".to_string()),
+            chat_api_key: Some("sk-test".to_string()),
+            chat_model: Some("gpt-test".to_string()),
+            embedding_provider: Some("local-fastembed".to_string()),
+            embedding_base_url: Some("https://api.example.test/v1".to_string()),
+            embedding_api_key: Some("emb-test".to_string()),
+            embedding_model: Some("intfloat/multilingual-e5-small".to_string()),
+            active_embedding_provider: Some("local-fastembed".to_string()),
+            active_embedding_model: Some("intfloat/multilingual-e5-small".to_string()),
+            input_price_per_million: Some(0.15),
+            output_price_per_million: Some(0.6),
         })
         .await
         .unwrap();
@@ -3971,27 +5072,32 @@ async fn purge_rejects_when_repository_jobs_are_running() {
         .unwrap();
     controller_db
         .upsert_settings(SettingsInput {
-            github_client_id: None,
-            github_client_secret: None,
+            github_client_id: Some("Iv1.local".to_string()),
+            github_client_secret: Some("ghs_local".to_string()),
             github_token: Some("token".to_string()),
             active_account_id: Some(account_id),
-            chat_provider: None,
-            chat_base_url: None,
-            chat_api_key: None,
-            chat_model: None,
-            embedding_provider: None,
-            embedding_base_url: None,
-            embedding_api_key: None,
-            embedding_model: None,
-            active_embedding_provider: None,
-            active_embedding_model: None,
-            input_price_per_million: None,
-            output_price_per_million: None,
+            chat_provider: Some("openai-compatible".to_string()),
+            chat_base_url: Some("https://api.example.test/v1".to_string()),
+            chat_api_key: Some("sk-test".to_string()),
+            chat_model: Some("gpt-test".to_string()),
+            embedding_provider: Some("local-fastembed".to_string()),
+            embedding_base_url: Some("https://api.example.test/v1".to_string()),
+            embedding_api_key: Some("emb-test".to_string()),
+            embedding_model: Some("intfloat/multilingual-e5-small".to_string()),
+            active_embedding_provider: Some("local-fastembed".to_string()),
+            active_embedding_model: Some("intfloat/multilingual-e5-small".to_string()),
+            input_price_per_million: Some(0.15),
+            output_price_per_million: Some(0.6),
         })
         .await
         .unwrap();
     let repository_id = account_db
-        .upsert_repository(sample_repository_input(account_id, 801, "octo", "running-job"))
+        .upsert_repository(sample_repository_input(
+            account_id,
+            801,
+            "octo",
+            "running-job",
+        ))
         .await
         .unwrap();
     account_db
@@ -4064,22 +5170,22 @@ async fn purge_deletes_active_account_storage_and_controller_row() {
         .unwrap();
     controller_db
         .upsert_settings(SettingsInput {
-            github_client_id: None,
-            github_client_secret: None,
+            github_client_id: Some("Iv1.local".to_string()),
+            github_client_secret: Some("ghs_local".to_string()),
             github_token: Some("token".to_string()),
             active_account_id: Some(account_id),
-            chat_provider: None,
-            chat_base_url: None,
-            chat_api_key: None,
-            chat_model: None,
-            embedding_provider: None,
-            embedding_base_url: None,
-            embedding_api_key: None,
-            embedding_model: None,
-            active_embedding_provider: None,
-            active_embedding_model: None,
-            input_price_per_million: None,
-            output_price_per_million: None,
+            chat_provider: Some("openai-compatible".to_string()),
+            chat_base_url: Some("https://api.example.test/v1".to_string()),
+            chat_api_key: Some("sk-test".to_string()),
+            chat_model: Some("gpt-test".to_string()),
+            embedding_provider: Some("local-fastembed".to_string()),
+            embedding_base_url: Some("https://api.example.test/v1".to_string()),
+            embedding_api_key: Some("emb-test".to_string()),
+            embedding_model: Some("intfloat/multilingual-e5-small".to_string()),
+            active_embedding_provider: Some("local-fastembed".to_string()),
+            active_embedding_model: Some("intfloat/multilingual-e5-small".to_string()),
+            input_price_per_million: Some(0.15),
+            output_price_per_million: Some(0.6),
         })
         .await
         .unwrap();
@@ -4112,6 +5218,22 @@ async fn purge_deletes_active_account_storage_and_controller_row() {
         .is_none());
     assert_eq!(settings.github_token, None);
     assert_eq!(settings.active_account_id, None);
+    assert_eq!(settings.github_client_id.as_deref(), Some("Iv1.local"));
+    assert_eq!(settings.github_client_secret.as_deref(), Some("ghs_local"));
+    assert_eq!(settings.chat_provider, None);
+    assert_eq!(settings.chat_base_url, None);
+    assert_eq!(settings.chat_api_key, None);
+    assert_eq!(settings.chat_model, None);
+    assert_eq!(settings.embedding_provider, None);
+    assert_eq!(settings.embedding_base_url, None);
+    assert_eq!(settings.embedding_api_key, None);
+    assert_eq!(settings.embedding_model, None);
+    assert_eq!(settings.active_embedding_provider, None);
+    assert_eq!(settings.active_embedding_model, None);
+    assert_eq!(settings.input_price_per_million, None);
+    assert_eq!(settings.output_price_per_million, None);
+    assert!(!payload.chat_configured);
+    assert!(!payload.embedding_configured);
 }
 
 #[tokio::test]

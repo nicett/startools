@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    error::AppResult,
+    error::{AppError, AppResult},
     search::{
         repository_indexer::repository_scope_from_vector_doc_id, VectorSearchHit, VectorStore,
     },
@@ -113,6 +113,52 @@ pub async fn run_ai_finder_payload_with_vector_store(
     vector_store: Option<&dyn VectorStore>,
 ) -> AppResult<AiFinderPayload> {
     let query = input.query.trim();
+    let search_mode = if vector_store.is_some() {
+        "semantic"
+    } else {
+        "basic"
+    };
+    if query.is_empty() {
+        return Ok(empty_ai_finder_payload(&input, search_mode));
+    }
+
+    let Some(account_id) = account_id_for_ai_finder(db).await? else {
+        return Ok(empty_ai_finder_payload(&input, search_mode));
+    };
+    run_ai_finder_payload_for_account(db, account_id, input, vector_store).await
+}
+
+async fn account_id_for_ai_finder(db: &Db) -> AppResult<Option<i64>> {
+    if let Some(account) = db.current_account().await? {
+        return Ok(Some(account.id));
+    }
+
+    let rows = sqlx::query_as::<_, (i64,)>(
+        r#"SELECT account_id
+        FROM repositories
+        WHERE is_starred = 1
+        GROUP BY account_id
+        ORDER BY account_id ASC
+        LIMIT 2"#,
+    )
+    .fetch_all(db.pool())
+    .await
+    .map_err(|err| AppError::Storage(format!("infer AI finder account id: {err}")))?;
+
+    Ok(if rows.len() == 1 {
+        Some(rows[0].0)
+    } else {
+        None
+    })
+}
+
+pub async fn run_ai_finder_payload_for_account(
+    db: &Db,
+    account_id: i64,
+    input: AiFinderInput,
+    vector_store: Option<&dyn VectorStore>,
+) -> AppResult<AiFinderPayload> {
+    let query = input.query.trim();
     let primary_path_locale = effective_primary_locale(query, input.locale.as_deref());
     let search_mode = if vector_store.is_some() {
         "semantic"
@@ -129,20 +175,11 @@ pub async fn run_ai_finder_payload_with_vector_store(
         });
     }
 
-    let Some(account) = db.current_account().await? else {
-        return Ok(AiFinderPayload {
-            search_mode: search_mode.to_string(),
-            candidates: vec![],
-            primary_path_locale,
-            query_expansion_used: false,
-            expanded_query: None,
-        });
-    };
     let rows = db
-        .list_repositories(account.id, &RepositoryListInput::default())
+        .list_repositories(account_id, &RepositoryListInput::default())
         .await?;
     let semantic_matches = if let Some(vector_store) = vector_store {
-        load_semantic_matches(&rows, vector_store, account.id, query).await?
+        load_semantic_matches(&rows, vector_store, account_id, query).await?
     } else {
         HashMap::new()
     };
@@ -153,7 +190,7 @@ pub async fn run_ai_finder_payload_with_vector_store(
     if should_try_query_expansion(query, &candidates) || should_run_bilingual_expansion(query) {
         if let Some(expansion) = english_expansion_for_query(query) {
             let expanded_matches = if let Some(vector_store) = vector_store {
-                load_semantic_matches(&rows, vector_store, account.id, &expansion).await?
+                load_semantic_matches(&rows, vector_store, account_id, &expansion).await?
             } else {
                 HashMap::new()
             };
@@ -177,6 +214,16 @@ pub async fn run_ai_finder_payload_with_vector_store(
         query_expansion_used,
         expanded_query,
     })
+}
+
+fn empty_ai_finder_payload(input: &AiFinderInput, search_mode: &str) -> AiFinderPayload {
+    AiFinderPayload {
+        search_mode: search_mode.to_string(),
+        candidates: vec![],
+        primary_path_locale: effective_primary_locale(input.query.trim(), input.locale.as_deref()),
+        query_expansion_used: false,
+        expanded_query: None,
+    }
 }
 
 fn effective_primary_locale(query: &str, locale: Option<&str>) -> Option<String> {

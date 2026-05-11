@@ -39,10 +39,7 @@ use crate::search::local_model_manager::{
     local_model_statuses_for_app_data_dir, supported_local_models_for_app_data_dir,
 };
 use crate::search::{
-    ai_finder::{
-        run_ai_finder_payload as run_rule_based_ai_finder_payload,
-        run_ai_finder_payload_with_vector_store,
-    },
+    ai_finder::run_ai_finder_payload_for_account,
     build_vector_store_from_embedding_model_with_local_embedding_data_dir,
     embedding_index_job::{
         start_or_resume_unified_embedding_index_job, unified_embedding_index_job_id,
@@ -62,9 +59,10 @@ use crate::storage::{
 };
 use crate::system::storage_usage::{calculate_storage_usage, StorageUsageSnapshot};
 use crate::tasks::repository_analysis_job::{
-    ensure_repository_analysis_job_item, has_active_repository_analysis_job_item,
+    ensure_repository_analysis_job_item, has_unfinished_repository_analysis_job_item,
 };
 
+const JOB_WORKER_STALE_AFTER_SECONDS: i64 = 300;
 const GITHUB_CALLBACK_ADDR: &str = "127.0.0.1:38081";
 const GITHUB_CALLBACK_URL: &str = "http://127.0.0.1:38081/github/oauth/callback";
 const GITHUB_CALLBACK_PATH: &str = "/github/oauth/callback";
@@ -160,7 +158,6 @@ pub struct SearchResultPayload {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct GitHubLoginPayload {
     pub github_login: String,
-    pub sync: SyncRequestPayload,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -225,6 +222,8 @@ pub struct JobCenterInput {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct JobCenterPayload {
     pub overview: JobCenterOverviewPayload,
+    pub workers: Vec<JobWorkerSummaryPayload>,
+    pub failed_items: Vec<JobCenterDetailPayload>,
     pub items: Vec<JobCenterItemPayload>,
 }
 
@@ -236,6 +235,26 @@ pub struct JobCenterOverviewPayload {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct JobWorkerSummaryPayload {
+    pub key: String,
+    pub kind: String,
+    pub label: String,
+    pub status: String,
+    pub stage: String,
+    pub current_item: Option<JobCenterDetailPayload>,
+    pub completed_count: i64,
+    pub total_count: i64,
+    pub queued_count: i64,
+    pub pending_count: i64,
+    pub running_count: i64,
+    pub failed_count: i64,
+    pub succeeded_count: i64,
+    pub last_updated_at: Option<i64>,
+    pub updated_at_ts: Option<i64>,
+    pub stale_after_seconds: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct JobCenterItemPayload {
     pub job_id: String,
     pub kind: String,
@@ -244,7 +263,44 @@ pub struct JobCenterItemPayload {
     pub title: String,
     pub message: Option<String>,
     pub progress: Option<ActivityProgressPayload>,
+    pub succeeded_count: i64,
+    pub pending_count: i64,
+    pub running_count: i64,
     pub failed_count: i64,
+    pub details: Vec<JobCenterDetailPayload>,
+    pub events: Vec<JobCenterEventPayload>,
+    pub error: Option<String>,
+    pub updated_at_ts: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct JobCenterEventPayload {
+    pub id: i64,
+    pub job_id: String,
+    pub item_id: Option<String>,
+    pub kind: String,
+    pub status: String,
+    pub stage: String,
+    pub message: Option<String>,
+    pub current_count: Option<i64>,
+    pub total_count: Option<i64>,
+    pub error: Option<String>,
+    pub created_at_ts: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct JobCenterDetailPayload {
+    pub item_id: String,
+    pub job_id: String,
+    pub kind: String,
+    pub target_type: String,
+    pub target_id: String,
+    pub target_label: Option<String>,
+    pub status: String,
+    pub stage: String,
+    pub attempt_count: i64,
+    pub payload_json: serde_json::Value,
+    pub result_json: Option<serde_json::Value>,
     pub error: Option<String>,
     pub updated_at_ts: i64,
 }
@@ -252,6 +308,11 @@ pub struct JobCenterItemPayload {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct JobMaintenancePayload {
     pub affected_count: u64,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct RetryJobItemsInput {
+    pub item_ids: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -531,21 +592,24 @@ async fn build_settings_payload(
                 .map(str::trim)
                 .is_some_and(|token| !token.is_empty())
                 && settings.active_account_id.is_some();
-            let chat_configured = settings
+            let chat_provider = settings
+                .chat_provider
+                .as_deref()
+                .map(str::trim)
+                .filter(|provider| !provider.is_empty());
+            let chat_model = settings
+                .chat_model
+                .as_deref()
+                .map(str::trim)
+                .filter(|model| !model.is_empty());
+            let chat_api_key_present = settings
                 .chat_api_key
                 .as_deref()
                 .map(str::trim)
-                .is_some_and(|key| !key.is_empty())
-                && settings
-                    .chat_provider
-                    .as_deref()
-                    .map(str::trim)
-                    .is_some_and(|provider| !provider.is_empty())
-                && settings
-                    .chat_model
-                    .as_deref()
-                    .map(str::trim)
-                    .is_some_and(|model| !model.is_empty());
+                .is_some_and(|key| !key.is_empty());
+            let chat_configured = chat_provider.is_some()
+                && chat_model.is_some()
+                && (chat_provider == Some("ollama") || chat_api_key_present);
             let chat_api_key = settings
                 .chat_api_key
                 .as_deref()
@@ -636,14 +700,29 @@ async fn vector_index_payload_for_settings(
         .embedding_index_job_for_model(provider_ref, model_ref)
         .await?
     {
-        Some(job) => Ok(VectorIndexPayload {
-            status: job.status.as_str().to_string(),
-            embedding_provider: Some(job.embedding_provider),
-            embedding_model: Some(job.embedding_model),
-            indexed_repositories: job.completed_count,
-            total_repositories: job.total_count,
-            last_error: job.error_message,
-        }),
+        Some(job) => {
+            let (indexed_repositories, total_repositories) = if job.status.as_str() == "completed" {
+                let counts = db
+                    .embedding_dependency_counts(provider_ref, model_ref)
+                    .await?;
+                if counts.starred_total > 0 || counts.embedded_count > 0 {
+                    (counts.embedded_count, counts.starred_total)
+                } else {
+                    (job.completed_count, job.total_count)
+                }
+            } else {
+                (job.completed_count, job.total_count)
+            };
+
+            Ok(VectorIndexPayload {
+                status: job.status.as_str().to_string(),
+                embedding_provider: Some(job.embedding_provider),
+                embedding_model: Some(job.embedding_model),
+                indexed_repositories,
+                total_repositories,
+                last_error: job.error_message,
+            })
+        }
         None => Ok(VectorIndexPayload::missing(provider, model)),
     }
 }
@@ -698,7 +777,8 @@ async fn embedding_search_payload_for_settings(
         }
         _ => None,
     };
-    let active_index_ready = active_index_readiness.is_some_and(|state| state.is_strictly_ready());
+    let active_index_ready =
+        active_index_readiness.is_some_and(|state| state.is_search_available());
 
     let search_unavailable_reason = if active.is_none() {
         Some("no_active_embedding_model".to_string())
@@ -757,7 +837,7 @@ fn active_index_unavailable_reason(
         }
         return match readiness.vector_index_status {
             Some(VectorIndexStatus::Ready)
-                if readiness.has_pending_or_running_tasks || readiness.ready_to_index_count > 0 =>
+                if readiness.has_pending_or_running_items || readiness.ready_to_index_count > 0 =>
             {
                 "active_index_building"
             }
@@ -765,7 +845,7 @@ fn active_index_unavailable_reason(
             Some(VectorIndexStatus::Rebuilding) => "active_index_building",
             Some(VectorIndexStatus::Failed) => "active_index_failed",
             Some(VectorIndexStatus::Missing) | None => {
-                if readiness.has_pending_or_running_tasks || readiness.ready_to_index_count > 0 {
+                if readiness.has_pending_or_running_items || readiness.ready_to_index_count > 0 {
                     "active_index_building"
                 } else {
                     "active_index_missing"
@@ -821,6 +901,25 @@ fn sanitize_command_error(error: AppError, message: &str) -> CommandError {
     let mut error = CommandError::from(error);
     error.message = message.to_string();
     error
+}
+
+const PURGE_SYNC_RUNNING_MESSAGE: &str = "Cannot purge account while sync is still running";
+const PURGE_REPOSITORY_JOBS_RUNNING_MESSAGE: &str =
+    "Cannot purge account while repository jobs are still running";
+
+fn sanitize_purge_command_error(error: AppError) -> CommandError {
+    match error {
+        AppError::Config(message)
+            if message == PURGE_SYNC_RUNNING_MESSAGE
+                || message == PURGE_REPOSITORY_JOBS_RUNNING_MESSAGE =>
+        {
+            CommandError {
+                kind: "config".to_string(),
+                message,
+            }
+        }
+        other => sanitize_command_error(other, "Failed to purge account and sign out"),
+    }
 }
 
 fn mounted_account(state: &AppState) -> Option<MountedAccountState> {
@@ -1028,14 +1127,14 @@ fn local_embedding_cache_dir_for_state(state: &AppState) -> std::path::PathBuf {
 fn model_download_unified_job_id(model_id: &str) -> String {
     format!(
         "model-download:{}",
-        model_id.trim().replace('/', "__").replace('\\', "__")
+        model_id.trim().replace(['/', '\\'], "__")
     )
 }
 
 fn model_download_lock_key(model_id: &str) -> String {
     format!(
         "model_download:{}",
-        model_id.trim().replace('/', "__").replace('\\', "__")
+        model_id.trim().replace(['/', '\\'], "__")
     )
 }
 
@@ -1475,9 +1574,7 @@ pub async fn purge_current_account_and_sign_out_payload(
     let mounted = mounted_account(state)
         .ok_or_else(|| AppError::Config("GitHub account is not configured".to_string()))?;
     if mounted.db.has_running_sync(current_account.id).await? {
-        return Err(AppError::Config(
-            "Cannot purge account while sync is still running".to_string(),
-        ));
+        return Err(AppError::Config(PURGE_SYNC_RUNNING_MESSAGE.to_string()));
     }
     if mounted
         .db
@@ -1485,7 +1582,7 @@ pub async fn purge_current_account_and_sign_out_payload(
         .await?
     {
         return Err(AppError::Config(
-            "Cannot purge account while repository jobs are still running".to_string(),
+            PURGE_REPOSITORY_JOBS_RUNNING_MESSAGE.to_string(),
         ));
     }
 
@@ -1504,7 +1601,7 @@ pub async fn purge_current_account_and_sign_out_payload(
         .controller_db
         .delete_account_by_id(current_account.id)
         .await?;
-    state.controller_db.clear_github_session().await?;
+    state.controller_db.clear_user_profile_settings().await?;
     load_settings_payload_for_state(state).await
 }
 
@@ -1741,7 +1838,8 @@ async fn analyze_repository_payload_for_state(
         .await?
         .ok_or_else(|| AppError::Storage(format!("repository {repository_id} not found")))?;
     let already_queued =
-        has_active_repository_analysis_job_item(&repository_db, account.id, repository.id).await?;
+        has_unfinished_repository_analysis_job_item(&repository_db, account.id, repository.id)
+            .await?;
 
     let message = if already_queued {
         "Repository analysis already queued."
@@ -1771,33 +1869,32 @@ pub async fn get_job_center_payload_for_state(
         Some("failed") => JobCenterFilter::Failed,
         _ => JobCenterFilter::All,
     };
-    let mut rows = state.controller_db.job_center_rows(filter).await?;
+    let controller_items = job_center_payload_items_for_db(&state.controller_db, filter).await?;
+    let mut items = controller_items.items;
+    let mut failed_items = controller_items.failed_items;
     if let Some(account) = state.mounted_account() {
-        rows.extend(account.db.job_center_rows(filter).await?);
+        let mut account_items = job_center_payload_items_for_db(&account.db, filter).await?;
+        items.append(&mut account_items.items);
+        failed_items.append(&mut account_items.failed_items);
     }
-    rows.sort_by(|left, right| {
-        job_status_sort_rank(left.status)
-            .cmp(&job_status_sort_rank(right.status))
+    items.sort_by(|left, right| {
+        job_status_sort_rank_str(&left.status)
+            .cmp(&job_status_sort_rank_str(&right.status))
             .then_with(|| right.updated_at_ts.cmp(&left.updated_at_ts))
     });
-    rows.truncate(100);
-    let running_count = rows
+    let running_count = items
         .iter()
-        .filter(|row| {
-            matches!(
-                row.status,
-                JobStatus::Pending | JobStatus::Running | JobStatus::Waiting
-            )
-        })
+        .filter(|item| matches!(item.status.as_str(), "pending" | "running" | "waiting"))
         .count() as i64;
-    let failed_count = rows
+    let failed_count = items.iter().map(|item| item.failed_count).sum();
+    let completed_recent_count = items
         .iter()
-        .filter(|row| row.status == JobStatus::Failed)
+        .filter(|item| item.status == "succeeded")
         .count() as i64;
-    let completed_recent_count = rows
-        .iter()
-        .filter(|row| row.status == JobStatus::Succeeded)
-        .count() as i64;
+    let workers = job_worker_summaries_from_items(&items);
+    failed_items.sort_by(|left, right| right.updated_at_ts.cmp(&left.updated_at_ts));
+    failed_items.truncate(100);
+    items.truncate(100);
 
     Ok(JobCenterPayload {
         overview: JobCenterOverviewPayload {
@@ -1805,34 +1902,237 @@ pub async fn get_job_center_payload_for_state(
             failed_count,
             completed_recent_count,
         },
-        items: rows
-            .into_iter()
-            .map(|row| JobCenterItemPayload {
-                job_id: row.id,
-                kind: row.kind.as_str().to_string(),
-                status: row.status.as_str().to_string(),
-                stage: row.stage,
-                title: row.title,
-                message: row.message,
-                progress: Some(ActivityProgressPayload {
-                    completed: row.current_count,
-                    total: row.total_count,
-                    label: format!("{} / {}", row.current_count, row.total_count),
-                }),
-                failed_count: row.failed_count,
-                error: row.error_message,
-                updated_at_ts: row.updated_at_ts,
-            })
-            .collect(),
+        workers,
+        failed_items,
+        items,
     })
 }
 
-fn job_status_sort_rank(status: JobStatus) -> i32 {
+struct JobCenterItemsForDb {
+    items: Vec<JobCenterItemPayload>,
+    failed_items: Vec<JobCenterDetailPayload>,
+}
+
+async fn job_center_payload_items_for_db(
+    db: &Db,
+    filter: JobCenterFilter,
+) -> AppResult<JobCenterItemsForDb> {
+    let rows = db.job_center_rows(filter).await?;
+    let mut items = Vec::with_capacity(rows.len());
+    let mut failed_items = Vec::new();
+    for row in rows {
+        let events = db
+            .job_events_for_job(&row.id, 50)
+            .await?
+            .into_iter()
+            .map(|event| JobCenterEventPayload {
+                id: event.id,
+                job_id: event.job_id,
+                item_id: event.item_id,
+                kind: event.kind.as_str().to_string(),
+                status: event.status.as_str().to_string(),
+                stage: event.stage,
+                message: event.message,
+                current_count: event.current_count,
+                total_count: event.total_count,
+                error: event.error_message,
+                created_at_ts: event.created_at_ts,
+            })
+            .collect::<Vec<_>>();
+        let counts = db.job_item_counts(&row.id).await?;
+        let has_item_counts = counts.total_count > 0;
+        let current_count = if has_item_counts {
+            counts.succeeded_count
+        } else {
+            row.current_count
+        };
+        let total_count = if has_item_counts {
+            counts.total_count
+        } else {
+            row.total_count
+        };
+        let failed_count = if has_item_counts {
+            counts.failed_count
+        } else {
+            row.failed_count
+        };
+        let mut details = db
+            .job_items_for_job(&row.id)
+            .await?
+            .into_iter()
+            .filter(|item| item.status != JobStatus::Succeeded)
+            .collect::<Vec<_>>();
+        details.sort_by(|left, right| {
+            job_detail_status_sort_rank(left.status)
+                .cmp(&job_detail_status_sort_rank(right.status))
+                .then_with(|| right.updated_at_ts.cmp(&left.updated_at_ts))
+        });
+        let mut details = details
+            .into_iter()
+            .map(|item| JobCenterDetailPayload {
+                item_id: item.id,
+                job_id: item.job_id,
+                kind: item.kind.as_str().to_string(),
+                target_type: item.target_type,
+                target_id: item.target_id,
+                target_label: item.target_label,
+                status: item.status.as_str().to_string(),
+                stage: item.stage,
+                attempt_count: item.attempt_count,
+                payload_json: item.payload_json,
+                result_json: item.result_json,
+                error: item.error_message,
+                updated_at_ts: item.updated_at_ts,
+            })
+            .collect::<Vec<_>>();
+        failed_items.extend(
+            details
+                .iter()
+                .filter(|detail| detail.status == "failed")
+                .cloned(),
+        );
+        let running_detail = details
+            .iter()
+            .find(|detail| detail.status == "running")
+            .cloned();
+        details.truncate(50);
+        if !details.iter().any(|detail| detail.status == "running") {
+            if let Some(running_detail) = running_detail {
+                if details.len() == 50 {
+                    details.pop();
+                }
+                details.push(running_detail);
+            }
+        }
+
+        items.push(JobCenterItemPayload {
+            job_id: row.id,
+            kind: row.kind.as_str().to_string(),
+            status: row.status.as_str().to_string(),
+            stage: row.stage,
+            title: row.title,
+            message: row.message,
+            progress: Some(ActivityProgressPayload {
+                completed: current_count,
+                total: total_count,
+                label: format!("{current_count} / {total_count}"),
+            }),
+            succeeded_count: current_count,
+            pending_count: counts.pending_count,
+            running_count: counts.running_count,
+            failed_count,
+            details,
+            events,
+            error: row.error_message,
+            updated_at_ts: row.updated_at_ts,
+        });
+    }
+    Ok(JobCenterItemsForDb {
+        items,
+        failed_items,
+    })
+}
+
+fn job_worker_summaries_from_items(items: &[JobCenterItemPayload]) -> Vec<JobWorkerSummaryPayload> {
+    [
+        ("repository_analysis", "Analysis Worker"),
+        ("embedding_index", "Vector Worker"),
+    ]
+    .into_iter()
+    .filter_map(|(kind, label)| job_worker_summary_from_items(kind, label, items))
+    .collect()
+}
+
+fn job_worker_summary_from_items(
+    kind: &str,
+    label: &str,
+    items: &[JobCenterItemPayload],
+) -> Option<JobWorkerSummaryPayload> {
+    let matching_items = items
+        .iter()
+        .filter(|item| item.kind == kind)
+        .collect::<Vec<_>>();
+    if matching_items.is_empty() {
+        return None;
+    }
+
+    let completed_count = matching_items.iter().map(|item| item.succeeded_count).sum();
+    let total_count = matching_items
+        .iter()
+        .filter_map(|item| item.progress.as_ref())
+        .map(|progress| progress.total)
+        .sum();
+    let pending_count = matching_items.iter().map(|item| item.pending_count).sum();
+    let running_count = matching_items.iter().map(|item| item.running_count).sum();
+    let failed_count = matching_items.iter().map(|item| item.failed_count).sum();
+    let succeeded_count = matching_items.iter().map(|item| item.succeeded_count).sum();
+    let updated_at_ts = matching_items.iter().map(|item| item.updated_at_ts).max();
+    let current_item = matching_items
+        .iter()
+        .flat_map(|item| item.details.iter())
+        .find(|detail| detail.status == "running")
+        .cloned();
+    let stage = current_item
+        .as_ref()
+        .map(|detail| detail.stage.clone())
+        .or_else(|| {
+            matching_items
+                .iter()
+                .max_by_key(|item| item.updated_at_ts)
+                .map(|item| item.stage.clone())
+        })
+        .unwrap_or_default();
+    let status = if matching_items.iter().any(|item| item.status == "running") || running_count > 0
+    {
+        "running"
+    } else if matching_items
+        .iter()
+        .any(|item| matches!(item.status.as_str(), "pending" | "waiting"))
+        || pending_count > 0
+    {
+        "waiting"
+    } else if matching_items.iter().any(|item| item.status == "failed") || failed_count > 0 {
+        "failed"
+    } else {
+        "idle"
+    };
+
+    Some(JobWorkerSummaryPayload {
+        key: kind.to_string(),
+        kind: kind.to_string(),
+        label: label.to_string(),
+        status: status.to_string(),
+        stage,
+        current_item,
+        completed_count,
+        total_count,
+        queued_count: pending_count,
+        pending_count,
+        running_count,
+        failed_count,
+        succeeded_count,
+        last_updated_at: updated_at_ts,
+        updated_at_ts,
+        stale_after_seconds: JOB_WORKER_STALE_AFTER_SECONDS,
+    })
+}
+
+fn job_status_sort_rank_str(status: &str) -> i32 {
     match status {
-        JobStatus::Running => 0,
-        JobStatus::Pending => 1,
+        "running" => 0,
+        "pending" => 1,
+        "waiting" => 2,
+        "failed" => 3,
+        _ => 4,
+    }
+}
+
+fn job_detail_status_sort_rank(status: JobStatus) -> i32 {
+    match status {
+        JobStatus::Failed => 0,
+        JobStatus::Running => 1,
         JobStatus::Waiting => 2,
-        JobStatus::Failed => 3,
+        JobStatus::Pending => 3,
         _ => 4,
     }
 }
@@ -1879,6 +2179,52 @@ pub async fn retry_failed_jobs_payload_for_state(
     })
 }
 
+pub async fn retry_job_items_payload_for_state(
+    state: &AppState,
+    input: RetryJobItemsInput,
+) -> AppResult<JobMaintenancePayload> {
+    let Some(account) = mounted_account(state) else {
+        return Ok(JobMaintenancePayload { affected_count: 0 });
+    };
+    let affected_count = account
+        .db
+        .retry_failed_job_items_by_ids(
+            Some(account.account_id),
+            &[JobKind::RepositoryAnalysis, JobKind::EmbeddingIndex],
+            &input.item_ids,
+        )
+        .await?;
+    Ok(JobMaintenancePayload { affected_count })
+}
+
+#[tauri::command]
+pub async fn retry_failed_jobs(
+    state: State<'_, AppState>,
+) -> Result<JobMaintenancePayload, CommandError> {
+    retry_failed_jobs_payload_for_state(&state)
+        .await
+        .map_err(|error| sanitize_command_error(error, "Failed to retry failed jobs"))
+}
+
+#[tauri::command]
+pub async fn retry_job_items(
+    state: State<'_, AppState>,
+    input: RetryJobItemsInput,
+) -> Result<JobMaintenancePayload, CommandError> {
+    retry_job_items_payload_for_state(&state, input)
+        .await
+        .map_err(|error| sanitize_command_error(error, "Failed to retry selected jobs"))
+}
+
+#[tauri::command]
+pub async fn clear_failed_jobs(
+    state: State<'_, AppState>,
+) -> Result<JobMaintenancePayload, CommandError> {
+    clear_failed_jobs_payload_for_state(&state)
+        .await
+        .map_err(|error| sanitize_command_error(error, "Failed to clear failed jobs"))
+}
+
 pub async fn run_ai_finder_command_payload_for_state(
     state: &AppState,
     input: AiFinderInput,
@@ -1907,6 +2253,7 @@ pub async fn run_ai_finder_command_payload_for_state(
     }
     run_ai_finder_command_payload(
         &account.db,
+        account.account_id,
         &account.vector_db_path,
         &state.local_embedding_data_dir(),
         settings,
@@ -1990,6 +2337,40 @@ pub async fn semantic_search_payloads(query: &str) -> AppResult<Vec<SearchResult
     }
 
     Ok(vec![])
+}
+
+pub async fn semantic_search_payloads_for_state(
+    state: &AppState,
+    query: &str,
+) -> AppResult<Vec<SearchResultPayload>> {
+    if query.trim().is_empty() {
+        return Ok(vec![]);
+    }
+
+    let finder = run_ai_finder_command_payload_for_state(
+        state,
+        AiFinderInput {
+            query: query.to_string(),
+            clarification_answer: None,
+            locale: None,
+        },
+    )
+    .await?;
+
+    Ok(finder
+        .candidates
+        .into_iter()
+        .map(|candidate| SearchResultPayload {
+            entity_type: "repository".to_string(),
+            entity_id: candidate.id,
+            title: candidate.full_name,
+            summary: candidate
+                .ai_summary_snippet
+                .unwrap_or(candidate.primary_reason),
+            match_source: "repo_analysis_summary".to_string(),
+            score: Some((candidate.score as f32 / 100.0).clamp(0.0, 1.0)),
+        })
+        .collect())
 }
 
 pub async fn save_settings_payload_with_storage_paths_and_local_embedding_data_dir(
@@ -2096,6 +2477,7 @@ async fn vector_store_from_active_settings(
 
 async fn run_ai_finder_command_payload(
     db: &Db,
+    account_id: i64,
     vector_db_path: &str,
     local_embedding_data_dir: &Path,
     settings: Option<AppSettings>,
@@ -2109,9 +2491,9 @@ async fn run_ai_finder_command_payload(
     .await?;
 
     if let Some(vector_store) = vector_store.as_ref() {
-        run_ai_finder_payload_with_vector_store(db, input, Some(vector_store.as_ref())).await
+        run_ai_finder_payload_for_account(db, account_id, input, Some(vector_store.as_ref())).await
     } else {
-        run_rule_based_ai_finder_payload(db, input).await
+        run_ai_finder_payload_for_account(db, account_id, input, None).await
     }
 }
 
@@ -2232,7 +2614,8 @@ pub async fn analyze_repository_payload(
         .await?
         .ok_or_else(|| AppError::Storage(format!("repository {repository_id} not found")))?;
     let already_queued =
-        has_active_repository_analysis_job_item(db, repository.account_id, repository.id).await?;
+        has_unfinished_repository_analysis_job_item(db, repository.account_id, repository.id)
+            .await?;
 
     let message = if already_queued {
         "Repository analysis already queued."
@@ -2401,11 +2784,8 @@ async fn finish_github_login(
     )
     .await?;
     mount_active_account_into_state(state, app_data_dir).await?;
-    let supervisor = sync_supervisor_required(state)?;
-    let sync = request_sync_payload(&supervisor, crate::storage::SyncTriggerSource::Manual).await?;
     Ok(GitHubLoginPayload {
         github_login: user.login,
-        sync,
     })
 }
 
@@ -2675,7 +3055,7 @@ pub async fn purge_current_account_and_sign_out(
 ) -> Result<SettingsPayload, CommandError> {
     purge_current_account_and_sign_out_payload(&state)
         .await
-        .map_err(|error| sanitize_command_error(error, "Failed to purge account and sign out"))
+        .map_err(sanitize_purge_command_error)
 }
 
 #[tauri::command]
@@ -2775,10 +3155,10 @@ pub async fn get_repository_detail(
 
 #[tauri::command]
 pub async fn semantic_search(
-    _state: State<'_, AppState>,
+    state: State<'_, AppState>,
     query: String,
 ) -> Result<Vec<SearchResultPayload>, CommandError> {
-    semantic_search_payloads(&query)
+    semantic_search_payloads_for_state(&state, &query)
         .await
         .map_err(|error| sanitize_command_error(error, "Failed to search repositories"))
 }
@@ -2798,7 +3178,7 @@ mod tests {
     use super::{
         callback_locale, github_callback_html, load_settings_payload_for_state, merge_settings,
         non_empty, request_sync_payload, resolve_github_oauth_credentials, sanitize_command_error,
-        EmbeddedGitHubOAuthConfig,
+        sanitize_purge_command_error, EmbeddedGitHubOAuthConfig,
     };
     use crate::{
         app_state::{AppState, MountedAccountState},
@@ -2837,6 +3217,43 @@ mod tests {
         assert_eq!(error.message, "Failed to load settings");
         assert!(!error.message.contains("/private/backend/path"));
         assert!(!error.message.contains("invalid base dir"));
+    }
+
+    #[test]
+    fn sanitize_purge_command_error_preserves_running_sync_message() {
+        let error = sanitize_purge_command_error(AppError::Config(
+            "Cannot purge account while sync is still running".to_string(),
+        ));
+
+        assert_eq!(error.kind, "config");
+        assert_eq!(
+            error.message,
+            "Cannot purge account while sync is still running"
+        );
+    }
+
+    #[test]
+    fn sanitize_purge_command_error_preserves_running_repository_jobs_message() {
+        let error = sanitize_purge_command_error(AppError::Config(
+            "Cannot purge account while repository jobs are still running".to_string(),
+        ));
+
+        assert_eq!(error.kind, "config");
+        assert_eq!(
+            error.message,
+            "Cannot purge account while repository jobs are still running"
+        );
+    }
+
+    #[test]
+    fn sanitize_purge_command_error_replaces_other_details() {
+        let error = sanitize_purge_command_error(AppError::Storage(
+            "delete account storage: C:\\secret\\account".to_string(),
+        ));
+
+        assert_eq!(error.kind, "storage");
+        assert_eq!(error.message, "Failed to purge account and sign out");
+        assert!(!error.message.contains("C:\\secret\\account"));
     }
 
     #[test]
