@@ -450,10 +450,33 @@ pub async fn run(pool: &SqlitePool) -> AppResult<()> {
     .await?;
     ensure_task_kind_constraint(pool).await?;
     ensure_vector_documents_model_scope(pool).await?;
+    ensure_common_lookup_indexes(pool).await?;
     backfill_active_account_id(pool).await?;
     backfill_account_identity_columns(pool).await?;
     backfill_repository_metadata(pool).await?;
     backfill_internal_timestamp_columns(pool).await?;
+
+    Ok(())
+}
+
+async fn ensure_common_lookup_indexes(pool: &SqlitePool) -> AppResult<()> {
+    let statements = [
+        r#"CREATE INDEX IF NOT EXISTS idx_repositories_account_id
+        ON repositories(account_id)"#,
+        r#"CREATE INDEX IF NOT EXISTS idx_repository_topics_repository_id
+        ON repository_topics(repository_id)"#,
+        r#"CREATE INDEX IF NOT EXISTS idx_collection_items_collection_id
+        ON collection_items(collection_id)"#,
+        r#"CREATE INDEX IF NOT EXISTS idx_vector_documents_entity
+        ON vector_documents(entity_type, entity_id)"#,
+    ];
+
+    for statement in statements {
+        sqlx::query(statement)
+            .execute(pool)
+            .await
+            .map_err(|err| AppError::Storage(format!("create common lookup index: {err}")))?;
+    }
 
     Ok(())
 }

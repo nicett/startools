@@ -533,6 +533,46 @@ async fn migrations_upgrade_existing_repository_table_and_create_metadata_tables
 }
 
 #[tokio::test]
+async fn migrations_create_common_lookup_indexes() {
+    let db = Db::in_memory().await.unwrap();
+
+    assert_index_columns(db.pool(), "repositories", &["account_id"]).await;
+    assert_index_columns(db.pool(), "repository_topics", &["repository_id"]).await;
+    assert_index_columns(db.pool(), "collection_items", &["collection_id"]).await;
+    assert_index_columns(db.pool(), "vector_documents", &["entity_type", "entity_id"]).await;
+}
+
+async fn assert_index_columns(
+    pool: &sqlx::SqlitePool,
+    table_name: &str,
+    expected_columns: &[&str],
+) {
+    let pragma = format!("PRAGMA index_list({table_name})");
+    let index_rows = sqlx::query(&pragma).fetch_all(pool).await.unwrap();
+
+    for row in index_rows {
+        let index_name: String = row.try_get("name").unwrap();
+        let index_pragma = format!("PRAGMA index_info({index_name})");
+        let columns = sqlx::query(&index_pragma)
+            .fetch_all(pool)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|row| row.try_get::<String, _>("name").unwrap())
+            .collect::<Vec<_>>();
+
+        if columns == expected_columns {
+            return;
+        }
+    }
+
+    panic!(
+        "missing index on {table_name}({})",
+        expected_columns.join(", ")
+    );
+}
+
+#[tokio::test]
 async fn migration_backfills_active_account_id_only_for_unambiguous_token_match() {
     let unique_db_path = std::env::temp_dir().join(format!(
         "startools-active-account-unique-{}.sqlite",
