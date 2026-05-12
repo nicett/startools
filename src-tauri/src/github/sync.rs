@@ -194,7 +194,6 @@ fn repository_metadata_changed(
         || previous.name.as_str() != current.name.as_str()
         || previous.full_name.as_str() != current.full_name.as_str()
         || previous.description.as_deref() != current.description.as_deref()
-        || previous.primary_language.as_deref() != current.language.as_deref()
         || previous.language.as_deref() != current.language.as_deref()
         || previous.license.as_deref()
             != current
@@ -230,4 +229,91 @@ fn normalized_topic_set(topics: &[String]) -> BTreeSet<String> {
         .map(|topic| topic.trim().to_ascii_lowercase())
         .filter(|topic| !topic.is_empty())
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::repository_metadata_changed;
+    use crate::{
+        github::{GitHubOwner, GitHubRepository},
+        storage::repositories::RepositorySyncSnapshot,
+    };
+
+    #[test]
+    fn repository_metadata_changed_ignores_legacy_primary_language_when_language_matches() {
+        let previous = RepositorySyncSnapshot {
+            id: 1,
+            github_id: 42,
+            owner_login: "octo".to_string(),
+            owner_type: Some("User".to_string()),
+            name: "repo".to_string(),
+            full_name: "octo/repo".to_string(),
+            description: Some("description".to_string()),
+            primary_language: Some("TypeScript".to_string()),
+            language: Some("Rust".to_string()),
+            license: Some("MIT".to_string()),
+            visibility: Some("public".to_string()),
+            starred_at: Some("2026-04-01T10:00:00Z".to_string()),
+            created_at: Some("2020-01-01T00:00:00Z".to_string()),
+            updated_at: Some("2026-01-01T00:00:00Z".to_string()),
+            pushed_at: Some("2026-01-02T00:00:00Z".to_string()),
+            homepage: Some("https://example.test".to_string()),
+            topics: vec!["rust".to_string()],
+            stargazers_count: 10,
+            watchers_count: 10,
+            forks_count: 1,
+            open_issues_count: Some(2),
+            size: Some(100),
+            archived: Some(false),
+            disabled: Some(false),
+            is_fork: Some(false),
+            default_branch: Some("main".to_string()),
+            has_issues: Some(true),
+            has_discussions: Some(false),
+            has_wiki: Some(true),
+            has_pages: Some(false),
+            html_url: "https://github.com/octo/repo".to_string(),
+        };
+        let current = GitHubRepository {
+            id: 42,
+            name: "repo".to_string(),
+            full_name: "octo/repo".to_string(),
+            owner: GitHubOwner {
+                login: "octo".to_string(),
+                owner_type: Some("User".to_string()),
+            },
+            description: Some("description".to_string()),
+            language: Some("Rust".to_string()),
+            stargazers_count: 10,
+            forks_count: 1,
+            watchers_count: 10,
+            html_url: "https://github.com/octo/repo".to_string(),
+            visibility: Some("public".to_string()),
+            archived: Some(false),
+            disabled: Some(false),
+            fork: Some(false),
+            default_branch: Some("main".to_string()),
+            homepage: Some("https://example.test".to_string()),
+            open_issues_count: Some(2),
+            size: Some(100),
+            has_issues: Some(true),
+            has_discussions: Some(false),
+            has_wiki: Some(true),
+            has_pages: Some(false),
+            topics: vec!["rust".to_string()],
+            license: Some(crate::github::GitHubLicense {
+                spdx_id: "MIT".to_string(),
+            }),
+            created_at: "2020-01-01T00:00:00Z".to_string(),
+            updated_at: "2026-01-01T00:00:00Z".to_string(),
+            pushed_at: Some("2026-01-02T00:00:00Z".to_string()),
+        };
+
+        assert!(!repository_metadata_changed(
+            &previous,
+            &current,
+            "2026-04-01T10:00:00Z",
+            &current.topics,
+        ));
+    }
 }
