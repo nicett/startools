@@ -1,6 +1,10 @@
+use std::collections::HashSet;
+
 use serde_json::Value;
+use sqlx::QueryBuilder;
 
 use crate::{
+    activity_events::now_ts,
     error::{AppError, AppResult},
     storage::Db,
 };
@@ -516,6 +520,172 @@ impl Db {
         self.job_item_by_unique_target(&input.job_id, &input.target_type, &input.target_id)
             .await?
             .ok_or_else(|| AppError::Storage(format!("job item {} was not saved", input.id)))
+    }
+
+    pub async fn upsert_job_items_batch(&self, inputs: &[JobItemInput]) -> AppResult<u64> {
+        if inputs.is_empty() {
+            return Ok(0);
+        }
+
+        let mut tx = self.pool().begin().await.map_err(|err| {
+            AppError::Storage(format!("begin bulk upsert job items transaction: {err}"))
+        })?;
+        let mut affected = 0_u64;
+        for chunk in inputs.chunks(50) {
+            if chunk.is_empty() {
+                continue;
+            }
+
+            let now = now_ts();
+            let rows = chunk
+                .iter()
+                .map(|input| {
+                    let payload_json =
+                        serde_json::to_string(&input.payload_json).map_err(|err| {
+                            AppError::Storage(format!("serialize job item payload: {err}"))
+                        })?;
+                    let result_json = input
+                        .result_json
+                        .as_ref()
+                        .map(serde_json::to_string)
+                        .transpose()
+                        .map_err(|err| {
+                            AppError::Storage(format!("serialize job item result: {err}"))
+                        })?;
+                    let started_at_ts = if input.status == JobStatus::Running {
+                        Some(now)
+                    } else {
+                        None
+                    };
+                    let finished_at_ts = if matches!(
+                        input.status,
+                        JobStatus::Succeeded | JobStatus::Failed | JobStatus::Cancelled
+                    ) {
+                        Some(now)
+                    } else {
+                        None
+                    };
+                    Ok((
+                        input,
+                        payload_json,
+                        result_json,
+                        started_at_ts,
+                        finished_at_ts,
+                    ))
+                })
+                .collect::<AppResult<Vec<_>>>()?;
+
+            let mut builder = QueryBuilder::<sqlx::Sqlite>::new(
+                r#"INSERT INTO job_items (
+                    id, job_id, account_id, kind, target_type, target_id, target_label,
+                    status, stage, payload_json, result_json, error_message,
+                    started_at_ts, finished_at_ts
+                ) "#,
+            );
+            builder.push_values(
+                rows.iter(),
+                |mut row_builder,
+                 (input, payload_json, result_json, started_at_ts, finished_at_ts)| {
+                    row_builder
+                        .push_bind(&input.id)
+                        .push_bind(&input.job_id)
+                        .push_bind(input.account_id)
+                        .push_bind(input.kind.as_str())
+                        .push_bind(&input.target_type)
+                        .push_bind(&input.target_id)
+                        .push_bind(&input.target_label)
+                        .push_bind(input.status.as_str())
+                        .push_bind(&input.stage)
+                        .push_bind(payload_json)
+                        .push_bind(result_json)
+                        .push_bind(&input.error_message)
+                        .push_bind(started_at_ts)
+                        .push_bind(finished_at_ts);
+                },
+            );
+            builder.push(
+                r#" ON CONFLICT(job_id, target_type, target_id) DO UPDATE SET
+                    account_id = excluded.account_id,
+                    kind = excluded.kind,
+                    target_label = excluded.target_label,
+                    status = excluded.status,
+                    stage = excluded.stage,
+                    payload_json = excluded.payload_json,
+                    result_json = excluded.result_json,
+                    error_message = excluded.error_message,
+                    updated_at_ts = unixepoch(),
+                    started_at_ts = CASE
+                        WHEN excluded.status = 'running' AND job_items.started_at_ts IS NULL THEN unixepoch()
+                        ELSE job_items.started_at_ts
+                    END,
+                    finished_at_ts = CASE
+                        WHEN excluded.status IN ('succeeded', 'failed', 'cancelled') THEN unixepoch()
+                        ELSE NULL
+                    END"#,
+            );
+
+            let result = builder
+                .build()
+                .execute(&mut *tx)
+                .await
+                .map_err(|err| AppError::Storage(format!("bulk upsert job items: {err}")))?;
+            affected += result.rows_affected();
+        }
+
+        tx.commit().await.map_err(|err| {
+            AppError::Storage(format!("commit bulk upsert job items transaction: {err}"))
+        })?;
+
+        Ok(affected)
+    }
+
+    pub async fn repository_ids_with_unfinished_analysis_jobs(
+        &self,
+        account_id: i64,
+        repository_ids: &[i64],
+    ) -> AppResult<HashSet<i64>> {
+        let mut queued = HashSet::new();
+        for chunk in repository_ids.chunks(500) {
+            if chunk.is_empty() {
+                continue;
+            }
+
+            let mut builder = QueryBuilder::<sqlx::Sqlite>::new(
+                r#"SELECT DISTINCT target_id
+                FROM job_items
+                WHERE account_id = "#,
+            );
+            builder.push_bind(account_id);
+            builder.push(
+                r#" AND kind = 'repository_analysis'
+                AND target_type = 'repository'
+                AND status IN ('pending', 'running', 'waiting', 'failed')
+                AND target_id IN ("#,
+            );
+            let mut separated = builder.separated(", ");
+            for repository_id in chunk {
+                separated.push_bind(repository_id.to_string());
+            }
+            separated.push_unseparated(")");
+
+            let rows = builder
+                .build_query_as::<(String,)>()
+                .fetch_all(self.pool())
+                .await
+                .map_err(|err| {
+                    AppError::Storage(format!(
+                        "bulk load repository analysis job item ids for account {account_id}: {err}"
+                    ))
+                })?;
+
+            for (target_id,) in rows {
+                if let Ok(repository_id) = target_id.parse::<i64>() {
+                    queued.insert(repository_id);
+                }
+            }
+        }
+
+        Ok(queued)
     }
 
     pub async fn job_items_for_job(&self, job_id: &str) -> AppResult<Vec<JobItemRow>> {

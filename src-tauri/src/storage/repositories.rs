@@ -966,6 +966,75 @@ impl Db {
         }))
     }
 
+    pub async fn repository_ids_with_analysis(
+        &self,
+        repository_ids: &[i64],
+    ) -> AppResult<HashSet<i64>> {
+        let mut analyzed = HashSet::new();
+        for chunk in repository_ids.chunks(500) {
+            if chunk.is_empty() {
+                continue;
+            }
+
+            let mut builder = QueryBuilder::<sqlx::Sqlite>::new(
+                "SELECT repository_id FROM repo_analyses WHERE repository_id IN (",
+            );
+            let mut separated = builder.separated(", ");
+            for repository_id in chunk {
+                separated.push_bind(*repository_id);
+            }
+            separated.push_unseparated(")");
+
+            let rows = builder
+                .build_query_as::<(i64,)>()
+                .fetch_all(self.pool())
+                .await
+                .map_err(|err| {
+                    AppError::Storage(format!("bulk load repository analysis ids: {err}"))
+                })?;
+            analyzed.extend(rows.into_iter().map(|(repository_id,)| repository_id));
+        }
+
+        Ok(analyzed)
+    }
+
+    pub async fn repository_full_names_by_ids(
+        &self,
+        account_id: i64,
+        repository_ids: &[i64],
+    ) -> AppResult<HashMap<i64, String>> {
+        let mut labels = HashMap::new();
+        for chunk in repository_ids.chunks(500) {
+            if chunk.is_empty() {
+                continue;
+            }
+
+            let mut builder = QueryBuilder::<sqlx::Sqlite>::new(
+                "SELECT id, full_name FROM repositories WHERE account_id = ",
+            );
+            builder.push_bind(account_id);
+            builder.push(" AND id IN (");
+            let mut separated = builder.separated(", ");
+            for repository_id in chunk {
+                separated.push_bind(*repository_id);
+            }
+            separated.push_unseparated(")");
+
+            let rows = builder
+                .build_query_as::<(i64, String)>()
+                .fetch_all(self.pool())
+                .await
+                .map_err(|err| {
+                    AppError::Storage(format!(
+                        "bulk load repository labels for account {account_id}: {err}"
+                    ))
+                })?;
+            labels.extend(rows);
+        }
+
+        Ok(labels)
+    }
+
     pub async fn save_collection_draft(
         &self,
         title: &str,

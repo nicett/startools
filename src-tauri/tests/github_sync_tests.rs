@@ -6,8 +6,10 @@ use std::{
 
 use serde_json::json;
 use startools_lib::{
+    ai::RepoAnalysisOutput,
     github::{sync_starred_repositories, GitHubClient},
     storage::{Db, JobInput, JobItemInput, JobKind, JobStatus, RepositoryInput, SettingsInput},
+    tasks::repository_analysis_job::enqueue_missing_repository_analysis_jobs,
 };
 use url::Url;
 
@@ -50,6 +52,79 @@ fn sample_repository_input(
         html_url: format!("https://github.com/{owner_login}/{name}"),
         is_starred: true,
     }
+}
+
+fn sample_output(summary: &str) -> RepoAnalysisOutput {
+    RepoAnalysisOutput {
+        summary: summary.to_string(),
+        domains: vec!["tooling".to_string()],
+        tech_stack: vec!["Rust".to_string()],
+        use_cases: vec!["analysis".to_string()],
+        maturity: "stable".to_string(),
+        maintenance_status: "active".to_string(),
+        learning_value: "high".to_string(),
+        quality_score: 80,
+        activity_score: 70,
+        risk_level: "low".to_string(),
+        risk_notes: vec![],
+        adoption_suggestion: "Use when relevant".to_string(),
+        alternatives_or_related: vec![],
+        recommended_for: vec!["developers".to_string()],
+        not_recommended_for: vec![],
+    }
+}
+
+#[tokio::test]
+async fn enqueue_missing_repository_analysis_jobs_skips_existing_analysis_unfinished_jobs_and_duplicates(
+) {
+    let db = Db::in_memory().await.unwrap();
+    let account_id = db.upsert_account("octo", "token-123").await.unwrap();
+    let analyzed_repo = db
+        .upsert_repository(sample_repository_input(account_id, 901, "octo", "analyzed"))
+        .await
+        .unwrap();
+    let pending_repo = db
+        .upsert_repository(sample_repository_input(account_id, 902, "octo", "pending"))
+        .await
+        .unwrap();
+    let missing_repo = db
+        .upsert_repository(sample_repository_input(account_id, 903, "octo", "missing"))
+        .await
+        .unwrap();
+
+    db.upsert_repo_analysis(analyzed_repo, &sample_output("Already analyzed"))
+        .await
+        .unwrap();
+    startools_lib::tasks::repository_analysis_job::ensure_repository_analysis_job_item(
+        &db,
+        account_id,
+        pending_repo,
+    )
+    .await
+    .unwrap();
+
+    let enqueued = enqueue_missing_repository_analysis_jobs(
+        &db,
+        account_id,
+        &[analyzed_repo, pending_repo, missing_repo, missing_repo],
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(enqueued, 1);
+    let job_id = format!("repository-analysis:{account_id}");
+    let items = db.job_items_for_job(&job_id).await.unwrap();
+    assert_eq!(items.len(), 2);
+    assert_eq!(
+        items
+            .iter()
+            .filter(|item| item.target_id == missing_repo.to_string())
+            .count(),
+        1
+    );
+    assert!(!items
+        .iter()
+        .any(|item| item.target_id == analyzed_repo.to_string()));
 }
 
 #[tokio::test]

@@ -9,9 +9,7 @@ use crate::{
         },
         Db, RepositoryInput,
     },
-    tasks::repository_analysis_job::{
-        ensure_repository_analysis_job_item, has_unfinished_repository_analysis_job_item,
-    },
+    tasks::repository_analysis_job::enqueue_missing_repository_analysis_jobs,
 };
 
 use super::GitHubClient;
@@ -150,27 +148,9 @@ pub async fn sync_starred_repositories_with_controller(
 
     let repositories_unstarred = previously_starred.difference(&seen_github_ids).count() as u64;
 
-    let mut analysis_tasks_enqueued = 0_u64;
-    let mut queued_repository_ids = HashSet::new();
-
-    for repository_id in synced_repository_ids {
-        if !queued_repository_ids.insert(repository_id) {
-            continue;
-        }
-
-        if account_db.get_repo_analysis(repository_id).await?.is_some() {
-            continue;
-        }
-
-        if has_unfinished_repository_analysis_job_item(account_db, account_id, repository_id)
-            .await?
-        {
-            continue;
-        }
-
-        ensure_repository_analysis_job_item(account_db, account_id, repository_id).await?;
-        analysis_tasks_enqueued += 1;
-    }
+    let analysis_tasks_enqueued =
+        enqueue_missing_repository_analysis_jobs(account_db, account_id, &synced_repository_ids)
+            .await?;
 
     Ok(SyncStarsResult {
         pages_fetched,

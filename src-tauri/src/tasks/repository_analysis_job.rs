@@ -1,3 +1,5 @@
+use std::collections::HashSet;
+
 use crate::{
     activity_events::now_ts,
     error::AppResult,
@@ -72,6 +74,93 @@ pub async fn ensure_repository_analysis_job_item(
     .await?;
 
     refresh_repository_analysis_job_counts(db, &job_id, None).await
+}
+
+pub async fn enqueue_missing_repository_analysis_jobs(
+    db: &Db,
+    account_id: i64,
+    repository_ids: &[i64],
+) -> AppResult<u64> {
+    let repository_ids = unique_repository_ids(repository_ids);
+    if repository_ids.is_empty() {
+        return Ok(0);
+    }
+
+    let analyzed = db.repository_ids_with_analysis(&repository_ids).await?;
+    let already_queued = db
+        .repository_ids_with_unfinished_analysis_jobs(account_id, &repository_ids)
+        .await?;
+    let missing = repository_ids
+        .into_iter()
+        .filter(|repository_id| {
+            !analyzed.contains(repository_id) && !already_queued.contains(repository_id)
+        })
+        .collect::<Vec<_>>();
+
+    ensure_repository_analysis_job_items_batch(db, account_id, &missing).await
+}
+
+pub async fn ensure_repository_analysis_job_items_batch(
+    db: &Db,
+    account_id: i64,
+    repository_ids: &[i64],
+) -> AppResult<u64> {
+    let repository_ids = unique_repository_ids(repository_ids);
+    if repository_ids.is_empty() {
+        return Ok(0);
+    }
+
+    let job_id = repository_analysis_job_id(account_id);
+    db.upsert_job(JobInput {
+        id: job_id.clone(),
+        account_id: Some(account_id),
+        kind: JobKind::RepositoryAnalysis,
+        status: JobStatus::Running,
+        stage: ANALYSIS_PENDING_STAGE.to_string(),
+        title: "Repository analysis".to_string(),
+        message: Some("Analyzing repositories".to_string()),
+        current_count: 0,
+        total_count: 0,
+        failed_count: 0,
+        payload_json: serde_json::json!({ "account_id": account_id }),
+        result_json: None,
+        error_message: None,
+    })
+    .await?;
+
+    let labels = db
+        .repository_full_names_by_ids(account_id, &repository_ids)
+        .await?;
+    let items = repository_ids
+        .iter()
+        .map(|repository_id| JobItemInput {
+            id: repository_analysis_item_id(account_id, *repository_id),
+            job_id: job_id.clone(),
+            account_id: Some(account_id),
+            kind: JobKind::RepositoryAnalysis,
+            target_type: "repository".to_string(),
+            target_id: repository_id.to_string(),
+            target_label: labels.get(repository_id).cloned(),
+            status: JobStatus::Pending,
+            stage: ANALYSIS_PENDING_STAGE.to_string(),
+            payload_json: serde_json::json!({ "repository_id": repository_id }),
+            result_json: None,
+            error_message: None,
+        })
+        .collect::<Vec<_>>();
+
+    let enqueued = db.upsert_job_items_batch(&items).await?;
+    refresh_repository_analysis_job_counts(db, &job_id, None).await?;
+    Ok(enqueued)
+}
+
+fn unique_repository_ids(repository_ids: &[i64]) -> Vec<i64> {
+    let mut seen = HashSet::new();
+    repository_ids
+        .iter()
+        .copied()
+        .filter(|repository_id| seen.insert(*repository_id))
+        .collect()
 }
 
 pub async fn has_active_repository_analysis_job_item(
