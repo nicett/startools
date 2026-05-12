@@ -509,10 +509,12 @@ fn configured_analyzer(settings: Option<&AppSettings>) -> AppResult<Option<RigRe
         return Ok(None);
     };
 
-    if !is_non_empty(settings.chat_provider.as_deref())
-        || !is_non_empty(settings.chat_api_key.as_deref())
-        || !is_non_empty(settings.chat_model.as_deref())
-    {
+    let provider_ready = is_non_empty(settings.chat_provider.as_deref());
+    let model_ready = is_non_empty(settings.chat_model.as_deref());
+    let provider = settings.chat_provider.as_deref().unwrap_or_default().trim();
+    let credentials_ready = provider == "ollama" || is_non_empty(settings.chat_api_key.as_deref());
+
+    if !provider_ready || !model_ready || !credentials_ready {
         return Ok(None);
     }
 
@@ -533,8 +535,9 @@ fn is_non_empty(value: Option<&str>) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::is_transient_database_lock;
+    use super::{configured_analyzer, is_transient_database_lock};
     use crate::error::AppError;
+    use crate::storage::AppSettings;
 
     #[test]
     fn database_locked_storage_errors_are_transient_worker_errors() {
@@ -544,5 +547,53 @@ mod tests {
         assert!(!is_transient_database_lock(&AppError::Storage(
             "missing repository".to_string(),
         )));
+    }
+
+    #[test]
+    fn configured_analyzer_allows_ollama_without_api_key() {
+        let settings = AppSettings {
+            github_client_id: None,
+            github_client_secret: None,
+            github_token: None,
+            active_account_id: Some(1),
+            chat_provider: Some("ollama".to_string()),
+            chat_base_url: Some("http://localhost:11434".to_string()),
+            chat_api_key: None,
+            chat_model: Some("qwen3.6:27b".to_string()),
+            embedding_provider: Some("local-fastembed".to_string()),
+            embedding_base_url: None,
+            embedding_api_key: None,
+            embedding_model: Some("intfloat/multilingual-e5-small".to_string()),
+            active_embedding_provider: None,
+            active_embedding_model: None,
+            input_price_per_million: None,
+            output_price_per_million: None,
+        };
+
+        assert!(configured_analyzer(Some(&settings)).unwrap().is_some());
+    }
+
+    #[test]
+    fn configured_analyzer_requires_api_key_for_non_ollama_provider() {
+        let settings = AppSettings {
+            github_client_id: None,
+            github_client_secret: None,
+            github_token: None,
+            active_account_id: Some(1),
+            chat_provider: Some("openai".to_string()),
+            chat_base_url: None,
+            chat_api_key: Some("  ".to_string()),
+            chat_model: Some("gpt-4.1-mini".to_string()),
+            embedding_provider: Some("local-fastembed".to_string()),
+            embedding_base_url: None,
+            embedding_api_key: None,
+            embedding_model: Some("intfloat/multilingual-e5-small".to_string()),
+            active_embedding_provider: None,
+            active_embedding_model: None,
+            input_price_per_million: None,
+            output_price_per_million: None,
+        };
+
+        assert!(configured_analyzer(Some(&settings)).unwrap().is_none());
     }
 }
