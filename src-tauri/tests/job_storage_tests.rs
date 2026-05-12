@@ -153,6 +153,53 @@ async fn job_storage_round_trips_lifecycle_and_locks() {
 }
 
 #[tokio::test]
+async fn try_acquire_job_lock_replaces_expired_lock() {
+    let db = Db::in_memory().await.unwrap();
+    for job_id in ["job-a", "job-b"] {
+        db.upsert_job(JobInput {
+            id: job_id.to_string(),
+            account_id: None,
+            kind: JobKind::RepositoryAnalysis,
+            status: JobStatus::Pending,
+            stage: "repository_analysis_queued".to_string(),
+            title: "Repository analysis".to_string(),
+            message: None,
+            current_count: 0,
+            total_count: 1,
+            failed_count: 0,
+            payload_json: serde_json::json!({}),
+            result_json: None,
+            error_message: None,
+        })
+        .await
+        .unwrap();
+    }
+
+    assert!(db
+        .try_acquire_job_lock("repository_analysis", "job-a")
+        .await
+        .unwrap());
+
+    sqlx::query("UPDATE job_locks SET expires_at_ts = unixepoch() - 1 WHERE lock_key = ?1")
+        .bind("repository_analysis")
+        .execute(db.pool())
+        .await
+        .unwrap();
+
+    assert!(db
+        .try_acquire_job_lock("repository_analysis", "job-b")
+        .await
+        .unwrap());
+
+    let lock_owner: String = sqlx::query_scalar("SELECT job_id FROM job_locks WHERE lock_key = ?1")
+        .bind("repository_analysis")
+        .fetch_one(db.pool())
+        .await
+        .unwrap();
+    assert_eq!(lock_owner, "job-b");
+}
+
+#[tokio::test]
 async fn job_events_round_trip_in_created_order() {
     let db = Db::in_memory().await.unwrap();
     let job_id = "repository-analysis:1";

@@ -5,6 +5,8 @@ use crate::{
     storage::Db,
 };
 
+const JOB_LOCK_TTL_SECONDS: i64 = 15 * 60;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum JobKind {
     SyncStars,
@@ -426,12 +428,18 @@ impl Db {
 
     pub async fn try_acquire_job_lock(&self, lock_key: &str, job_id: &str) -> AppResult<bool> {
         let result = sqlx::query(
-            r#"INSERT INTO job_locks (lock_key, job_id, acquired_at_ts)
-            VALUES (?1, ?2, unixepoch())
-            ON CONFLICT(lock_key) DO NOTHING"#,
+            r#"INSERT INTO job_locks (lock_key, job_id, acquired_at_ts, expires_at_ts)
+            VALUES (?1, ?2, unixepoch(), unixepoch() + ?3)
+            ON CONFLICT(lock_key) DO UPDATE SET
+                job_id = excluded.job_id,
+                acquired_at_ts = excluded.acquired_at_ts,
+                expires_at_ts = excluded.expires_at_ts
+            WHERE job_locks.expires_at_ts IS NULL
+               OR job_locks.expires_at_ts < unixepoch()"#,
         )
         .bind(lock_key)
         .bind(job_id)
+        .bind(JOB_LOCK_TTL_SECONDS)
         .execute(self.pool())
         .await
         .map_err(|err| AppError::Storage(format!("acquire job lock {lock_key}: {err}")))?;
