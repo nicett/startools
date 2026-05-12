@@ -260,7 +260,8 @@ export interface SettingsPayload {
   github_configured: boolean;
   chat_provider: string | null;
   chat_model: string | null;
-  chat_api_key: string | null;
+  chat_api_key_set: boolean;
+  embedding_api_key_set: boolean;
   chat_configured: boolean;
   chat_base_url: string | null;
   embedding_provider: string | null;

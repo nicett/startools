@@ -14,7 +14,8 @@ const configuredSettings: SettingsPayload = {
   github_configured: true,
   chat_provider: "openai-compatible",
   chat_model: "gpt-4o-mini",
-  chat_api_key: "sk-test-chat-key",
+  chat_api_key_set: true,
+  embedding_api_key_set: true,
   chat_configured: true,
   chat_base_url: "https://api.example.test/v1",
   embedding_provider: "openai-compatible",
@@ -271,25 +272,17 @@ test("does not render the analyze first star maintenance action", async () => {
   expect(screen.queryByRole("button", { name: /Analyze First Star/i })).not.toBeInTheDocument();
 });
 
-test("masks the persisted chat api key until the reveal button is clicked", async () => {
+test("keeps persisted chat api key out of the replacement input", async () => {
   await i18n.changeLanguage("en");
-  const user = userEvent.setup();
 
   renderSettings({}, "en");
 
   const apiKey = screen.getByLabelText(/Chat API key/i);
   expect(apiKey).toHaveAttribute("type", "password");
-  expect(apiKey).toHaveValue("********");
-
-  await user.click(screen.getByRole("button", { name: /Show chat API key/i }));
-
-  expect(apiKey).toHaveAttribute("type", "text");
-  expect(apiKey).toHaveValue("sk-test-chat-key");
-
-  await user.click(screen.getByRole("button", { name: /Hide chat API key/i }));
-
-  expect(apiKey).toHaveAttribute("type", "password");
-  expect(apiKey).toHaveValue("********");
+  expect(apiKey).toHaveValue("");
+  expect(apiKey).toHaveAttribute("placeholder", "********");
+  expect(screen.queryByRole("button", { name: /Show chat API key/i })).not.toBeInTheDocument();
+  expect(screen.getByText(/Chat API key configured/i)).toBeInTheDocument();
 });
 
 test("shows the local semantic search notice and hides remote embedding credentials in local mode", async () => {

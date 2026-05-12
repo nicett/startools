@@ -94,7 +94,8 @@ pub struct SettingsPayload {
     pub github_configured: bool,
     pub chat_provider: Option<String>,
     pub chat_model: Option<String>,
-    pub chat_api_key: Option<String>,
+    pub chat_api_key_set: bool,
+    pub embedding_api_key_set: bool,
     pub chat_configured: bool,
     pub chat_base_url: Option<String>,
     pub embedding_provider: Option<String>,
@@ -399,7 +400,8 @@ impl SettingsPayload {
             github_configured: false,
             chat_provider: None,
             chat_model: None,
-            chat_api_key: None,
+            chat_api_key_set: false,
+            embedding_api_key_set: false,
             chat_configured: false,
             chat_base_url: None,
             embedding_provider: None,
@@ -602,20 +604,14 @@ async fn build_settings_payload(
                 .as_deref()
                 .map(str::trim)
                 .filter(|model| !model.is_empty());
-            let chat_api_key_present = settings
+            let chat_api_key_set = settings
                 .chat_api_key
                 .as_deref()
                 .map(str::trim)
                 .is_some_and(|key| !key.is_empty());
             let chat_configured = chat_provider.is_some()
                 && chat_model.is_some()
-                && (chat_provider == Some("ollama") || chat_api_key_present);
-            let chat_api_key = settings
-                .chat_api_key
-                .as_deref()
-                .map(str::trim)
-                .filter(|key| !key.is_empty())
-                .map(str::to_string);
+                && (chat_provider == Some("ollama") || chat_api_key_set);
             let embedding_provider = settings
                 .embedding_provider
                 .as_deref()
@@ -626,17 +622,17 @@ async fn build_settings_payload(
                 .as_deref()
                 .map(str::trim)
                 .filter(|model| !model.is_empty());
-            let embedding_api_key = settings
+            let embedding_api_key_set = settings
                 .embedding_api_key
                 .as_deref()
                 .map(str::trim)
-                .filter(|key| !key.is_empty());
+                .is_some_and(|key| !key.is_empty());
             let embedding_configured = match embedding_provider {
                 Some("local-fastembed") | Some("local_fastembed") => {
                     embedding_model.is_some_and(is_supported_fastembed_model)
                 }
                 Some("openai" | "openai-compatible" | "openai_compatible") => {
-                    embedding_model.is_some() && embedding_api_key.is_some()
+                    embedding_model.is_some() && embedding_api_key_set
                 }
                 Some(_) => false,
                 None => false,
@@ -658,7 +654,8 @@ async fn build_settings_payload(
                 github_configured,
                 chat_provider: settings.chat_provider,
                 chat_model: settings.chat_model,
-                chat_api_key,
+                chat_api_key_set,
+                embedding_api_key_set,
                 chat_configured,
                 chat_base_url: settings.chat_base_url,
                 embedding_provider: settings.embedding_provider,
@@ -3176,9 +3173,10 @@ pub async fn run_ai_finder(
 #[cfg(test)]
 mod tests {
     use super::{
-        callback_locale, github_callback_html, load_settings_payload_for_state, merge_settings,
-        non_empty, request_sync_payload, resolve_github_oauth_credentials, sanitize_command_error,
-        sanitize_purge_command_error, EmbeddedGitHubOAuthConfig,
+        callback_locale, github_callback_html, load_settings_payload,
+        load_settings_payload_for_state, merge_settings, non_empty, request_sync_payload,
+        resolve_github_oauth_credentials, sanitize_command_error, sanitize_purge_command_error,
+        EmbeddedGitHubOAuthConfig,
     };
     use crate::{
         app_state::{AppState, MountedAccountState},
@@ -3416,6 +3414,39 @@ mod tests {
         assert_eq!(payload.current_run_id, Some(42));
         assert_eq!(payload.job_id.as_deref(), Some("sync:42"));
         assert_eq!(payload.message, "Sync is already running");
+    }
+
+    #[tokio::test]
+    async fn settings_payload_reports_secret_presence_without_secret_values() {
+        let db = Db::in_memory().await.unwrap();
+        db.upsert_settings(SettingsInput {
+            github_client_id: None,
+            github_client_secret: None,
+            github_token: None,
+            active_account_id: None,
+            chat_provider: Some("openai-compatible".to_string()),
+            chat_base_url: Some("https://api.example.test/v1".to_string()),
+            chat_api_key: Some("sk-live-secret".to_string()),
+            chat_model: Some("gpt-test".to_string()),
+            embedding_provider: Some("openai-compatible".to_string()),
+            embedding_base_url: Some("https://api.example.test/v1".to_string()),
+            embedding_api_key: Some("emb-secret".to_string()),
+            embedding_model: Some("text-embedding-test".to_string()),
+            active_embedding_provider: None,
+            active_embedding_model: None,
+            input_price_per_million: None,
+            output_price_per_million: None,
+        })
+        .await
+        .unwrap();
+
+        let payload = load_settings_payload(&db).await.unwrap();
+
+        assert!(payload.chat_api_key_set);
+        assert!(payload.embedding_api_key_set);
+        let json = serde_json::to_string(&payload).unwrap();
+        assert!(!json.contains("sk-live-secret"));
+        assert!(!json.contains("emb-secret"));
     }
 
     #[tokio::test]

@@ -109,7 +109,8 @@ const disconnectedSettings: SettingsPayload = {
   github_configured: false,
   chat_provider: null,
   chat_model: null,
-  chat_api_key: null,
+  chat_api_key_set: false,
+  embedding_api_key_set: false,
   chat_configured: false,
   chat_base_url: null,
   embedding_provider: null,
@@ -220,7 +221,7 @@ const configuredSearchableSettings: SettingsPayload = {
   ...searchableSettings,
   chat_provider: "openai-compatible",
   chat_model: "gpt-4o-mini",
-  chat_api_key: "********",
+  chat_api_key_set: true,
   chat_configured: true,
   chat_base_url: "https://api.example.test/v1",
 };

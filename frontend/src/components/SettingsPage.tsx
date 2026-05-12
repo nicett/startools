@@ -1,5 +1,4 @@
 import { useEffect, useMemo, useState } from "react";
-import { Eye, EyeOff } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
 import type { AppLocale } from "../i18n/locale";
@@ -120,7 +119,6 @@ export function SettingsPage({
   const [chatBaseUrl, setChatBaseUrl] = useState(settings.chat_base_url ?? "");
   const [chatApiKey, setChatApiKey] = useState("");
   const [isChatApiKeyDirty, setIsChatApiKeyDirty] = useState(false);
-  const [isChatApiKeyVisible, setIsChatApiKeyVisible] = useState(false);
   const [chatModel, setChatModel] = useState(settings.chat_model ?? "");
   const [embeddingProvider, setEmbeddingProvider] = useState(initialEmbeddingProvider(settings));
   const [embeddingRemoteBaseUrl, setEmbeddingRemoteBaseUrl] = useState(
@@ -144,7 +142,6 @@ export function SettingsPage({
     setChatBaseUrl(settings.chat_base_url ?? "");
     setChatApiKey("");
     setIsChatApiKeyDirty(false);
-    setIsChatApiKeyVisible(false);
     setChatModel(settings.chat_model ?? "");
     setEmbeddingProvider(initialEmbeddingProvider(settings));
     setEmbeddingRemoteBaseUrl(settings.embedding_base_url ?? "");
@@ -247,15 +244,6 @@ export function SettingsPage({
   const canSaveAiSettings =
     !isSavingAiSettings &&
     (!embeddingIsLocal || !localEmbeddingSelectionRequiresInstall);
-  const persistedChatApiKey = settings.chat_api_key ?? "";
-  const chatApiKeyDisplayValue = isChatApiKeyDirty
-    ? chatApiKey
-    : persistedChatApiKey
-      ? isChatApiKeyVisible
-        ? persistedChatApiKey
-        : maskedSecretValue
-      : "";
-  const canRevealChatApiKey = !isChatApiKeyDirty && persistedChatApiKey.length > 0;
   const storageUsageItems = useMemo(
     () => [
       {
@@ -417,42 +405,16 @@ export function SettingsPage({
                 className={`${fieldClassName} min-w-0 flex-1`}
                 id="chat-api-key-input"
                 onChange={(event) => {
-                  const nextValue = event.target.value;
                   setIsChatApiKeyDirty(true);
-                  setIsChatApiKeyVisible(false);
-                  setChatApiKey(
-                    !isChatApiKeyDirty &&
-                      persistedChatApiKey &&
-                      !isChatApiKeyVisible &&
-                      nextValue.startsWith(maskedSecretValue)
-                      ? nextValue.slice(maskedSecretValue.length)
-                      : nextValue,
-                  );
+                  setChatApiKey(event.target.value);
                 }}
-                type={isChatApiKeyVisible ? "text" : "password"}
-                value={chatApiKeyDisplayValue}
+                placeholder={settings.chat_api_key_set ? maskedSecretValue : undefined}
+                type="password"
+                value={chatApiKey}
               />
-              {canRevealChatApiKey ? (
-                <button
-                  className="inline-flex min-h-10 items-center rounded-md border px-3 text-sm hover:bg-muted"
-                  onClick={() => setIsChatApiKeyVisible((visible) => !visible)}
-                  type="button"
-                >
-                  {isChatApiKeyVisible ? (
-                    <EyeOff aria-hidden="true" className="h-4 w-4" />
-                  ) : (
-                    <Eye aria-hidden="true" className="h-4 w-4" />
-                  )}
-                  <span className="sr-only">
-                    {isChatApiKeyVisible
-                      ? t("settings.hideChatApiKey")
-                      : t("settings.showChatApiKey")}
-                  </span>
-                </button>
-              ) : null}
             </div>
             <span className="text-xs text-muted-foreground">
-              {settings.chat_configured
+              {settings.chat_api_key_set
                 ? t("settings.chatApiKeyConfigured")
                 : t("settings.chatApiKeyNotConfigured")}
             </span>
@@ -660,7 +622,7 @@ export function SettingsPage({
                   value={embeddingRemoteApiKey}
                 />
                 <span className="text-xs text-muted-foreground">
-                  {settings.embedding_configured
+                  {settings.embedding_api_key_set
                     ? t("settings.embeddingApiKeyConfigured")
                     : t("settings.embeddingApiKeyNotConfigured")}
                 </span>

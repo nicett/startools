@@ -1251,9 +1251,10 @@ fn empty_settings_payload_serializes_with_all_frontend_keys() {
         std::collections::BTreeSet::from([
             "chat_base_url",
             "chat_configured",
-            "chat_api_key",
+            "chat_api_key_set",
             "chat_model",
             "chat_provider",
+            "embedding_api_key_set",
             "embedding_base_url",
             "embedding_configured",
             "embedding_model",
@@ -1273,7 +1274,10 @@ fn empty_settings_payload_serializes_with_all_frontend_keys() {
     assert_eq!(json["github_configured"], false);
     assert_eq!(json["chat_provider"], serde_json::Value::Null);
     assert_eq!(json["chat_model"], serde_json::Value::Null);
-    assert_eq!(json["chat_api_key"], serde_json::Value::Null);
+    assert_eq!(json["chat_api_key_set"], false);
+    assert_eq!(json["embedding_api_key_set"], false);
+    assert!(object.get("chat_api_key").is_none());
+    assert!(object.get("embedding_api_key").is_none());
     assert_eq!(json["chat_configured"], false);
     assert_eq!(json["chat_base_url"], serde_json::Value::Null);
     assert_eq!(json["embedding_provider"], serde_json::Value::Null);
@@ -1306,7 +1310,8 @@ fn settings_payload_serializes_ai_status_without_secrets() {
         github_configured: true,
         chat_provider: Some("openai-compatible".to_string()),
         chat_model: Some("gpt-4o-mini".to_string()),
-        chat_api_key: Some("sk-visible-chat".to_string()),
+        chat_api_key_set: true,
+        embedding_api_key_set: true,
         chat_configured: true,
         chat_base_url: Some("https://api.example.test/v1".to_string()),
         embedding_provider: Some("openai-compatible".to_string()),
@@ -1368,7 +1373,8 @@ fn settings_payload_serializes_ai_status_without_secrets() {
     assert_eq!(json["github_configured"], true);
     assert_eq!(json["chat_provider"], "openai-compatible");
     assert_eq!(json["chat_model"], "gpt-4o-mini");
-    assert_eq!(json["chat_api_key"], "sk-visible-chat");
+    assert_eq!(json["chat_api_key_set"], true);
+    assert_eq!(json["embedding_api_key_set"], true);
     assert_eq!(json["chat_configured"], true);
     assert_eq!(json["chat_base_url"], "https://api.example.test/v1");
     assert_eq!(json["embedding_provider"], "openai-compatible");
@@ -1383,6 +1389,7 @@ fn settings_payload_serializes_ai_status_without_secrets() {
     );
     assert_eq!(json["storage_usage"]["total_bytes"], 384);
     assert_eq!(json["vector_index"]["status"], "ready");
+    assert!(object.get("chat_api_key").is_none());
     assert!(object.get("embedding_api_key").is_none());
 }
 
@@ -1392,7 +1399,8 @@ fn settings_payload_serializes_desired_and_active_embedding_models() {
         github_configured: true,
         chat_provider: None,
         chat_model: None,
-        chat_api_key: None,
+        chat_api_key_set: false,
+        embedding_api_key_set: false,
         chat_configured: false,
         chat_base_url: None,
         embedding_provider: Some("local-fastembed".to_string()),
@@ -1464,7 +1472,8 @@ fn settings_payload_serializes_embedding_search_contract() {
         github_configured: true,
         chat_provider: Some("openai-compatible".to_string()),
         chat_model: Some("qwen".to_string()),
-        chat_api_key: None,
+        chat_api_key_set: false,
+        embedding_api_key_set: false,
         chat_configured: true,
         chat_base_url: None,
         embedding_provider: Some("local-fastembed".to_string()),
@@ -2876,7 +2885,7 @@ async fn settings_helper_treats_ollama_chat_as_configured_without_api_key() {
 
     assert_eq!(payload.chat_provider.as_deref(), Some("ollama"));
     assert!(payload.chat_configured);
-    assert_eq!(payload.chat_api_key, None);
+    assert!(!payload.chat_api_key_set);
 }
 
 #[tokio::test]
@@ -2968,7 +2977,7 @@ async fn settings_helper_clears_missing_active_account_reference() {
 }
 
 #[tokio::test]
-async fn settings_helper_returns_chat_api_key_for_local_reveal() {
+async fn settings_helper_reports_chat_api_key_presence_without_local_reveal() {
     let db = Db::in_memory().await.unwrap();
     db.upsert_settings(SettingsInput {
         github_client_id: None,
@@ -2994,7 +3003,9 @@ async fn settings_helper_returns_chat_api_key_for_local_reveal() {
     let payload = load_settings_payload(&db).await.unwrap();
     let json = serde_json::to_value(payload).unwrap();
 
-    assert_eq!(json["chat_api_key"], "sk-local-chat");
+    assert_eq!(json["chat_api_key_set"], true);
+    assert!(json.get("chat_api_key").is_none());
+    assert!(!json.to_string().contains("sk-local-chat"));
 }
 
 #[tokio::test]
