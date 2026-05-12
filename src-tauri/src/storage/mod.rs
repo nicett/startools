@@ -4,11 +4,12 @@ pub mod jobs;
 pub mod migrations;
 pub mod repositories;
 pub mod search;
+pub mod secrets;
 pub mod settings;
 pub mod sync_runs;
 pub mod usage;
 
-use std::{path::Path, time::Duration};
+use std::{path::Path, sync::Arc, time::Duration};
 
 use sqlx::{
     sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, SqliteSynchronous},
@@ -22,6 +23,7 @@ pub use jobs::{
     JobItemUpdateInput, JobKind, JobRow, JobStage, JobStatus, JobUpdateInput,
 };
 pub use repositories::RepositoryInput;
+pub use secrets::{InMemorySecretStore, KeyringSecretStore, SecretStore};
 pub use settings::{AppSettings, SettingsInput};
 pub use sync_runs::{
     NewSyncRun, NewSyncRunChange, SyncCenterSnapshot, SyncChangeKind, SyncRunStage, SyncRunStatus,
@@ -32,6 +34,7 @@ pub use usage::{UsageInput, UsageTotals};
 #[derive(Clone)]
 pub struct Db {
     pool: SqlitePool,
+    secret_store: Arc<dyn SecretStore>,
 }
 
 impl Db {
@@ -41,7 +44,10 @@ impl Db {
             .connect("sqlite::memory:")
             .await
             .map_err(|err| AppError::Storage(err.to_string()))?;
-        let db = Self { pool };
+        let db = Self {
+            pool,
+            secret_store: InMemorySecretStore::shared(),
+        };
         migrations::run(&db.pool).await?;
         Ok(db)
     }
@@ -52,7 +58,10 @@ impl Db {
             .connect("sqlite::memory:")
             .await
             .map_err(|err| AppError::Storage(err.to_string()))?;
-        let db = Self { pool };
+        let db = Self {
+            pool,
+            secret_store: InMemorySecretStore::shared(),
+        };
         controller_migrations::run(&db.pool).await?;
         Ok(db)
     }
@@ -69,7 +78,10 @@ impl Db {
             .connect_with(options)
             .await
             .map_err(|err| AppError::Storage(err.to_string()))?;
-        let db = Self { pool };
+        let db = Self {
+            pool,
+            secret_store: InMemorySecretStore::shared(),
+        };
         migrations::run(&db.pool).await?;
         Ok(db)
     }
@@ -86,12 +98,24 @@ impl Db {
             .connect_with(options)
             .await
             .map_err(|err| AppError::Storage(err.to_string()))?;
-        let db = Self { pool };
+        let db = Self {
+            pool,
+            secret_store: InMemorySecretStore::shared(),
+        };
         controller_migrations::run(&db.pool).await?;
         Ok(db)
     }
 
     pub fn pool(&self) -> &SqlitePool {
         &self.pool
+    }
+
+    pub fn secret_store(&self) -> Arc<dyn SecretStore> {
+        self.secret_store.clone()
+    }
+
+    pub fn with_secret_store(mut self, secret_store: Arc<dyn SecretStore>) -> Self {
+        self.secret_store = secret_store;
+        self
     }
 }

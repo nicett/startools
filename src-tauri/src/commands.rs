@@ -1081,7 +1081,10 @@ async fn load_dashboard_payload_for_state(state: &AppState) -> AppResult<Dashboa
 async fn load_settings_payload_for_state(state: &AppState) -> AppResult<SettingsPayload> {
     let (sqlite_db_path, vector_db_path) = mounted_storage_paths(state);
     let _ = state.controller_db.current_account().await?;
-    let settings = state.controller_db.get_settings().await?;
+    let settings = state
+        .controller_db
+        .get_settings_with_secrets(state.secret_store.as_ref())
+        .await?;
     let storage_usage = calculate_storage_usage(&sqlite_db_path, &vector_db_path)
         .map(StorageUsagePayload::from)
         .unwrap_or_else(|_| StorageUsagePayload::empty());
@@ -1181,7 +1184,10 @@ fn model_download_lock_key(model_id: &str) -> String {
 pub async fn get_local_embedding_models_payload_for_state(
     state: &AppState,
 ) -> AppResult<LocalEmbeddingModelsPayload> {
-    let settings = state.controller_db.get_settings().await?;
+    let settings = state
+        .controller_db
+        .get_settings_with_secrets(state.secret_store.as_ref())
+        .await?;
     let local_embedding_data_dir = state.local_embedding_data_dir();
     let cache_dir = local_embedding_cache_dir_for_state(state);
     local_embedding_models_payload_from_settings(
@@ -1307,7 +1313,10 @@ where
         updated_at_ts: now_ts(),
     });
 
-    let settings = state.controller_db.get_settings().await?;
+    let settings = state
+        .controller_db
+        .get_settings_with_secrets(state.secret_store.as_ref())
+        .await?;
     local_embedding_models_payload_from_settings(
         settings.as_ref(),
         &local_embedding_data_dir,
@@ -1572,7 +1581,10 @@ pub async fn delete_local_embedding_model_payload_for_state(
     let cache_dir = local_embedding_cache_dir_for_state(state);
     delete_local_model_cache_for_app_data_dir(model_id, &local_embedding_data_dir, &cache_dir)
         .await?;
-    let settings = state.controller_db.get_settings().await?;
+    let settings = state
+        .controller_db
+        .get_settings_with_secrets(state.secret_store.as_ref())
+        .await?;
     local_embedding_models_payload_from_settings(
         settings.as_ref(),
         &local_embedding_data_dir,
@@ -1583,6 +1595,12 @@ pub async fn delete_local_embedding_model_payload_for_state(
 
 pub async fn sign_out_current_account_payload(state: &AppState) -> AppResult<SettingsPayload> {
     state.controller_db.clear_github_session().await?;
+    state
+        .secret_store
+        .delete_secret(&crate::storage::secrets::secret_key_for(
+            None,
+            "github_token",
+        ))?;
     state.replace_mounted_account(None);
     load_settings_payload_for_state(state).await
 }
@@ -1641,7 +1659,10 @@ pub async fn purge_current_account_and_sign_out_payload(
         .controller_db
         .delete_account_by_id(current_account.id)
         .await?;
-    state.controller_db.clear_user_profile_settings().await?;
+    state
+        .controller_db
+        .clear_user_profile_settings_with_secrets(state.secret_store.as_ref())
+        .await?;
     load_settings_payload_for_state(state).await
 }
 
@@ -1653,7 +1674,7 @@ pub async fn start_embedding_index_build_job_payload_for_state(
         .ok_or_else(|| AppError::Config("GitHub account is not configured".to_string()))?;
     let settings = state
         .controller_db
-        .get_settings()
+        .get_settings_with_secrets(state.secret_store.as_ref())
         .await?
         .ok_or_else(|| AppError::Config("Embedding model is not configured".to_string()))?;
     let Some((provider, model)) = embedding_key_from_settings(Some(&settings)) else {
@@ -1702,7 +1723,10 @@ pub async fn save_settings_payload_for_state(
     state: &AppState,
     input: SettingsInput,
 ) -> AppResult<SettingsPayload> {
-    let previous = state.controller_db.get_settings().await?;
+    let previous = state
+        .controller_db
+        .get_settings_with_secrets(state.secret_store.as_ref())
+        .await?;
     let merged = normalize_settings_for_persist(merge_settings(previous.clone(), input));
     save_merged_settings_payload_for_state(state, previous, merged).await
 }
@@ -1711,7 +1735,10 @@ pub async fn save_settings_patch_payload_for_state(
     state: &AppState,
     input: SettingsPatchInput,
 ) -> AppResult<SettingsPayload> {
-    let previous = state.controller_db.get_settings().await?;
+    let previous = state
+        .controller_db
+        .get_settings_with_secrets(state.secret_store.as_ref())
+        .await?;
     let merged = normalize_settings_for_persist(merge_settings_patch(previous.clone(), input));
     save_merged_settings_payload_for_state(state, previous, merged).await
 }
@@ -1730,7 +1757,10 @@ async fn save_merged_settings_payload_for_state(
     let mounted = mounted_account(state);
     let target_embedding = embedding_key_from_input(&merged);
 
-    state.controller_db.upsert_settings(merged).await?;
+    state
+        .controller_db
+        .upsert_settings_with_secrets(merged, state.secret_store.as_ref())
+        .await?;
 
     if embedding_changed {
         if let (Some(account), Some((provider, model))) = (mounted.as_ref(), target_embedding) {
@@ -1739,7 +1769,10 @@ async fn save_merged_settings_payload_for_state(
     }
 
     let _ = state.controller_db.current_account().await?;
-    let settings = state.controller_db.get_settings().await?;
+    let settings = state
+        .controller_db
+        .get_settings_with_secrets(state.secret_store.as_ref())
+        .await?;
     let storage_usage = calculate_storage_usage(&sqlite_db_path, &vector_db_path)
         .map(StorageUsagePayload::from)
         .unwrap_or_else(|_| StorageUsagePayload::empty());
@@ -2288,7 +2321,10 @@ pub async fn run_ai_finder_command_payload_for_state(
 ) -> AppResult<AiFinderPayload> {
     let account = mounted_account(state)
         .ok_or_else(|| AppError::Config("GitHub account is not configured".to_string()))?;
-    let settings = state.controller_db.get_settings().await?;
+    let settings = state
+        .controller_db
+        .get_settings_with_secrets(state.secret_store.as_ref())
+        .await?;
     let Some(settings_ref) = settings.as_ref() else {
         return Err(AppError::Config(
             "AI search is unavailable: no_active_embedding_model".to_string(),
@@ -2490,9 +2526,10 @@ async fn validate_local_embedding_settings_for_persist(
     }
 }
 
-async fn chat_config_from_db(db: &Db) -> AppResult<RigChatConfig> {
-    let settings = db
-        .get_settings()
+async fn chat_config_from_state(state: &AppState) -> AppResult<RigChatConfig> {
+    let settings = state
+        .controller_db
+        .get_settings_with_secrets(state.secret_store.as_ref())
         .await?
         .ok_or_else(|| AppError::Config("AI settings are not configured".to_string()))?;
     rig_chat_config_from_settings(&settings)
@@ -2554,8 +2591,8 @@ async fn run_ai_finder_command_payload(
     }
 }
 
-async fn test_chat_model_payload(db: &Db) -> AppResult<ChatTestPayload> {
-    let config = chat_config_from_db(db).await?;
+async fn test_chat_model_payload(state: &AppState) -> AppResult<ChatTestPayload> {
+    let config = chat_config_from_state(state).await?;
     let analyzer = RigRepoAnalyzer::new(config.clone());
     let message = analyzer.test_chat().await?;
     Ok(ChatTestPayload {
@@ -2723,7 +2760,10 @@ async fn github_login_payload(app: &AppHandle, state: &AppState) -> AppResult<Gi
         .path()
         .app_local_data_dir()
         .map_err(|err| AppError::Config(format!("resolve app data directory: {err}")))?;
-    let settings = state.controller_db.get_settings().await?;
+    let settings = state
+        .controller_db
+        .get_settings_with_secrets(state.secret_store.as_ref())
+        .await?;
     let (client_id, client_secret) =
         resolve_github_oauth_credentials(settings, embedded_github_oauth_config()).ok_or_else(
             || AppError::Config("GitHub sign-in is unavailable in this build".to_string()),
@@ -2827,7 +2867,7 @@ async fn finish_github_login(
         .await?;
     let _paths = ensure_account_storage_initialized(app_data_dir, &user.id.to_string()).await?;
     persist_settings_patch(
-        &state.controller_db,
+        state,
         SettingsInput {
             github_client_id: None,
             github_client_secret: None,
@@ -2953,9 +2993,18 @@ async fn write_html_response(
     Ok(())
 }
 
-async fn persist_settings_patch(db: &Db, patch: SettingsInput) -> AppResult<()> {
-    let merged = normalize_settings_for_persist(merge_settings(db.get_settings().await?, patch));
-    db.upsert_settings(merged).await
+async fn persist_settings_patch(state: &AppState, patch: SettingsInput) -> AppResult<()> {
+    let merged = normalize_settings_for_persist(merge_settings(
+        state
+            .controller_db
+            .get_settings_with_secrets(state.secret_store.as_ref())
+            .await?,
+        patch,
+    ));
+    state
+        .controller_db
+        .upsert_settings_with_secrets(merged, state.secret_store.as_ref())
+        .await
 }
 
 fn normalize_settings_for_persist(mut input: SettingsInput) -> SettingsInput {
@@ -3190,7 +3239,7 @@ pub async fn request_github_star_sync(
 
 #[tauri::command]
 pub async fn test_chat_model(state: State<'_, AppState>) -> Result<ChatTestPayload, CommandError> {
-    test_chat_model_payload(&state.controller_db)
+    test_chat_model_payload(&state)
         .await
         .map_err(|error| sanitize_command_error(error, "Failed to test chat model"))
 }

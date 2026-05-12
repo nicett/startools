@@ -8,7 +8,7 @@ use crate::{
     github::SyncSupervisor,
     job_events::{JobEventPayload, JobEventSink, NoopJobEventSink},
     search::local_embedding_runtime::local_embedding_data_dir,
-    storage::Db,
+    storage::{Db, InMemorySecretStore, SecretStore},
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -64,12 +64,18 @@ impl MountedAccountState {
         self.sync_supervisor = self.sync_supervisor.with_job_event_sink(sink);
         self
     }
+
+    pub fn with_secret_store(mut self, secret_store: Arc<dyn SecretStore>) -> Self {
+        self.sync_supervisor = self.sync_supervisor.with_secret_store(secret_store);
+        self
+    }
 }
 
 #[derive(Clone)]
 pub struct AppState {
     pub controller_db: Db,
     pub controller_db_path: String,
+    pub secret_store: Arc<dyn SecretStore>,
     local_embedding_data_dir: Arc<PathBuf>,
     mounted_account: Arc<RwLock<Option<MountedAccountState>>>,
     activity_event_sink: Arc<RwLock<Arc<dyn ActivityEventSink>>>,
@@ -81,6 +87,7 @@ impl AppState {
         Self {
             controller_db,
             controller_db_path: controller_db_path.into(),
+            secret_store: InMemorySecretStore::shared(),
             local_embedding_data_dir: Arc::new(default_local_embedding_data_dir()),
             mounted_account: Arc::new(RwLock::new(None)),
             activity_event_sink: Arc::new(RwLock::new(Arc::new(NoopActivityEventSink))),
@@ -96,6 +103,7 @@ impl AppState {
         Self {
             controller_db,
             controller_db_path: controller_db_path.into(),
+            secret_store: InMemorySecretStore::shared(),
             local_embedding_data_dir: Arc::new(default_local_embedding_data_dir()),
             mounted_account: Arc::new(RwLock::new(Some(mounted_account))),
             activity_event_sink: Arc::new(RwLock::new(Arc::new(NoopActivityEventSink))),
@@ -105,6 +113,19 @@ impl AppState {
 
     pub fn with_local_embedding_data_dir(mut self, data_dir: impl Into<PathBuf>) -> Self {
         self.local_embedding_data_dir = Arc::new(data_dir.into());
+        self
+    }
+
+    pub fn with_secret_store(mut self, secret_store: Arc<dyn SecretStore>) -> Self {
+        self.secret_store = secret_store.clone();
+        let mut mounted_account = self
+            .mounted_account
+            .write()
+            .expect("mounted account write lock poisoned");
+        if let Some(account) = mounted_account.take() {
+            *mounted_account = Some(account.with_secret_store(secret_store));
+        }
+        drop(mounted_account);
         self
     }
 
@@ -122,8 +143,10 @@ impl AppState {
     pub fn replace_mounted_account(&self, mounted_account: Option<MountedAccountState>) {
         let activity_sink = self.activity_event_sink();
         let job_sink = self.job_event_sink();
+        let secret_store = self.secret_store.clone();
         let mounted_account = mounted_account.map(|account| {
             account
+                .with_secret_store(secret_store)
                 .with_activity_event_sink(activity_sink)
                 .with_job_event_sink(job_sink)
         });

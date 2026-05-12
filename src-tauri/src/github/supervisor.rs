@@ -10,7 +10,10 @@ use crate::{
     error::{AppError, AppResult},
     github::GitHubClient,
     job_events::{JobEventPayload, JobEventSink, NoopJobEventSink},
-    storage::{Db, JobInput, JobKind, JobStatus, JobUpdateInput, NewSyncRun, SyncTriggerSource},
+    storage::{
+        secrets::secret_key_for, Db, InMemorySecretStore, JobInput, JobKind, JobStatus,
+        JobUpdateInput, NewSyncRun, SecretStore, SyncTriggerSource,
+    },
 };
 
 const SYNC_DISCOVERING_STAGE: &str = "sync_discovering";
@@ -22,6 +25,7 @@ const SYNC_INTERRUPTED_STAGE: &str = "sync_interrupted";
 pub struct SyncSupervisor {
     controller_db: Db,
     account_db: Db,
+    secret_store: Arc<dyn SecretStore>,
     state: Arc<Mutex<SyncSupervisorState>>,
     event_sink: Arc<dyn ActivityEventSink>,
     job_event_sink: Arc<dyn JobEventSink>,
@@ -64,6 +68,7 @@ impl SyncSupervisor {
         Self {
             controller_db,
             account_db,
+            secret_store: InMemorySecretStore::shared(),
             state: Arc::new(Mutex::new(SyncSupervisorState::default())),
             event_sink,
             job_event_sink,
@@ -74,6 +79,7 @@ impl SyncSupervisor {
         Self {
             controller_db: self.controller_db.clone(),
             account_db: self.account_db.clone(),
+            secret_store: self.secret_store.clone(),
             state: self.state.clone(),
             event_sink,
             job_event_sink: self.job_event_sink.clone(),
@@ -84,9 +90,21 @@ impl SyncSupervisor {
         Self {
             controller_db: self.controller_db.clone(),
             account_db: self.account_db.clone(),
+            secret_store: self.secret_store.clone(),
             state: self.state.clone(),
             event_sink: self.event_sink.clone(),
             job_event_sink,
+        }
+    }
+
+    pub fn with_secret_store(&self, secret_store: Arc<dyn SecretStore>) -> Self {
+        Self {
+            controller_db: self.controller_db.clone(),
+            account_db: self.account_db.clone(),
+            secret_store,
+            state: self.state.clone(),
+            event_sink: self.event_sink.clone(),
+            job_event_sink: self.job_event_sink.clone(),
         }
     }
 
@@ -119,7 +137,7 @@ impl SyncSupervisor {
 
         let settings = self
             .controller_db
-            .get_settings()
+            .get_settings_with_secrets(self.secret_store.as_ref())
             .await?
             .ok_or_else(|| AppError::Config("GitHub is not configured".to_string()))?;
         let account = self
@@ -151,6 +169,8 @@ impl SyncSupervisor {
 
         if !identity_matches {
             self.controller_db.clear_github_session().await?;
+            self.secret_store
+                .delete_secret(&secret_key_for(None, "github_token"))?;
             return Err(AppError::Config(
                 "GitHub token does not match the active account".to_string(),
             ));

@@ -20,7 +20,7 @@ use app_state::{AppState, MountedAccountState};
 use error::AppResult;
 use search::embedding_index_job::start_or_resume_unified_embedding_index_job;
 use search::embedding_index_readiness::promote_active_embedding_model_if_strictly_ready;
-use storage::AppSettings;
+use storage::{AppSettings, KeyringSecretStore};
 use tasks::runner::{spawn_repository_analysis_worker, spawn_vector_index_worker};
 use tauri::Manager;
 
@@ -65,6 +65,8 @@ pub fn run() {
                 &controller_db_path,
             ))
             .map_err(|err| -> Box<dyn std::error::Error> { Box::new(err) })?;
+            let secret_store = Arc::new(KeyringSecretStore::new());
+            let controller_db = controller_db.with_secret_store(secret_store.clone());
 
             if let Some((bootstrap_user_id, bootstrap_login)) = bootstrap_account_config_from_env()
             {
@@ -122,7 +124,8 @@ pub fn run() {
                     controller_db,
                     controller_db_path.to_string_lossy().into_owned(),
                 )
-            };
+            }
+            .with_secret_store(secret_store);
             state.set_activity_event_sink(Arc::new(TauriActivityEventSink::new(
                 app.handle().clone(),
             )));
@@ -220,7 +223,7 @@ async fn recover_embedding_index_jobs(state: &AppState) -> AppResult<()> {
 async fn should_request_startup_sync(state: &AppState) -> bool {
     state
         .controller_db
-        .get_settings()
+        .get_settings_with_secrets(state.secret_store.as_ref())
         .await
         .ok()
         .flatten()

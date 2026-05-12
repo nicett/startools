@@ -3,7 +3,7 @@ use std::fmt;
 
 use crate::error::{AppError, AppResult};
 
-use super::Db;
+use super::{secrets::secret_key_for, Db, SecretStore};
 
 #[derive(Clone, PartialEq, Deserialize)]
 pub struct SettingsInput {
@@ -97,6 +97,51 @@ impl fmt::Debug for AppSettings {
 
 impl Db {
     pub async fn upsert_settings(&self, input: SettingsInput) -> AppResult<()> {
+        let secret_store = self.secret_store();
+        self.upsert_settings_with_secret_key(
+            input,
+            secret_store.as_ref(),
+            controller_settings_secret_key,
+        )
+        .await
+    }
+
+    pub async fn upsert_settings_with_secrets(
+        &self,
+        input: SettingsInput,
+        secret_store: &dyn SecretStore,
+    ) -> AppResult<()> {
+        self.upsert_settings_with_secret_key(input, secret_store, controller_settings_secret_key)
+            .await
+    }
+
+    async fn upsert_settings_with_secret_key(
+        &self,
+        input: SettingsInput,
+        secret_store: &dyn SecretStore,
+        secret_key: fn(&str) -> String,
+    ) -> AppResult<()> {
+        persist_input_secret(
+            secret_store,
+            &secret_key("github_client_secret"),
+            input.github_client_secret.as_deref(),
+        )?;
+        persist_input_secret(
+            secret_store,
+            &secret_key("github_token"),
+            input.github_token.as_deref(),
+        )?;
+        persist_input_secret(
+            secret_store,
+            &secret_key("chat_api_key"),
+            input.chat_api_key.as_deref(),
+        )?;
+        persist_input_secret(
+            secret_store,
+            &secret_key("embedding_api_key"),
+            input.embedding_api_key.as_deref(),
+        )?;
+
         sqlx::query(
             r#"INSERT INTO app_settings (
                 id, github_client_id, github_client_secret, github_token, active_account_id, chat_provider, chat_base_url, chat_api_key, chat_model,
@@ -122,17 +167,17 @@ impl Db {
                 input_price_per_million = excluded.input_price_per_million,
                 output_price_per_million = excluded.output_price_per_million"#,
         )
-        .bind(input.github_client_id)
-        .bind(input.github_client_secret)
-        .bind(input.github_token)
+            .bind(input.github_client_id)
+        .bind(None::<String>)
+        .bind(None::<String>)
         .bind(input.active_account_id)
         .bind(input.chat_provider)
         .bind(input.chat_base_url)
-        .bind(input.chat_api_key)
+        .bind(None::<String>)
         .bind(input.chat_model)
         .bind(input.embedding_provider)
         .bind(input.embedding_base_url)
-        .bind(input.embedding_api_key)
+        .bind(None::<String>)
         .bind(input.embedding_model)
         .bind(input.active_embedding_provider)
         .bind(input.active_embedding_model)
@@ -146,6 +191,24 @@ impl Db {
     }
 
     pub async fn get_settings(&self) -> AppResult<Option<AppSettings>> {
+        let secret_store = self.secret_store();
+        self.get_settings_with_secret_key(secret_store.as_ref(), controller_settings_secret_key)
+            .await
+    }
+
+    pub async fn get_settings_with_secrets(
+        &self,
+        secret_store: &dyn SecretStore,
+    ) -> AppResult<Option<AppSettings>> {
+        self.get_settings_with_secret_key(secret_store, controller_settings_secret_key)
+            .await
+    }
+
+    async fn get_settings_with_secret_key(
+        &self,
+        secret_store: &dyn SecretStore,
+        secret_key: fn(&str) -> String,
+    ) -> AppResult<Option<AppSettings>> {
         let row = sqlx::query_as::<
             _,
             (
@@ -200,7 +263,12 @@ impl Db {
             return Ok(None);
         };
 
-        Ok(Some(AppSettings {
+        let has_plaintext_secret = github_client_secret.is_some()
+            || github_token.is_some()
+            || chat_api_key.is_some()
+            || embedding_api_key.is_some();
+
+        let mut settings = AppSettings {
             github_client_id,
             github_client_secret,
             github_token,
@@ -217,7 +285,34 @@ impl Db {
             active_embedding_model,
             input_price_per_million,
             output_price_per_million,
-        }))
+        };
+
+        migrate_and_hydrate_secret(
+            secret_store,
+            &secret_key("github_client_secret"),
+            &mut settings.github_client_secret,
+        )?;
+        migrate_and_hydrate_secret(
+            secret_store,
+            &secret_key("github_token"),
+            &mut settings.github_token,
+        )?;
+        migrate_and_hydrate_secret(
+            secret_store,
+            &secret_key("chat_api_key"),
+            &mut settings.chat_api_key,
+        )?;
+        migrate_and_hydrate_secret(
+            secret_store,
+            &secret_key("embedding_api_key"),
+            &mut settings.embedding_api_key,
+        )?;
+
+        if has_plaintext_secret {
+            self.clear_settings_plaintext_secrets().await?;
+        }
+
+        Ok(Some(settings))
     }
 
     pub async fn clear_user_profile_settings(&self) -> AppResult<()> {
@@ -246,6 +341,17 @@ impl Db {
         Ok(())
     }
 
+    pub async fn clear_user_profile_settings_with_secrets(
+        &self,
+        secret_store: &dyn SecretStore,
+    ) -> AppResult<()> {
+        self.clear_user_profile_settings().await?;
+        secret_store.delete_secret(&controller_settings_secret_key("github_token"))?;
+        secret_store.delete_secret(&controller_settings_secret_key("chat_api_key"))?;
+        secret_store.delete_secret(&controller_settings_secret_key("embedding_api_key"))?;
+        Ok(())
+    }
+
     pub async fn set_active_embedding_model(&self, provider: &str, model: &str) -> AppResult<()> {
         sqlx::query(
             r#"INSERT INTO app_settings (
@@ -265,4 +371,51 @@ impl Db {
 
         Ok(())
     }
+
+    async fn clear_settings_plaintext_secrets(&self) -> AppResult<()> {
+        sqlx::query(
+            r#"UPDATE app_settings
+            SET github_client_secret = NULL,
+                github_token = NULL,
+                chat_api_key = NULL,
+                embedding_api_key = NULL
+            WHERE id = 1"#,
+        )
+        .execute(self.pool())
+        .await
+        .map_err(|err| AppError::Storage(format!("clear plaintext settings secrets: {err}")))?;
+
+        Ok(())
+    }
+}
+
+fn controller_settings_secret_key(kind: &str) -> String {
+    secret_key_for(None, kind)
+}
+
+fn persist_input_secret(
+    secret_store: &dyn SecretStore,
+    key: &str,
+    value: Option<&str>,
+) -> AppResult<()> {
+    match value.map(str::trim).filter(|value| !value.is_empty()) {
+        Some(value) => secret_store.set_secret(key, value),
+        None => secret_store.delete_secret(key),
+    }
+}
+
+fn migrate_and_hydrate_secret(
+    secret_store: &dyn SecretStore,
+    key: &str,
+    value: &mut Option<String>,
+) -> AppResult<()> {
+    if let Some(plaintext) = value
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        secret_store.set_secret(key, plaintext)?;
+    }
+    *value = secret_store.get_secret(key)?;
+    Ok(())
 }

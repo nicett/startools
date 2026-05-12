@@ -119,7 +119,11 @@ async fn append_embedding_index_item(
     db: &Db,
     items: &mut Vec<ActivityItemPayload>,
 ) -> AppResult<()> {
-    let Some(settings) = state.controller_db.get_settings().await? else {
+    let Some(settings) = state
+        .controller_db
+        .get_settings_with_secrets(state.secret_store.as_ref())
+        .await?
+    else {
         return Ok(());
     };
     let Some(provider) = settings
@@ -293,7 +297,11 @@ async fn embedding_summary_for_state(
     db: &Db,
     items: &[ActivityItemPayload],
 ) -> AppResult<Option<ActivityEmbeddingSummaryPayload>> {
-    let Some(settings) = state.controller_db.get_settings().await? else {
+    let Some(settings) = state
+        .controller_db
+        .get_settings_with_secrets(state.secret_store.as_ref())
+        .await?
+    else {
         return Ok(None);
     };
     let desired_provider = settings

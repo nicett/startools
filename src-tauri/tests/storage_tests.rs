@@ -5,6 +5,7 @@ use sqlx::{
     Row,
 };
 use startools_lib::storage::repositories::RepositoryListInput;
+use startools_lib::storage::secrets::{account_secret_key, controller_secret_key, SecretKind};
 use startools_lib::storage::{AppSettings, Db, RepositoryInput, SettingsInput, UsageInput};
 
 fn remove_sqlite_file_set(path: &std::path::Path) {
@@ -161,6 +162,138 @@ async fn settings_round_trip_stores_local_plaintext_credentials() {
     assert_eq!(
         settings.active_embedding_model.as_deref(),
         Some("intfloat/multilingual-e5-base")
+    );
+}
+
+#[test]
+fn secret_store_keys_are_scoped_by_account_and_kind() {
+    assert_eq!(
+        controller_secret_key(SecretKind::GithubToken),
+        "startools:controller:github_token"
+    );
+    assert_eq!(
+        account_secret_key(42, SecretKind::GithubToken),
+        "startools:account:42:github_token"
+    );
+    assert_ne!(
+        controller_secret_key(SecretKind::GithubToken),
+        account_secret_key(42, SecretKind::GithubToken)
+    );
+    assert_ne!(
+        account_secret_key(42, SecretKind::GithubToken),
+        account_secret_key(7, SecretKind::GithubToken)
+    );
+    assert_ne!(
+        controller_secret_key(SecretKind::ChatApiKey),
+        controller_secret_key(SecretKind::EmbeddingApiKey)
+    );
+}
+
+#[tokio::test]
+async fn settings_secret_migration_clears_sqlite_plaintext_and_hydrates_returned_settings() {
+    let db = Db::in_memory().await.unwrap();
+    sqlx::query(
+        r#"INSERT INTO app_settings (
+            id, github_client_id, github_client_secret, github_token, chat_api_key, embedding_api_key
+        ) VALUES (1, 'Iv1.local', 'ghs_plain', 'gho_plain', 'sk_plain', 'emb_plain')"#,
+    )
+    .execute(db.pool())
+    .await
+    .unwrap();
+
+    let settings = db.get_settings().await.unwrap().unwrap();
+
+    assert_eq!(settings.github_client_secret.as_deref(), Some("ghs_plain"));
+    assert_eq!(settings.github_token.as_deref(), Some("gho_plain"));
+    assert_eq!(settings.chat_api_key.as_deref(), Some("sk_plain"));
+    assert_eq!(settings.embedding_api_key.as_deref(), Some("emb_plain"));
+
+    let sqlite_plaintext: (Option<String>, Option<String>, Option<String>, Option<String>) =
+        sqlx::query_as(
+            "SELECT github_client_secret, github_token, chat_api_key, embedding_api_key FROM app_settings WHERE id = 1",
+        )
+        .fetch_one(db.pool())
+        .await
+        .unwrap();
+    assert_eq!(sqlite_plaintext, (None, None, None, None));
+
+    let store = db.secret_store();
+    assert_eq!(
+        store
+            .get(&controller_secret_key(SecretKind::GithubClientSecret))
+            .unwrap()
+            .as_deref(),
+        Some("ghs_plain")
+    );
+    assert_eq!(
+        store
+            .get(&controller_secret_key(SecretKind::GithubToken))
+            .unwrap()
+            .as_deref(),
+        Some("gho_plain")
+    );
+}
+
+#[tokio::test]
+async fn clearing_optional_settings_deletes_secret_values() {
+    let db = Db::in_memory().await.unwrap();
+    db.upsert_settings(SettingsInput {
+        github_client_id: Some("Iv1.local".to_string()),
+        github_client_secret: Some("ghs_local".to_string()),
+        github_token: Some("gho_local".to_string()),
+        active_account_id: None,
+        chat_provider: Some("openai-compatible".to_string()),
+        chat_base_url: Some("https://api.example.test/v1".to_string()),
+        chat_api_key: Some("sk-local".to_string()),
+        chat_model: Some("gpt-test".to_string()),
+        embedding_provider: Some("openai-compatible".to_string()),
+        embedding_base_url: Some("https://api.example.test/v1".to_string()),
+        embedding_api_key: Some("emb-local".to_string()),
+        embedding_model: Some("text-embedding-test".to_string()),
+        active_embedding_provider: None,
+        active_embedding_model: None,
+        input_price_per_million: None,
+        output_price_per_million: None,
+    })
+    .await
+    .unwrap();
+
+    db.upsert_settings(SettingsInput {
+        github_client_id: Some("Iv1.local".to_string()),
+        github_client_secret: Some("ghs_local".to_string()),
+        github_token: Some("gho_local".to_string()),
+        active_account_id: None,
+        chat_provider: Some("openai-compatible".to_string()),
+        chat_base_url: Some("https://api.example.test/v1".to_string()),
+        chat_api_key: None,
+        chat_model: Some("gpt-test".to_string()),
+        embedding_provider: Some("openai-compatible".to_string()),
+        embedding_base_url: Some("https://api.example.test/v1".to_string()),
+        embedding_api_key: None,
+        embedding_model: Some("text-embedding-test".to_string()),
+        active_embedding_provider: None,
+        active_embedding_model: None,
+        input_price_per_million: None,
+        output_price_per_million: None,
+    })
+    .await
+    .unwrap();
+
+    let settings = db.get_settings().await.unwrap().unwrap();
+    assert_eq!(settings.chat_api_key, None);
+    assert_eq!(settings.embedding_api_key, None);
+    let store = db.secret_store();
+    assert_eq!(
+        store
+            .get(&controller_secret_key(SecretKind::ChatApiKey))
+            .unwrap(),
+        None
+    );
+    assert_eq!(
+        store
+            .get(&controller_secret_key(SecretKind::EmbeddingApiKey))
+            .unwrap(),
+        None
     );
 }
 

@@ -84,7 +84,10 @@ async fn run_repository_analysis_worker(state: AppState) -> AppResult<()> {
             continue;
         };
 
-        let settings = state.controller_db.get_settings().await?;
+        let settings = state
+            .controller_db
+            .get_settings_with_secrets(state.secret_store.as_ref())
+            .await?;
         let analyzer = configured_analyzer(settings.as_ref())?;
         let analyzer = analyzer.as_ref().map(|value| value as &dyn RepoAnalyzer);
 
@@ -117,7 +120,10 @@ async fn run_vector_index_worker(state: AppState) -> AppResult<()> {
             continue;
         };
 
-        let settings = state.controller_db.get_settings().await?;
+        let settings = state
+            .controller_db
+            .get_settings_with_secrets(state.secret_store.as_ref())
+            .await?;
         let Some((embedding_provider, embedding_model)) =
             embedding_key_from_settings(settings.as_ref())
         else {
