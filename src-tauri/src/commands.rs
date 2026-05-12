@@ -63,10 +63,13 @@ use crate::tasks::repository_analysis_job::{
 };
 
 const JOB_WORKER_STALE_AFTER_SECONDS: i64 = 300;
-const GITHUB_CALLBACK_ADDR: &str = "127.0.0.1:38081";
-const GITHUB_CALLBACK_URL: &str = "http://127.0.0.1:38081/github/oauth/callback";
+const GITHUB_CALLBACK_HOST: &str = "127.0.0.1";
 const GITHUB_CALLBACK_PATH: &str = "/github/oauth/callback";
 const GITHUB_LOGIN_TIMEOUT_SECS: u64 = 300;
+
+fn github_callback_url_for_port(port: u16) -> String {
+    format!("http://{GITHUB_CALLBACK_HOST}:{port}{GITHUB_CALLBACK_PATH}")
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct EmbeddedGitHubOAuthConfig {
@@ -2726,17 +2729,25 @@ async fn github_login_payload(app: &AppHandle, state: &AppState) -> AppResult<Gi
             || AppError::Config("GitHub sign-in is unavailable in this build".to_string()),
         )?;
 
-    let oauth_client =
-        GitHubOAuthClient::new(client_id, client_secret, GITHUB_CALLBACK_URL.to_string());
-    let session = create_login_session();
-    let authorize_url = oauth_client.authorize_url(&session.state, &session.code_challenge)?;
-    let listener = TcpListener::bind(GITHUB_CALLBACK_ADDR)
+    let listener = TcpListener::bind((GITHUB_CALLBACK_HOST, 0))
         .await
         .map_err(|err| {
             AppError::Config(format!(
-                "GitHub OAuth callback port 38081 is unavailable: {err}"
+                "GitHub OAuth callback listener is unavailable: {err}"
             ))
         })?;
+    let callback_port = listener
+        .local_addr()
+        .map_err(|err| {
+            AppError::Config(format!(
+                "GitHub OAuth callback listener address was unavailable: {err}"
+            ))
+        })?
+        .port();
+    let callback_url = github_callback_url_for_port(callback_port);
+    let oauth_client = GitHubOAuthClient::new(client_id, client_secret, callback_url);
+    let session = create_login_session();
+    let authorize_url = oauth_client.authorize_url(&session.state, &session.code_challenge)?;
 
     app.opener()
         .open_url(authorize_url.as_str(), None::<&str>)
@@ -2879,7 +2890,7 @@ async fn accept_github_callback(
         ));
     }
 
-    let url = Url::parse(&format!("http://127.0.0.1{target}"))
+    let url = Url::parse(&format!("http://{GITHUB_CALLBACK_HOST}{target}"))
         .map_err(|err| AppError::GitHub(format!("GitHub callback URL was invalid: {err}")))?;
     if url.path() != GITHUB_CALLBACK_PATH {
         return Err(AppError::GitHub(
@@ -3273,7 +3284,7 @@ pub async fn run_ai_finder(
 #[cfg(test)]
 mod tests {
     use super::{
-        callback_locale, github_callback_html, load_settings_payload,
+        callback_locale, github_callback_html, github_callback_url_for_port, load_settings_payload,
         load_settings_payload_for_state, merge_settings, merge_settings_patch, non_empty,
         request_sync_payload, resolve_github_oauth_credentials, sanitize_command_error,
         sanitize_purge_command_error, EmbeddedGitHubOAuthConfig, SettingsPatchInput,
@@ -3584,6 +3595,21 @@ mod tests {
     fn callback_locale_maps_all_zh_variants_to_simplified_chinese() {
         assert_eq!(callback_locale(Some("zh-HK,zh;q=0.9")), "zh-CN");
         assert_eq!(callback_locale(Some("zh-TW")), "zh-CN");
+    }
+
+    #[test]
+    fn github_callback_url_uses_bound_listener_port() {
+        assert_eq!(
+            github_callback_url_for_port(49152),
+            "http://127.0.0.1:49152/github/oauth/callback"
+        );
+    }
+
+    #[test]
+    fn commands_oauth_startup_does_not_use_fixed_callback_port() {
+        let source = include_str!("commands.rs");
+        assert!(!source.contains(&format!("{}{}", "GITHUB_CALLBACK_", "ADDR")));
+        assert!(!source.contains(&format!("{}{}", ":38", "081")));
     }
 
     #[test]
