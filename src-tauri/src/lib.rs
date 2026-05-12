@@ -24,8 +24,34 @@ use storage::AppSettings;
 use tasks::runner::{spawn_repository_analysis_worker, spawn_vector_index_worker};
 use tauri::Manager;
 
-const BOOTSTRAP_ACCOUNT_GITHUB_USER_ID: i64 = 1000001;
-const BOOTSTRAP_ACCOUNT_GITHUB_LOGIN: &str = "nicett";
+#[cfg(any(debug_assertions, test))]
+fn parse_bootstrap_account_config(
+    user_id: Option<String>,
+    login: Option<String>,
+) -> Option<(i64, String)> {
+    let user_id = user_id?.parse::<i64>().ok()?;
+    if user_id <= 0 {
+        return None;
+    }
+    let login = login?;
+    if login.trim().is_empty() {
+        return None;
+    }
+    Some((user_id, login))
+}
+
+#[cfg(debug_assertions)]
+fn bootstrap_account_config_from_env() -> Option<(i64, String)> {
+    parse_bootstrap_account_config(
+        std::env::var("STARTOOLS_BOOTSTRAP_GITHUB_USER_ID").ok(),
+        std::env::var("STARTOOLS_BOOTSTRAP_GITHUB_LOGIN").ok(),
+    )
+}
+
+#[cfg(not(debug_assertions))]
+fn bootstrap_account_config_from_env() -> Option<(i64, String)> {
+    None
+}
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -40,21 +66,24 @@ pub fn run() {
             ))
             .map_err(|err| -> Box<dyn std::error::Error> { Box::new(err) })?;
 
-            let bootstrap_paths = storage::account_bootstrap::bootstrap_account_storage(
-                &app_data_dir,
-                BOOTSTRAP_ACCOUNT_GITHUB_USER_ID,
-                BOOTSTRAP_ACCOUNT_GITHUB_LOGIN,
-            )
-            .map_err(|err| -> Box<dyn std::error::Error> { Box::new(err) })?;
-            tauri::async_runtime::block_on(
-                storage::account_bootstrap::seed_controller_from_account_storage_if_needed(
-                    &controller_db,
-                    &bootstrap_paths.account_sqlite_path,
-                    BOOTSTRAP_ACCOUNT_GITHUB_USER_ID,
-                    BOOTSTRAP_ACCOUNT_GITHUB_LOGIN,
-                ),
-            )
-            .map_err(|err| -> Box<dyn std::error::Error> { Box::new(err) })?;
+            if let Some((bootstrap_user_id, bootstrap_login)) = bootstrap_account_config_from_env()
+            {
+                let bootstrap_paths = storage::account_bootstrap::bootstrap_account_storage(
+                    &app_data_dir,
+                    bootstrap_user_id,
+                    &bootstrap_login,
+                )
+                .map_err(|err| -> Box<dyn std::error::Error> { Box::new(err) })?;
+                tauri::async_runtime::block_on(
+                    storage::account_bootstrap::seed_controller_from_account_storage_if_needed(
+                        &controller_db,
+                        &bootstrap_paths.account_sqlite_path,
+                        bootstrap_user_id,
+                        &bootstrap_login,
+                    ),
+                )
+                .map_err(|err| -> Box<dyn std::error::Error> { Box::new(err) })?;
+            }
 
             let mounted_account = tauri::async_runtime::block_on(async {
                 let current_account = controller_db.current_account().await?;
@@ -225,7 +254,7 @@ fn non_empty(value: Option<&str>) -> Option<&str> {
 
 #[cfg(test)]
 mod tests {
-    use super::settings_ready_for_repository_work;
+    use super::{parse_bootstrap_account_config, settings_ready_for_repository_work};
     use crate::storage::AppSettings;
 
     fn invoke_handler_source() -> &'static str {
@@ -246,6 +275,73 @@ mod tests {
         assert!(
             invoke_handler_source().contains("commands::purge_current_account_and_sign_out"),
             "purge_current_account_and_sign_out must be registered with Tauri"
+        );
+    }
+
+    #[test]
+    fn production_startup_does_not_embed_author_bootstrap_identity() {
+        let source = include_str!("lib.rs");
+        let hardcoded_login = [
+            "BOOTSTRAP_ACCOUNT_GITHUB_LOGIN",
+            ": &str = ",
+            "\"nice",
+            "tt\"",
+        ]
+        .concat();
+        assert!(!source.contains(&hardcoded_login));
+        assert!(!source.contains(&["11_865", "_868"].concat()));
+        assert!(!source.contains(&["11865", "868"].concat()));
+        assert!(!source.contains(&["nice", "tt"].concat()));
+    }
+
+    #[test]
+    fn bootstrap_account_config_parses_valid_env_values() {
+        assert_eq!(
+            parse_bootstrap_account_config(Some("42".to_string()), Some("octocat".to_string())),
+            Some((42, "octocat".to_string()))
+        );
+    }
+
+    #[test]
+    fn bootstrap_account_config_skips_missing_values() {
+        assert_eq!(
+            parse_bootstrap_account_config(None, Some("octocat".to_string())),
+            None
+        );
+        assert_eq!(
+            parse_bootstrap_account_config(Some("42".to_string()), None),
+            None
+        );
+    }
+
+    #[test]
+    fn bootstrap_account_config_skips_invalid_user_id() {
+        assert_eq!(
+            parse_bootstrap_account_config(
+                Some("not-an-id".to_string()),
+                Some("octocat".to_string())
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn bootstrap_account_config_skips_non_positive_user_id() {
+        assert_eq!(
+            parse_bootstrap_account_config(Some("0".to_string()), Some("octocat".to_string())),
+            None
+        );
+        assert_eq!(
+            parse_bootstrap_account_config(Some("-42".to_string()), Some("octocat".to_string())),
+            None
+        );
+    }
+
+    #[test]
+    fn bootstrap_account_config_skips_blank_login() {
+        assert_eq!(
+            parse_bootstrap_account_config(Some("42".to_string()), Some("   ".to_string())),
+            None
         );
     }
 
