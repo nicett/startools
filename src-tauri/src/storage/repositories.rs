@@ -12,7 +12,11 @@ use std::{
 use serde::{Deserialize, Serialize};
 use sqlx::QueryBuilder;
 
-use super::{usage::insert_usage_with_connection, Db, UsageInput};
+use super::{
+    secrets::{account_secret_key, SecretKind},
+    usage::insert_usage_with_connection,
+    Db, UsageInput,
+};
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct RepositoryInput {
@@ -264,7 +268,7 @@ impl Db {
     }
 
     pub async fn upsert_account(&self, github_login: &str, github_token: &str) -> AppResult<i64> {
-        if accounts_use_stable_identity(self.pool()).await? {
+        let account_id = if accounts_use_stable_identity(self.pool()).await? {
             let existing = sqlx::query_as::<_, (Option<i64>, String)>(
                 r#"SELECT github_user_id, github_login
                 FROM accounts
@@ -276,22 +280,19 @@ impl Db {
             .map_err(|err| AppError::Storage(format!("load account identity by login: {err}")))?;
 
             if let Some((Some(github_user_id), _)) = existing {
-                return upsert_account_identity_stable(
-                    self.pool(),
-                    github_user_id,
-                    github_login,
-                    github_token,
-                    None,
-                )
-                .await;
+                upsert_account_identity_stable(self.pool(), github_user_id, github_login, None)
+                    .await?
+            } else if existing.is_some() {
+                upsert_account_legacy(self.pool(), github_login).await?
+            } else {
+                upsert_account_legacy(self.pool(), github_login).await?
             }
+        } else {
+            upsert_account_legacy(self.pool(), github_login).await?
+        };
 
-            if existing.is_some() {
-                return upsert_account_legacy(self.pool(), github_login, github_token).await;
-            };
-        }
-
-        upsert_account_legacy(self.pool(), github_login, github_token).await
+        self.store_account_github_token(account_id, github_token)?;
+        Ok(account_id)
     }
 
     pub async fn upsert_account_identity(
@@ -311,18 +312,20 @@ impl Db {
         github_token: &str,
         adopt_account_id: Option<i64>,
     ) -> AppResult<i64> {
-        if !accounts_use_stable_identity(self.pool()).await? {
-            return upsert_account_legacy(self.pool(), github_login, github_token).await;
-        }
+        let account_id = if accounts_use_stable_identity(self.pool()).await? {
+            upsert_account_identity_stable(
+                self.pool(),
+                github_user_id,
+                github_login,
+                adopt_account_id,
+            )
+            .await?
+        } else {
+            upsert_account_legacy(self.pool(), github_login).await?
+        };
 
-        upsert_account_identity_stable(
-            self.pool(),
-            github_user_id,
-            github_login,
-            github_token,
-            adopt_account_id,
-        )
-        .await
+        self.store_account_github_token(account_id, github_token)?;
+        Ok(account_id)
     }
 
     pub async fn account_by_github_user_id(
@@ -358,11 +361,7 @@ impl Db {
     }
 
     pub async fn current_account(&self) -> AppResult<Option<AccountRow>> {
-        let Some(active_account_id) = self
-            .get_settings()
-            .await?
-            .and_then(|settings| settings.active_account_id)
-        else {
+        let Some(active_account_id) = self.active_account_id().await? else {
             return Ok(None);
         };
 
@@ -426,12 +425,21 @@ impl Db {
         }
     }
 
+    async fn active_account_id(&self) -> AppResult<Option<i64>> {
+        sqlx::query_scalar("SELECT active_account_id FROM app_settings WHERE id = 1")
+            .fetch_optional(self.pool())
+            .await
+            .map_err(|err| AppError::Storage(format!("load active account id: {err}")))
+    }
+
     pub async fn delete_account_by_id(&self, account_id: i64) -> AppResult<()> {
         sqlx::query("DELETE FROM accounts WHERE id = ?1")
             .bind(account_id)
             .execute(self.pool())
             .await
             .map_err(|err| AppError::Storage(format!("delete account {account_id}: {err}")))?;
+        self.secret_store()
+            .delete_secret(&account_token_secret_key(account_id))?;
 
         Ok(())
     }
@@ -449,7 +457,42 @@ impl Db {
             AppError::Storage(format!("load GitHub token for account {account_id}: {err}"))
         })?;
 
-        Ok(row.map(|(token,)| token))
+        let Some((stored_token,)) = row else {
+            return Ok(None);
+        };
+
+        if let Some(token) = non_empty_secret(&stored_token) {
+            self.store_account_github_token(account_id, token)?;
+            self.clear_account_plaintext_github_token(account_id)
+                .await?;
+            return Ok(Some(token.to_string()));
+        }
+
+        self.secret_store()
+            .get_secret(&account_token_secret_key(account_id))
+    }
+
+    fn store_account_github_token(&self, account_id: i64, github_token: &str) -> AppResult<()> {
+        match non_empty_secret(github_token) {
+            Some(token) => self
+                .secret_store()
+                .set_secret(&account_token_secret_key(account_id), token),
+            None => self
+                .secret_store()
+                .delete_secret(&account_token_secret_key(account_id)),
+        }
+    }
+
+    async fn clear_account_plaintext_github_token(&self, account_id: i64) -> AppResult<()> {
+        sqlx::query("UPDATE accounts SET github_token = '' WHERE id = ?1")
+            .bind(account_id)
+            .execute(self.pool())
+            .await
+            .map_err(|err| {
+                AppError::Storage(format!("clear account {account_id} plaintext token: {err}"))
+            })?;
+
+        Ok(())
     }
 
     pub async fn mark_account_synced(&self, account_id: i64) -> AppResult<()> {
@@ -1625,11 +1668,7 @@ async fn accounts_use_stable_identity(pool: &sqlx::SqlitePool) -> AppResult<bool
     Ok(has_github_user_id && has_storage_key)
 }
 
-async fn upsert_account_legacy(
-    pool: &sqlx::SqlitePool,
-    github_login: &str,
-    github_token: &str,
-) -> AppResult<i64> {
+async fn upsert_account_legacy(pool: &sqlx::SqlitePool, github_login: &str) -> AppResult<i64> {
     sqlx::query(
         r#"INSERT INTO accounts (github_login, github_token)
         VALUES (?1, ?2)
@@ -1638,7 +1677,7 @@ async fn upsert_account_legacy(
             updated_at = CURRENT_TIMESTAMP"#,
     )
     .bind(github_login)
-    .bind(github_token)
+    .bind("")
     .execute(pool)
     .await
     .map_err(|err| AppError::Storage(err.to_string()))?;
@@ -1656,7 +1695,6 @@ async fn upsert_account_identity_stable(
     pool: &sqlx::SqlitePool,
     github_user_id: i64,
     github_login: &str,
-    github_token: &str,
     adopt_account_id: Option<i64>,
 ) -> AppResult<i64> {
     let storage_key = github_user_id.to_string();
@@ -1675,7 +1713,7 @@ async fn upsert_account_identity_stable(
         .bind(github_user_id)
         .bind(&storage_key)
         .bind(github_login)
-        .bind(github_token)
+        .bind("")
         .bind(adopt_account_id)
         .execute(pool)
         .await
@@ -1706,7 +1744,7 @@ async fn upsert_account_identity_stable(
     .bind(github_user_id)
     .bind(&storage_key)
     .bind(github_login)
-    .bind(github_token)
+    .bind("")
     .execute(pool)
     .await
     .map_err(|err| AppError::Storage(format!("adopt legacy account identity row: {err}")))?;
@@ -1734,7 +1772,7 @@ async fn upsert_account_identity_stable(
     .bind(github_user_id)
     .bind(&storage_key)
     .bind(github_login)
-    .bind(github_token)
+    .bind("")
     .execute(pool)
     .await
     .map_err(|err| AppError::Storage(err.to_string()))?;
@@ -1746,4 +1784,17 @@ async fn upsert_account_identity_stable(
         .map_err(|err| AppError::Storage(err.to_string()))?;
 
     Ok(id)
+}
+
+fn account_token_secret_key(account_id: i64) -> String {
+    account_secret_key(account_id, SecretKind::GithubToken)
+}
+
+fn non_empty_secret(value: &str) -> Option<&str> {
+    let trimmed = value.trim();
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(trimmed)
+    }
 }

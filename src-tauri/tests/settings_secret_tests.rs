@@ -1,4 +1,6 @@
-use startools_lib::storage::secrets::{secret_key_for, InMemorySecretStore, SecretStore};
+use startools_lib::storage::secrets::{
+    account_secret_key, secret_key_for, InMemorySecretStore, SecretKind, SecretStore,
+};
 use startools_lib::storage::{Db, SettingsInput};
 
 #[test]
@@ -137,5 +139,112 @@ async fn settings_secret_clear_deletes_secret_store_values() {
             .get_secret(&secret_key_for(None, "embedding_api_key"))
             .unwrap(),
         None
+    );
+}
+
+#[tokio::test]
+async fn github_token_for_account_migrates_plaintext_and_hydrates_secret() {
+    let db = Db::controller_in_memory().await.unwrap();
+    sqlx::query(
+        r#"INSERT INTO accounts (id, github_user_id, storage_key, github_login, github_token)
+        VALUES (7, 700, '700', 'octo', 'gho_plain')"#,
+    )
+    .execute(db.pool())
+    .await
+    .unwrap();
+
+    assert_eq!(
+        db.github_token_for_account(7).await.unwrap().as_deref(),
+        Some("gho_plain")
+    );
+
+    let sqlite_token: String = sqlx::query_scalar("SELECT github_token FROM accounts WHERE id = 7")
+        .fetch_one(db.pool())
+        .await
+        .unwrap();
+    assert_eq!(sqlite_token, "");
+
+    assert_eq!(
+        db.secret_store()
+            .get_secret(&account_secret_key(7, SecretKind::GithubToken))
+            .unwrap()
+            .as_deref(),
+        Some("gho_plain")
+    );
+    assert_eq!(
+        db.github_token_for_account(7).await.unwrap().as_deref(),
+        Some("gho_plain")
+    );
+}
+
+#[tokio::test]
+async fn account_upsert_stores_github_token_outside_sqlite() {
+    let db = Db::controller_in_memory().await.unwrap();
+    let account_id = db
+        .upsert_account_identity(701, "monalisa", "gho_new")
+        .await
+        .unwrap();
+
+    let sqlite_token: String =
+        sqlx::query_scalar("SELECT github_token FROM accounts WHERE id = ?1")
+            .bind(account_id)
+            .fetch_one(db.pool())
+            .await
+            .unwrap();
+    assert_eq!(sqlite_token, "");
+
+    assert_eq!(
+        db.secret_store()
+            .get_secret(&account_secret_key(account_id, SecretKind::GithubToken))
+            .unwrap()
+            .as_deref(),
+        Some("gho_new")
+    );
+    assert_eq!(
+        db.github_token_for_account(account_id)
+            .await
+            .unwrap()
+            .as_deref(),
+        Some("gho_new")
+    );
+}
+
+#[tokio::test]
+async fn current_account_does_not_migrate_settings_plaintext_secrets() {
+    let db = Db::controller_in_memory().await.unwrap();
+    sqlx::query(
+        r#"INSERT INTO accounts (id, github_user_id, storage_key, github_login, github_token)
+        VALUES (7, 700, '700', 'octo', '')"#,
+    )
+    .execute(db.pool())
+    .await
+    .unwrap();
+    sqlx::query(
+        r#"INSERT INTO app_settings (
+            id, active_account_id, github_client_secret, github_token, chat_api_key, embedding_api_key
+        ) VALUES (1, 7, 'ghs_plain', 'gho_plain', 'sk_plain', 'emb_plain')"#,
+    )
+    .execute(db.pool())
+    .await
+    .unwrap();
+
+    let account = db.current_account().await.unwrap().unwrap();
+    assert_eq!(account.id, 7);
+
+    let sqlite_plaintext: (Option<String>, Option<String>, Option<String>, Option<String>) =
+        sqlx::query_as(
+            "SELECT github_client_secret, github_token, chat_api_key, embedding_api_key FROM app_settings WHERE id = 1",
+        )
+        .fetch_one(db.pool())
+        .await
+        .unwrap();
+    assert_eq!(
+        sqlite_plaintext,
+        (
+            Some("ghs_plain".to_string()),
+            Some("gho_plain".to_string()),
+            Some("sk_plain".to_string()),
+            Some("emb_plain".to_string())
+        )
     );
 }
