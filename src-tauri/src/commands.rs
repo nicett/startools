@@ -113,6 +113,46 @@ pub struct SettingsPayload {
     pub embedding_search: EmbeddingSearchPayload,
 }
 
+#[derive(Clone, Default, Deserialize)]
+pub struct SettingsPatchInput {
+    #[serde(default, deserialize_with = "deserialize_optional_patch")]
+    pub github_client_id: Option<Option<String>>,
+    #[serde(default, deserialize_with = "deserialize_optional_patch")]
+    pub github_client_secret: Option<Option<String>>,
+    #[serde(default, deserialize_with = "deserialize_optional_patch")]
+    pub github_token: Option<Option<String>>,
+    #[serde(default, deserialize_with = "deserialize_optional_patch")]
+    pub active_account_id: Option<Option<i64>>,
+    #[serde(default, deserialize_with = "deserialize_optional_patch")]
+    pub chat_provider: Option<Option<String>>,
+    #[serde(default, deserialize_with = "deserialize_optional_patch")]
+    pub chat_base_url: Option<Option<String>>,
+    #[serde(default, deserialize_with = "deserialize_optional_patch")]
+    pub chat_api_key: Option<Option<String>>,
+    #[serde(default, deserialize_with = "deserialize_optional_patch")]
+    pub chat_model: Option<Option<String>>,
+    #[serde(default, deserialize_with = "deserialize_optional_patch")]
+    pub embedding_provider: Option<Option<String>>,
+    #[serde(default, deserialize_with = "deserialize_optional_patch")]
+    pub embedding_base_url: Option<Option<String>>,
+    #[serde(default, deserialize_with = "deserialize_optional_patch")]
+    pub embedding_api_key: Option<Option<String>>,
+    #[serde(default, deserialize_with = "deserialize_optional_patch")]
+    pub embedding_model: Option<Option<String>>,
+    #[serde(default, deserialize_with = "deserialize_optional_patch")]
+    pub input_price_per_million: Option<Option<f64>>,
+    #[serde(default, deserialize_with = "deserialize_optional_patch")]
+    pub output_price_per_million: Option<Option<f64>>,
+}
+
+fn deserialize_optional_patch<'de, D, T>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: serde::Deserialize<'de>,
+{
+    Option::<T>::deserialize(deserializer).map(Some)
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct VectorIndexPayload {
     pub status: String,
@@ -1659,10 +1699,27 @@ pub async fn save_settings_payload_for_state(
     state: &AppState,
     input: SettingsInput,
 ) -> AppResult<SettingsPayload> {
-    let (sqlite_db_path, vector_db_path) = mounted_storage_paths(state);
-    let local_embedding_data_dir = state.local_embedding_data_dir();
     let previous = state.controller_db.get_settings().await?;
     let merged = normalize_settings_for_persist(merge_settings(previous.clone(), input));
+    save_merged_settings_payload_for_state(state, previous, merged).await
+}
+
+pub async fn save_settings_patch_payload_for_state(
+    state: &AppState,
+    input: SettingsPatchInput,
+) -> AppResult<SettingsPayload> {
+    let previous = state.controller_db.get_settings().await?;
+    let merged = normalize_settings_for_persist(merge_settings_patch(previous.clone(), input));
+    save_merged_settings_payload_for_state(state, previous, merged).await
+}
+
+async fn save_merged_settings_payload_for_state(
+    state: &AppState,
+    previous: Option<AppSettings>,
+    merged: SettingsInput,
+) -> AppResult<SettingsPayload> {
+    let (sqlite_db_path, vector_db_path) = mounted_storage_paths(state);
+    let local_embedding_data_dir = state.local_embedding_data_dir();
     validate_local_embedding_settings_for_persist(&merged, &local_embedding_data_dir).await?;
 
     let embedding_changed =
@@ -2903,8 +2960,8 @@ fn normalize_settings_for_persist(mut input: SettingsInput) -> SettingsInput {
     input
 }
 
-fn merge_settings(existing: Option<AppSettings>, patch: SettingsInput) -> SettingsInput {
-    let existing = existing.unwrap_or(AppSettings {
+fn empty_app_settings() -> AppSettings {
+    AppSettings {
         github_client_id: None,
         github_client_secret: None,
         github_token: None,
@@ -2921,7 +2978,18 @@ fn merge_settings(existing: Option<AppSettings>, patch: SettingsInput) -> Settin
         active_embedding_model: None,
         input_price_per_million: None,
         output_price_per_million: None,
-    });
+    }
+}
+
+fn patch_value<T>(patch: Option<Option<T>>, existing: Option<T>) -> Option<T> {
+    match patch {
+        Some(value) => value,
+        None => existing,
+    }
+}
+
+fn merge_settings(existing: Option<AppSettings>, patch: SettingsInput) -> SettingsInput {
+    let existing = existing.unwrap_or_else(empty_app_settings);
 
     SettingsInput {
         github_client_id: patch.github_client_id.or(existing.github_client_id),
@@ -2944,6 +3012,38 @@ fn merge_settings(existing: Option<AppSettings>, patch: SettingsInput) -> Settin
         output_price_per_million: patch
             .output_price_per_million
             .or(existing.output_price_per_million),
+    }
+}
+
+fn merge_settings_patch(existing: Option<AppSettings>, patch: SettingsPatchInput) -> SettingsInput {
+    let existing = existing.unwrap_or_else(empty_app_settings);
+
+    SettingsInput {
+        github_client_id: patch_value(patch.github_client_id, existing.github_client_id),
+        github_client_secret: patch_value(
+            patch.github_client_secret,
+            existing.github_client_secret,
+        ),
+        github_token: patch_value(patch.github_token, existing.github_token),
+        active_account_id: patch_value(patch.active_account_id, existing.active_account_id),
+        chat_provider: patch_value(patch.chat_provider, existing.chat_provider),
+        chat_base_url: patch_value(patch.chat_base_url, existing.chat_base_url),
+        chat_api_key: patch_value(patch.chat_api_key, existing.chat_api_key),
+        chat_model: patch_value(patch.chat_model, existing.chat_model),
+        embedding_provider: patch_value(patch.embedding_provider, existing.embedding_provider),
+        embedding_base_url: patch_value(patch.embedding_base_url, existing.embedding_base_url),
+        embedding_api_key: patch_value(patch.embedding_api_key, existing.embedding_api_key),
+        embedding_model: patch_value(patch.embedding_model, existing.embedding_model),
+        active_embedding_provider: existing.active_embedding_provider,
+        active_embedding_model: existing.active_embedding_model,
+        input_price_per_million: patch_value(
+            patch.input_price_per_million,
+            existing.input_price_per_million,
+        ),
+        output_price_per_million: patch_value(
+            patch.output_price_per_million,
+            existing.output_price_per_million,
+        ),
     }
 }
 
@@ -3011,9 +3111,9 @@ pub async fn get_local_embedding_model_install_progress(
 #[tauri::command]
 pub async fn save_settings(
     state: State<'_, AppState>,
-    input: SettingsInput,
+    input: SettingsPatchInput,
 ) -> Result<SettingsPayload, CommandError> {
-    save_settings_payload_for_state(&state, input)
+    save_settings_patch_payload_for_state(&state, input)
         .await
         .map_err(|error| sanitize_command_error(error, "Failed to save settings"))
 }
@@ -3174,9 +3274,9 @@ pub async fn run_ai_finder(
 mod tests {
     use super::{
         callback_locale, github_callback_html, load_settings_payload,
-        load_settings_payload_for_state, merge_settings, non_empty, request_sync_payload,
-        resolve_github_oauth_credentials, sanitize_command_error, sanitize_purge_command_error,
-        EmbeddedGitHubOAuthConfig,
+        load_settings_payload_for_state, merge_settings, merge_settings_patch, non_empty,
+        request_sync_payload, resolve_github_oauth_credentials, sanitize_command_error,
+        sanitize_purge_command_error, EmbeddedGitHubOAuthConfig, SettingsPatchInput,
     };
     use crate::{
         app_state::{AppState, MountedAccountState},
@@ -3308,6 +3408,103 @@ mod tests {
             merged.active_embedding_model.as_deref(),
             Some("intfloat/multilingual-e5-small")
         );
+    }
+
+    #[test]
+    fn merge_settings_can_clear_optional_secret_fields() {
+        let merged = merge_settings_patch(
+            Some(AppSettings {
+                github_client_id: None,
+                github_client_secret: None,
+                github_token: None,
+                active_account_id: None,
+                chat_provider: Some("openai-compatible".to_string()),
+                chat_base_url: Some("https://chat.example.test/v1".to_string()),
+                chat_api_key: Some("sk-chat".to_string()),
+                chat_model: Some("gpt-test".to_string()),
+                embedding_provider: Some("openai-compatible".to_string()),
+                embedding_base_url: Some("https://embedding.example.test/v1".to_string()),
+                embedding_api_key: Some("sk-embedding".to_string()),
+                embedding_model: Some("text-embedding-test".to_string()),
+                active_embedding_provider: None,
+                active_embedding_model: None,
+                input_price_per_million: Some(0.15),
+                output_price_per_million: Some(0.6),
+            }),
+            SettingsPatchInput {
+                chat_api_key: Some(None),
+                embedding_api_key: Some(None),
+                ..SettingsPatchInput::default()
+            },
+        );
+
+        assert_eq!(merged.chat_api_key, None);
+        assert_eq!(merged.embedding_api_key, None);
+    }
+
+    #[test]
+    fn merge_settings_patch_preserves_existing_values_when_fields_are_omitted() {
+        let merged = merge_settings_patch(
+            Some(AppSettings {
+                github_client_id: Some("Iv1.local".to_string()),
+                github_client_secret: Some("ghs_local".to_string()),
+                github_token: Some("gho_local".to_string()),
+                active_account_id: Some(7),
+                chat_provider: Some("openai-compatible".to_string()),
+                chat_base_url: Some("https://chat.example.test/v1".to_string()),
+                chat_api_key: Some("sk-chat".to_string()),
+                chat_model: Some("gpt-test".to_string()),
+                embedding_provider: Some("openai-compatible".to_string()),
+                embedding_base_url: Some("https://embedding.example.test/v1".to_string()),
+                embedding_api_key: Some("sk-embedding".to_string()),
+                embedding_model: Some("text-embedding-test".to_string()),
+                active_embedding_provider: Some("local-fastembed".to_string()),
+                active_embedding_model: Some("intfloat/multilingual-e5-small".to_string()),
+                input_price_per_million: Some(0.15),
+                output_price_per_million: Some(0.6),
+            }),
+            SettingsPatchInput::default(),
+        );
+
+        assert_eq!(merged.chat_api_key.as_deref(), Some("sk-chat"));
+        assert_eq!(
+            merged.chat_base_url.as_deref(),
+            Some("https://chat.example.test/v1")
+        );
+        assert_eq!(merged.embedding_api_key.as_deref(), Some("sk-embedding"));
+        assert_eq!(
+            merged.embedding_base_url.as_deref(),
+            Some("https://embedding.example.test/v1")
+        );
+        assert_eq!(merged.input_price_per_million, Some(0.15));
+        assert_eq!(merged.output_price_per_million, Some(0.6));
+    }
+
+    #[test]
+    fn settings_patch_command_input_deserializes_omitted_null_and_value_distinctly() {
+        let omitted: SettingsPatchInput = serde_json::from_str("{}").unwrap();
+        assert_eq!(omitted.chat_api_key, None);
+        assert_eq!(omitted.chat_base_url, None);
+        assert_eq!(omitted.input_price_per_million, None);
+
+        let cleared: SettingsPatchInput = serde_json::from_str(
+            r#"{"chat_api_key":null,"chat_base_url":null,"input_price_per_million":null}"#,
+        )
+        .unwrap();
+        assert_eq!(cleared.chat_api_key, Some(None));
+        assert_eq!(cleared.chat_base_url, Some(None));
+        assert_eq!(cleared.input_price_per_million, Some(None));
+
+        let set: SettingsPatchInput = serde_json::from_str(
+            r#"{"chat_api_key":"sk","chat_base_url":"https://api.example.test/v1","input_price_per_million":0.15}"#,
+        )
+        .unwrap();
+        assert_eq!(set.chat_api_key, Some(Some("sk".to_string())));
+        assert_eq!(
+            set.chat_base_url,
+            Some(Some("https://api.example.test/v1".to_string()))
+        );
+        assert_eq!(set.input_price_per_million, Some(Some(0.15)));
     }
 
     #[test]

@@ -44,14 +44,14 @@ const LOCAL_EMBEDDING_PROVIDER = "local-fastembed";
 const LOCAL_EMBEDDING_PROVIDER_ALIAS = "local_fastembed";
 const DEFAULT_LOCAL_EMBEDDING_MODEL = "intfloat/multilingual-e5-small";
 
-function numberOrNull(value: string): number | null {
+function numberPatchValue(value: string): number | null | undefined {
   const trimmed = value.trim();
   if (!trimmed) {
     return null;
   }
 
   const parsed = Number(trimmed);
-  return Number.isFinite(parsed) ? parsed : null;
+  return Number.isFinite(parsed) ? parsed : undefined;
 }
 
 function providerLabel(provider: string, t: (key: string) => string) {
@@ -117,6 +117,7 @@ export function SettingsPage({
   const { t } = useTranslation();
   const [chatProvider, setChatProvider] = useState(settings.chat_provider ?? "openai-compatible");
   const [chatBaseUrl, setChatBaseUrl] = useState(settings.chat_base_url ?? "");
+  const [isChatBaseUrlDirty, setIsChatBaseUrlDirty] = useState(false);
   const [chatApiKey, setChatApiKey] = useState("");
   const [isChatApiKeyDirty, setIsChatApiKeyDirty] = useState(false);
   const [chatModel, setChatModel] = useState(settings.chat_model ?? "");
@@ -124,7 +125,9 @@ export function SettingsPage({
   const [embeddingRemoteBaseUrl, setEmbeddingRemoteBaseUrl] = useState(
     settings.embedding_base_url ?? "",
   );
+  const [isEmbeddingRemoteBaseUrlDirty, setIsEmbeddingRemoteBaseUrlDirty] = useState(false);
   const [embeddingRemoteApiKey, setEmbeddingRemoteApiKey] = useState("");
+  const [isEmbeddingRemoteApiKeyDirty, setIsEmbeddingRemoteApiKeyDirty] = useState(false);
   const [embeddingRemoteModel, setEmbeddingRemoteModel] = useState(
     initialRemoteEmbeddingModel(settings),
   );
@@ -133,6 +136,8 @@ export function SettingsPage({
   );
   const [inputPrice, setInputPrice] = useState(settings.input_price_per_million?.toString() ?? "");
   const [outputPrice, setOutputPrice] = useState(settings.output_price_per_million?.toString() ?? "");
+  const [isInputPriceDirty, setIsInputPriceDirty] = useState(false);
+  const [isOutputPriceDirty, setIsOutputPriceDirty] = useState(false);
   const [isPurgeConfirmationOpen, setIsPurgeConfirmationOpen] = useState(false);
   const [purgeInput, setPurgeInput] = useState("");
   const [purgeConfirmationError, setPurgeConfirmationError] = useState<string | null>(null);
@@ -140,16 +145,21 @@ export function SettingsPage({
   useEffect(() => {
     setChatProvider(settings.chat_provider ?? "openai-compatible");
     setChatBaseUrl(settings.chat_base_url ?? "");
+    setIsChatBaseUrlDirty(false);
     setChatApiKey("");
     setIsChatApiKeyDirty(false);
     setChatModel(settings.chat_model ?? "");
     setEmbeddingProvider(initialEmbeddingProvider(settings));
     setEmbeddingRemoteBaseUrl(settings.embedding_base_url ?? "");
+    setIsEmbeddingRemoteBaseUrlDirty(false);
     setEmbeddingRemoteApiKey("");
+    setIsEmbeddingRemoteApiKeyDirty(false);
     setEmbeddingRemoteModel(initialRemoteEmbeddingModel(settings));
     setEmbeddingLocalModel(initialLocalEmbeddingModel(settings));
     setInputPrice(settings.input_price_per_million?.toString() ?? "");
     setOutputPrice(settings.output_price_per_million?.toString() ?? "");
+    setIsInputPriceDirty(false);
+    setIsOutputPriceDirty(false);
     setIsPurgeConfirmationOpen(false);
     setPurgeInput("");
     setPurgeConfirmationError(null);
@@ -234,6 +244,8 @@ export function SettingsPage({
   const selectedIndexReady = desiredIndex.status === "completed" || desiredIndex.status === "ready";
   const selectedIndexFailed = desiredIndex.status === "failed";
   const selectedIndexMissing = desiredIndex.status === "missing";
+  const switchedEmbeddingProviderToLocal =
+    embeddingIsLocal && !isLocalEmbeddingProvider(settings.embedding_provider);
   const desiredSearchModel =
     settings.embedding_search.desired_model ?? settings.embedding_model ?? t("settings.notConfigured");
   const actualSearchModel =
@@ -293,20 +305,36 @@ export function SettingsPage({
 
     const input: SaveSettingsInput = {
       chat_provider: chatProvider,
-      chat_base_url: chatBaseUrl.trim() || null,
       chat_model: chatModel.trim() || null,
       embedding_provider: embeddingProvider,
-      embedding_base_url: embeddingIsLocal ? null : embeddingRemoteBaseUrl.trim() || null,
       embedding_model: embeddingModelValue,
-      input_price_per_million: numberOrNull(inputPrice),
-      output_price_per_million: numberOrNull(outputPrice),
     };
 
-    if (isChatApiKeyDirty && chatApiKey.trim()) {
-      input.chat_api_key = chatApiKey.trim();
+    if (isChatBaseUrlDirty) {
+      input.chat_base_url = chatBaseUrl.trim() || null;
     }
-    if (!embeddingIsLocal && embeddingRemoteApiKey.trim()) {
-      input.embedding_api_key = embeddingRemoteApiKey.trim();
+    if (isChatApiKeyDirty) {
+      input.chat_api_key = chatApiKey.trim() || null;
+    }
+    if (switchedEmbeddingProviderToLocal) {
+      input.embedding_base_url = null;
+    } else if (isEmbeddingRemoteBaseUrlDirty) {
+      input.embedding_base_url = embeddingRemoteBaseUrl.trim() || null;
+    }
+    if (!embeddingIsLocal && isEmbeddingRemoteApiKeyDirty) {
+      input.embedding_api_key = embeddingRemoteApiKey.trim() || null;
+    }
+    if (isInputPriceDirty) {
+      const inputPriceValue = numberPatchValue(inputPrice);
+      if (inputPriceValue !== undefined) {
+        input.input_price_per_million = inputPriceValue;
+      }
+    }
+    if (isOutputPriceDirty) {
+      const outputPriceValue = numberPatchValue(outputPrice);
+      if (outputPriceValue !== undefined) {
+        input.output_price_per_million = outputPriceValue;
+      }
     }
 
     onSaveAiSettings(input);
@@ -390,7 +418,10 @@ export function SettingsPage({
             <span className="text-muted-foreground">{t("settings.chatBaseUrl")}</span>
             <input
               className={fieldClassName}
-              onChange={(event) => setChatBaseUrl(event.target.value)}
+              onChange={(event) => {
+                setIsChatBaseUrlDirty(true);
+                setChatBaseUrl(event.target.value);
+              }}
               type="url"
               value={chatBaseUrl}
             />
@@ -436,7 +467,10 @@ export function SettingsPage({
               <input
                 className={fieldClassName}
                 inputMode="decimal"
-                onChange={(event) => setInputPrice(event.target.value)}
+                onChange={(event) => {
+                  setIsInputPriceDirty(true);
+                  setInputPrice(event.target.value);
+                }}
                 type="text"
                 value={inputPrice}
               />
@@ -447,7 +481,10 @@ export function SettingsPage({
               <input
                 className={fieldClassName}
                 inputMode="decimal"
-                onChange={(event) => setOutputPrice(event.target.value)}
+                onChange={(event) => {
+                  setIsOutputPriceDirty(true);
+                  setOutputPrice(event.target.value);
+                }}
                 type="text"
                 value={outputPrice}
               />
@@ -605,7 +642,10 @@ export function SettingsPage({
                 <span className="text-muted-foreground">{t("settings.embeddingBaseUrl")}</span>
                 <input
                   className={fieldClassName}
-                  onChange={(event) => setEmbeddingRemoteBaseUrl(event.target.value)}
+                  onChange={(event) => {
+                    setIsEmbeddingRemoteBaseUrlDirty(true);
+                    setEmbeddingRemoteBaseUrl(event.target.value);
+                  }}
                   type="url"
                   value={embeddingRemoteBaseUrl}
                 />
@@ -617,7 +657,10 @@ export function SettingsPage({
                 <span className="text-muted-foreground">{t("settings.embeddingApiKey")}</span>
                 <input
                   className={fieldClassName}
-                  onChange={(event) => setEmbeddingRemoteApiKey(event.target.value)}
+                  onChange={(event) => {
+                    setIsEmbeddingRemoteApiKeyDirty(true);
+                    setEmbeddingRemoteApiKey(event.target.value);
+                  }}
                   type="password"
                   value={embeddingRemoteApiKey}
                 />

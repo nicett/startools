@@ -581,6 +581,33 @@ test("switching from remote to local saves a supported local preset instead of t
   expect(onSaveAiSettings.mock.calls[0][0]).not.toHaveProperty("embedding_api_key");
 });
 
+test("saving already-local settings omits untouched remote embedding base url", async () => {
+  await i18n.changeLanguage("en");
+  const onSaveAiSettings = vi.fn();
+  const user = userEvent.setup();
+
+  renderSettings(
+    {
+      embedding_provider: "local-fastembed",
+      embedding_model: "intfloat/multilingual-e5-small",
+      embedding_configured: true,
+      embedding_base_url: null,
+    },
+    "en",
+    onSaveAiSettings,
+  );
+
+  await user.click(screen.getByRole("button", { name: /Save AI Settings/i }));
+
+  expect(onSaveAiSettings).toHaveBeenCalledWith(
+    expect.objectContaining({
+      embedding_provider: "local-fastembed",
+      embedding_model: "intfloat/multilingual-e5-small",
+    }),
+  );
+  expect(onSaveAiSettings.mock.calls[0][0]).not.toHaveProperty("embedding_base_url");
+});
+
 test("selecting another local embedding model saves the chosen preset", async () => {
   await i18n.changeLanguage("en");
   const onSaveAiSettings = vi.fn();
@@ -743,6 +770,80 @@ test("does not send unchanged empty api key fields when saving ai settings", asy
   );
   expect(onSaveAiSettings.mock.calls[0][0]).not.toHaveProperty("chat_api_key");
   expect(onSaveAiSettings.mock.calls[0][0]).not.toHaveProperty("embedding_api_key");
+  expect(onSaveAiSettings.mock.calls[0][0]).not.toHaveProperty("chat_base_url");
+  expect(onSaveAiSettings.mock.calls[0][0]).not.toHaveProperty("embedding_base_url");
+  expect(onSaveAiSettings.mock.calls[0][0]).not.toHaveProperty("input_price_per_million");
+  expect(onSaveAiSettings.mock.calls[0][0]).not.toHaveProperty("output_price_per_million");
+});
+
+test("sends null when a configured chat api key is edited and cleared", async () => {
+  await i18n.changeLanguage("en");
+  const onSaveAiSettings = vi.fn();
+  const user = userEvent.setup();
+
+  renderSettings({}, "en", onSaveAiSettings);
+
+  const apiKey = screen.getByLabelText(/Chat API key/i);
+  await user.type(apiKey, "replacement-secret");
+  await user.clear(apiKey);
+  await user.click(screen.getByRole("button", { name: /Save AI Settings/i }));
+
+  expect(onSaveAiSettings.mock.calls[0][0]).toHaveProperty("chat_api_key", null);
+});
+
+test("sends null when a remote embedding api key is edited and cleared", async () => {
+  await i18n.changeLanguage("en");
+  const onSaveAiSettings = vi.fn();
+  const user = userEvent.setup();
+
+  renderSettings({}, "en", onSaveAiSettings);
+
+  const apiKey = screen.getByLabelText(/Embedding API key/i);
+  await user.type(apiKey, "replacement-secret");
+  await user.clear(apiKey);
+  await user.click(screen.getByRole("button", { name: /Save AI Settings/i }));
+
+  expect(onSaveAiSettings.mock.calls[0][0]).toHaveProperty("embedding_api_key", null);
+});
+
+test("sends null when edited base url and price fields are cleared", async () => {
+  await i18n.changeLanguage("en");
+  const onSaveAiSettings = vi.fn();
+  const user = userEvent.setup();
+
+  renderSettings({}, "en", onSaveAiSettings);
+
+  await user.clear(screen.getByRole("textbox", { name: /Chat base URL/i }));
+  await user.clear(screen.getByRole("textbox", { name: /Embedding base URL/i }));
+  await user.clear(screen.getByRole("textbox", { name: /Input price/i }));
+  await user.clear(screen.getByRole("textbox", { name: /Output price/i }));
+  await user.click(screen.getByRole("button", { name: /Save AI Settings/i }));
+
+  expect(onSaveAiSettings.mock.calls[0][0]).toMatchObject({
+    chat_base_url: null,
+    embedding_base_url: null,
+    input_price_per_million: null,
+    output_price_per_million: null,
+  });
+});
+
+test("omits invalid nonblank price fields so existing prices are preserved", async () => {
+  await i18n.changeLanguage("en");
+  const onSaveAiSettings = vi.fn();
+  const user = userEvent.setup();
+
+  renderSettings({}, "en", onSaveAiSettings);
+
+  const inputPrice = screen.getByRole("textbox", { name: /Input price/i });
+  const outputPrice = screen.getByRole("textbox", { name: /Output price/i });
+  await user.clear(inputPrice);
+  await user.type(inputPrice, "not-a-number");
+  await user.clear(outputPrice);
+  await user.type(outputPrice, "12abc");
+  await user.click(screen.getByRole("button", { name: /Save AI Settings/i }));
+
+  expect(onSaveAiSettings.mock.calls[0][0]).not.toHaveProperty("input_price_per_million");
+  expect(onSaveAiSettings.mock.calls[0][0]).not.toHaveProperty("output_price_per_million");
 });
 
 test("renders a storage usage section with sqlite, vector, and total sizes", async () => {
