@@ -114,16 +114,18 @@ pub fn run() {
             .map_err(|err| -> Box<dyn std::error::Error> { Box::new(err) })?;
 
             let state = if let Some(mounted_account) = mounted_account {
-                AppState::with_mounted_account(
+                AppState::try_with_mounted_account(
                     controller_db,
                     controller_db_path.to_string_lossy().into_owned(),
                     mounted_account,
                 )
+                .map_err(|err| -> Box<dyn std::error::Error> { Box::new(err) })?
             } else {
-                AppState::controller_only(
+                AppState::try_controller_only(
                     controller_db,
                     controller_db_path.to_string_lossy().into_owned(),
                 )
+                .map_err(|err| -> Box<dyn std::error::Error> { Box::new(err) })?
             }
             .with_secret_store(secret_store);
             state.set_activity_event_sink(Arc::new(TauriActivityEventSink::new(

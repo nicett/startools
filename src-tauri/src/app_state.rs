@@ -7,6 +7,7 @@ use parking_lot::RwLock;
 
 use crate::{
     activity_events::{ActivityEventPayload, ActivityEventSink, NoopActivityEventSink},
+    error::AppResult,
     github::SyncSupervisor,
     job_events::{JobEventPayload, JobEventSink, NoopJobEventSink},
     search::local_embedding_runtime::local_embedding_data_dir,
@@ -86,15 +87,23 @@ pub struct AppState {
 
 impl AppState {
     pub fn controller_only(controller_db: Db, controller_db_path: impl Into<String>) -> Self {
-        Self {
+        Self::try_controller_only(controller_db, controller_db_path)
+            .expect("resolve local embedding data directory")
+    }
+
+    pub fn try_controller_only(
+        controller_db: Db,
+        controller_db_path: impl Into<String>,
+    ) -> AppResult<Self> {
+        Ok(Self {
             controller_db,
             controller_db_path: controller_db_path.into(),
             secret_store: InMemorySecretStore::shared(),
-            local_embedding_data_dir: Arc::new(default_local_embedding_data_dir()),
+            local_embedding_data_dir: Arc::new(default_local_embedding_data_dir()?),
             mounted_account: Arc::new(RwLock::new(None)),
             activity_event_sink: Arc::new(RwLock::new(Arc::new(NoopActivityEventSink))),
             job_event_sink: Arc::new(RwLock::new(Arc::new(NoopJobEventSink))),
-        }
+        })
     }
 
     pub fn with_mounted_account(
@@ -102,15 +111,24 @@ impl AppState {
         controller_db_path: impl Into<String>,
         mounted_account: MountedAccountState,
     ) -> Self {
-        Self {
+        Self::try_with_mounted_account(controller_db, controller_db_path, mounted_account)
+            .expect("resolve local embedding data directory")
+    }
+
+    pub fn try_with_mounted_account(
+        controller_db: Db,
+        controller_db_path: impl Into<String>,
+        mounted_account: MountedAccountState,
+    ) -> AppResult<Self> {
+        Ok(Self {
             controller_db,
             controller_db_path: controller_db_path.into(),
             secret_store: InMemorySecretStore::shared(),
-            local_embedding_data_dir: Arc::new(default_local_embedding_data_dir()),
+            local_embedding_data_dir: Arc::new(default_local_embedding_data_dir()?),
             mounted_account: Arc::new(RwLock::new(Some(Arc::new(mounted_account)))),
             activity_event_sink: Arc::new(RwLock::new(Arc::new(NoopActivityEventSink))),
             job_event_sink: Arc::new(RwLock::new(Arc::new(NoopJobEventSink))),
-        }
+        })
     }
 
     pub fn with_local_embedding_data_dir(mut self, data_dir: impl Into<PathBuf>) -> Self {
@@ -184,8 +202,8 @@ impl AppState {
     }
 }
 
-fn default_local_embedding_data_dir() -> PathBuf {
-    local_embedding_data_dir().unwrap_or_else(|_| PathBuf::from("startools-data"))
+fn default_local_embedding_data_dir() -> AppResult<PathBuf> {
+    local_embedding_data_dir()
 }
 
 #[cfg(test)]
@@ -219,5 +237,12 @@ mod tests {
 
         let account = state.mounted_account().unwrap();
         let _: Arc<MountedAccountState> = account;
+    }
+
+    #[test]
+    fn default_local_embedding_data_dir_has_no_relative_fallback() {
+        let source = include_str!("app_state.rs");
+        let relative_fallback = format!("PathBuf::from({:?})", "startools-data");
+        assert!(!source.contains(&relative_fallback));
     }
 }
