@@ -1,7 +1,9 @@
 use std::{
     path::{Path, PathBuf},
-    sync::{Arc, RwLock},
+    sync::Arc,
 };
+
+use parking_lot::RwLock;
 
 use crate::{
     activity_events::{ActivityEventPayload, ActivityEventSink, NoopActivityEventSink},
@@ -77,7 +79,7 @@ pub struct AppState {
     pub controller_db_path: String,
     pub secret_store: Arc<dyn SecretStore>,
     local_embedding_data_dir: Arc<PathBuf>,
-    mounted_account: Arc<RwLock<Option<MountedAccountState>>>,
+    mounted_account: Arc<RwLock<Option<Arc<MountedAccountState>>>>,
     activity_event_sink: Arc<RwLock<Arc<dyn ActivityEventSink>>>,
     job_event_sink: Arc<RwLock<Arc<dyn JobEventSink>>>,
 }
@@ -105,7 +107,7 @@ impl AppState {
             controller_db_path: controller_db_path.into(),
             secret_store: InMemorySecretStore::shared(),
             local_embedding_data_dir: Arc::new(default_local_embedding_data_dir()),
-            mounted_account: Arc::new(RwLock::new(Some(mounted_account))),
+            mounted_account: Arc::new(RwLock::new(Some(Arc::new(mounted_account)))),
             activity_event_sink: Arc::new(RwLock::new(Arc::new(NoopActivityEventSink))),
             job_event_sink: Arc::new(RwLock::new(Arc::new(NoopJobEventSink))),
         }
@@ -118,12 +120,9 @@ impl AppState {
 
     pub fn with_secret_store(mut self, secret_store: Arc<dyn SecretStore>) -> Self {
         self.secret_store = secret_store.clone();
-        let mut mounted_account = self
-            .mounted_account
-            .write()
-            .expect("mounted account write lock poisoned");
+        let mut mounted_account = self.mounted_account.write();
         if let Some(account) = mounted_account.take() {
-            *mounted_account = Some(account.with_secret_store(secret_store));
+            *mounted_account = Some(Arc::new((*account).clone().with_secret_store(secret_store)));
         }
         drop(mounted_account);
         self
@@ -133,11 +132,8 @@ impl AppState {
         (*self.local_embedding_data_dir).clone()
     }
 
-    pub fn mounted_account(&self) -> Option<MountedAccountState> {
-        self.mounted_account
-            .read()
-            .expect("mounted account read lock poisoned")
-            .clone()
+    pub fn mounted_account(&self) -> Option<Arc<MountedAccountState>> {
+        self.mounted_account.read().clone()
     }
 
     pub fn replace_mounted_account(&self, mounted_account: Option<MountedAccountState>) {
@@ -150,32 +146,20 @@ impl AppState {
                 .with_activity_event_sink(activity_sink)
                 .with_job_event_sink(job_sink)
         });
-        *self
-            .mounted_account
-            .write()
-            .expect("mounted account write lock poisoned") = mounted_account;
+        *self.mounted_account.write() = mounted_account.map(Arc::new);
     }
 
     pub fn set_activity_event_sink(&self, sink: Arc<dyn ActivityEventSink>) {
-        *self
-            .activity_event_sink
-            .write()
-            .expect("activity event sink write lock poisoned") = sink;
+        *self.activity_event_sink.write() = sink;
         let sink = self.activity_event_sink();
-        let mut mounted_account = self
-            .mounted_account
-            .write()
-            .expect("mounted account write lock poisoned");
+        let mut mounted_account = self.mounted_account.write();
         if let Some(account) = mounted_account.take() {
-            *mounted_account = Some(account.with_activity_event_sink(sink));
+            *mounted_account = Some(Arc::new((*account).clone().with_activity_event_sink(sink)));
         }
     }
 
     pub fn activity_event_sink(&self) -> Arc<dyn ActivityEventSink> {
-        self.activity_event_sink
-            .read()
-            .expect("activity event sink read lock poisoned")
-            .clone()
+        self.activity_event_sink.read().clone()
     }
 
     pub fn emit_activity_event(&self, payload: ActivityEventPayload) {
@@ -183,25 +167,16 @@ impl AppState {
     }
 
     pub fn set_job_event_sink(&self, sink: Arc<dyn JobEventSink>) {
-        *self
-            .job_event_sink
-            .write()
-            .expect("job event sink write lock poisoned") = sink;
+        *self.job_event_sink.write() = sink;
         let sink = self.job_event_sink();
-        let mut mounted_account = self
-            .mounted_account
-            .write()
-            .expect("mounted account write lock poisoned");
+        let mut mounted_account = self.mounted_account.write();
         if let Some(account) = mounted_account.take() {
-            *mounted_account = Some(account.with_job_event_sink(sink));
+            *mounted_account = Some(Arc::new((*account).clone().with_job_event_sink(sink)));
         }
     }
 
     pub fn job_event_sink(&self) -> Arc<dyn JobEventSink> {
-        self.job_event_sink
-            .read()
-            .expect("job event sink read lock poisoned")
-            .clone()
+        self.job_event_sink.read().clone()
     }
 
     pub fn emit_job_event(&self, payload: JobEventPayload) {
@@ -211,4 +186,38 @@ impl AppState {
 
 fn default_local_embedding_data_dir() -> PathBuf {
     local_embedding_data_dir().unwrap_or_else(|_| PathBuf::from("startools-data"))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use super::{AppState, MountedAccountState};
+    use crate::storage::Db;
+
+    #[test]
+    fn app_state_uses_non_poisoning_locks() {
+        let source = include_str!("app_state.rs");
+        let poisoned_message_fragment = format!("lock {}", "poisoned");
+        assert!(source.contains("parking_lot::RwLock"));
+        assert!(!source.contains(&poisoned_message_fragment));
+    }
+
+    #[tokio::test]
+    async fn mounted_account_returns_arc_handle() {
+        let controller_db = Db::in_memory().await.unwrap();
+        let account_db = Db::in_memory().await.unwrap();
+        let mounted_account = MountedAccountState::new(
+            controller_db.clone(),
+            7,
+            account_db,
+            "account.sqlite",
+            "vectors",
+        );
+        let state =
+            AppState::with_mounted_account(controller_db, "controller.sqlite", mounted_account);
+
+        let account = state.mounted_account().unwrap();
+        let _: Arc<MountedAccountState> = account;
+    }
 }

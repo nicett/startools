@@ -962,25 +962,30 @@ fn sanitize_purge_command_error(error: AppError) -> CommandError {
     }
 }
 
-fn mounted_account(state: &AppState) -> Option<MountedAccountState> {
+fn mounted_account(state: &AppState) -> Option<Arc<MountedAccountState>> {
     state.mounted_account()
 }
 
 fn account_db_required(state: &AppState) -> AppResult<Db> {
     mounted_account(state)
-        .map(|account| account.db)
+        .map(|account| account.db.clone())
         .ok_or_else(|| AppError::Config("GitHub account is not configured".to_string()))
 }
 
 fn sync_supervisor_required(state: &AppState) -> AppResult<SyncSupervisor> {
     mounted_account(state)
-        .map(|account| account.sync_supervisor)
+        .map(|account| account.sync_supervisor.clone())
         .ok_or_else(|| AppError::Config("GitHub account is not configured".to_string()))
 }
 
 fn mounted_storage_paths(state: &AppState) -> (String, String) {
     mounted_account(state)
-        .map(|account| (account.sqlite_db_path, account.vector_db_path))
+        .map(|account| {
+            (
+                account.sqlite_db_path.clone(),
+                account.vector_db_path.clone(),
+            )
+        })
         .unwrap_or_else(|| ("".to_string(), "".to_string()))
 }
 
@@ -1013,7 +1018,7 @@ async fn current_account_required_from_controller(state: &AppState) -> AppResult
 
 async fn load_dashboard_payload_for_state(state: &AppState) -> AppResult<DashboardPayload> {
     let current_account = state.controller_db.current_account().await?;
-    let Some(account_db) = mounted_account(state).map(|account| account.db) else {
+    let Some(account_db) = mounted_account(state).map(|account| account.db.clone()) else {
         let (github_login, last_synced_at_ts) = current_account
             .map(|account| (Some(account.github_login), account.last_synced_at_ts))
             .unwrap_or((None, None));
@@ -1837,7 +1842,7 @@ async fn list_repositories_payload_for_state(
     state: &AppState,
     input: RepositoryListInput,
 ) -> AppResult<RepositoryListPayload> {
-    let Some(account_db) = mounted_account(state).map(|account| account.db) else {
+    let Some(account_db) = mounted_account(state).map(|account| account.db.clone()) else {
         return Ok(RepositoryListPayload {
             total: 0,
             repositories: vec![],
