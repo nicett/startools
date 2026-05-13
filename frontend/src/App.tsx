@@ -193,6 +193,9 @@ export function App() {
   const [installingLocalEmbeddingModelId, setInstallingLocalEmbeddingModelId] = useState<
     string | null
   >(null);
+  const [deletingLocalEmbeddingModelId, setDeletingLocalEmbeddingModelId] = useState<
+    string | null
+  >(null);
   const [localEmbeddingInstallProgress, setLocalEmbeddingInstallProgress] =
     useState<LocalEmbeddingModelInstallProgressPayload | null>(null);
   const [
@@ -939,8 +942,7 @@ export function App() {
       return;
     }
 
-    setIsInstallingLocalEmbeddingModel(true);
-    setInstallingLocalEmbeddingModelId(null);
+    setDeletingLocalEmbeddingModelId(modelId);
     setLocalEmbeddingInstallProgress(null);
     setLocalEmbeddingInstallSpeedBytesPerSecond(null);
     try {
@@ -951,7 +953,7 @@ export function App() {
     } catch (error) {
       setStatusMessage(getErrorMessage(error));
     } finally {
-      setIsInstallingLocalEmbeddingModel(false);
+      setDeletingLocalEmbeddingModelId(null);
     }
   }
 
@@ -1136,6 +1138,7 @@ export function App() {
                     isPurgingCurrentAccount={isPurgingCurrentAccount}
                     isInstallingLocalEmbeddingModel={isInstallingLocalEmbeddingModel}
                     installingLocalEmbeddingModelId={installingLocalEmbeddingModelId}
+                    deletingLocalEmbeddingModelId={deletingLocalEmbeddingModelId}
                     localEmbeddingInstallProgress={localEmbeddingInstallProgress}
                     localEmbeddingInstallSpeedBytesPerSecond={
                       localEmbeddingInstallSpeedBytesPerSecond

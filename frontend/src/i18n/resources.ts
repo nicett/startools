@@ -1116,6 +1116,7 @@ enSettings["localEmbeddingSelect"] = "Select";
 enSettings["installLocalEmbeddingModel"] = "Install";
 enSettings["installingLocalEmbeddingModel"] = "Installing...";
 enSettings["deleteLocalEmbeddingModel"] = "Delete";
+enSettings["deletingLocalEmbeddingModel"] = "Deleting...";
 enSettings["activeEmbeddingModel"] = "Active search index";
 enSettings["vectorIndexBuilding"] = "Building vector index: {{indexed}} / {{total}}";
 enSettings["vectorIndexReady"] = "Vector index ready: {{indexed}} / {{total}}";
@@ -1172,6 +1173,7 @@ zhSettings["localEmbeddingSelect"] = "\u9009\u62e9";
 zhSettings["installLocalEmbeddingModel"] = "\u5b89\u88c5";
 zhSettings["installingLocalEmbeddingModel"] = "\u5b89\u88c5\u4e2d...";
 zhSettings["deleteLocalEmbeddingModel"] = "\u5220\u9664";
+zhSettings["deletingLocalEmbeddingModel"] = "\u5220\u9664\u4e2d...";
 zhSettings["activeEmbeddingModel"] = "\u5f53\u524d\u641c\u7d22\u7d22\u5f15";
 zhSettings["vectorIndexBuilding"] =
   "\u6b63\u5728\u6784\u5efa\u5411\u91cf\u7d22\u5f15\uff1a{{indexed}} / {{total}}";

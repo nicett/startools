@@ -109,6 +109,7 @@ function renderSettings(
   installSpeedBytesPerSecond: number | null = null,
   options: {
     isPurgingCurrentAccount?: boolean;
+    deletingLocalEmbeddingModelId?: string | null;
     statusMessage?: string | null;
     purgeStatusMessage?: string | null;
   } = {},
@@ -128,6 +129,7 @@ function renderSettings(
       isPurgingCurrentAccount={options.isPurgingCurrentAccount ?? false}
       isInstallingLocalEmbeddingModel={Boolean(installProgress)}
       installingLocalEmbeddingModelId={installProgress?.model_id ?? null}
+      deletingLocalEmbeddingModelId={options.deletingLocalEmbeddingModelId ?? null}
       localEmbeddingInstallProgress={installProgress}
       localEmbeddingInstallSpeedBytesPerSecond={installSpeedBytesPerSecond}
       statusMessage={options.statusMessage ?? null}
@@ -466,6 +468,31 @@ test("shows local embedding install progress and download speed", async () => {
   expect(screen.getByText(/Downloaded: 4 KB \/ 8 KB \(50%\)/i)).toBeInTheDocument();
   expect(screen.getByText(/Speed: 2 KB\/s/i)).toBeInTheDocument();
   expect(screen.getByRole("button", { name: /Installing/i })).toBeDisabled();
+});
+
+test("shows deleting state without labeling local model deletion as installation", async () => {
+  await i18n.changeLanguage("en");
+
+  renderSettings(
+    {
+      embedding_provider: "local-fastembed",
+      embedding_model: "intfloat/multilingual-e5-small",
+      embedding_configured: true,
+      embedding_base_url: null,
+    },
+    "en",
+    vi.fn(),
+    vi.fn(),
+    vi.fn(),
+    localEmbeddingModels,
+    null,
+    null,
+    { deletingLocalEmbeddingModelId: "intfloat/multilingual-e5-small" },
+  );
+
+  expect(screen.getByRole("button", { name: "Install" })).toBeDisabled();
+  expect(screen.getByRole("button", { name: "Deleting..." })).toBeDisabled();
+  expect(screen.queryByRole("button", { name: /Installing/i })).not.toBeInTheDocument();
 });
 
 test("renders runtime-provided local embedding model entries without relying on built-in labels", async () => {

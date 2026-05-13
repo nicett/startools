@@ -23,6 +23,7 @@ interface SettingsPageProps {
   localEmbeddingModels?: LocalEmbeddingModelsPayload | null;
   isInstallingLocalEmbeddingModel?: boolean;
   installingLocalEmbeddingModelId?: string | null;
+  deletingLocalEmbeddingModelId?: string | null;
   localEmbeddingInstallProgress?: LocalEmbeddingModelInstallProgressPayload | null;
   localEmbeddingInstallSpeedBytesPerSecond?: number | null;
   onLocaleChange: (locale: AppLocale) => void | Promise<void>;
@@ -103,6 +104,7 @@ export function SettingsPage({
   localEmbeddingModels,
   isInstallingLocalEmbeddingModel = false,
   installingLocalEmbeddingModelId = null,
+  deletingLocalEmbeddingModelId = null,
   localEmbeddingInstallProgress = null,
   localEmbeddingInstallSpeedBytesPerSecond = null,
   onLocaleChange,
@@ -215,6 +217,11 @@ export function SettingsPage({
   const selectedLocalEmbeddingModelIsInstalling =
     Boolean(selectedLocalEmbeddingModel) &&
     selectedLocalEmbeddingModel?.id === installingLocalEmbeddingModelId;
+  const selectedLocalEmbeddingModelIsDeleting =
+    Boolean(selectedLocalEmbeddingModel) &&
+    selectedLocalEmbeddingModel?.id === deletingLocalEmbeddingModelId;
+  const localEmbeddingModelActionInProgress =
+    isInstallingLocalEmbeddingModel || Boolean(deletingLocalEmbeddingModelId);
   const selectedLocalEmbeddingDownloadedBytes =
     selectedLocalEmbeddingModelIsInstalling &&
     localEmbeddingInstallProgress?.model_id === selectedLocalEmbeddingModel?.id
@@ -598,7 +605,7 @@ export function SettingsPage({
                       <button
                         className={buttonClassName}
                         disabled={
-                          isInstallingLocalEmbeddingModel ||
+                          localEmbeddingModelActionInProgress ||
                           !selectedLocalEmbeddingModel ||
                           selectedLocalEmbeddingModel.installed
                         }
@@ -618,7 +625,7 @@ export function SettingsPage({
                       <button
                         className={buttonClassName}
                         disabled={
-                          isInstallingLocalEmbeddingModel ||
+                          localEmbeddingModelActionInProgress ||
                           !selectedLocalEmbeddingModel ||
                           !selectedLocalEmbeddingModel.installed
                         }
@@ -629,7 +636,9 @@ export function SettingsPage({
                         }
                         type="button"
                       >
-                        {t("settings.deleteLocalEmbeddingModel")}
+                        {selectedLocalEmbeddingModelIsDeleting
+                          ? t("settings.deletingLocalEmbeddingModel")
+                          : t("settings.deleteLocalEmbeddingModel")}
                       </button>
                     </div>
                   </div>
