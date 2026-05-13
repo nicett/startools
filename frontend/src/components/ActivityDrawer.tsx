@@ -1,6 +1,8 @@
 import { X } from "lucide-react";
+import { useRef } from "react";
 import { useTranslation } from "react-i18next";
 
+import { useDrawerA11y } from "../lib/useDrawerA11y";
 import type {
   ActivityCenterPayload,
   JobCenterItem,
@@ -22,6 +24,8 @@ export function ActivityDrawer({
   onClose,
 }: ActivityDrawerProps) {
   const { t } = useTranslation();
+  const drawerRef = useRef<HTMLElement>(null);
+  useDrawerA11y(drawerRef, open, onClose);
 
   if (!open) {
     return null;
@@ -32,8 +36,11 @@ export function ActivityDrawer({
   return (
     <aside
       aria-label={t("activity.drawerTitle")}
+      aria-modal="true"
       className="fixed inset-y-0 right-0 z-40 grid w-full max-w-md grid-rows-[auto_1fr] border-l bg-background shadow-2xl"
+      ref={drawerRef}
       role="dialog"
+      tabIndex={-1}
     >
       <header className="flex items-center justify-between border-b px-4 py-3">
         <div>

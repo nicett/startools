@@ -1,9 +1,11 @@
 import { X } from "lucide-react";
+import { useRef } from "react";
 import { useTranslation } from "react-i18next";
 
 import type { AppLocale } from "../i18n/locale";
 import { formatUnixTimestamp } from "../lib/formatters";
 import { jobStageLabelKey, workerProgressLabel } from "../lib/jobs";
+import { useDrawerA11y } from "../lib/useDrawerA11y";
 import type { JobCenterPayload, JobWorkerSummary } from "../types";
 
 interface BackgroundJobsDrawerProps {
@@ -22,12 +24,22 @@ export function BackgroundJobsDrawer({
   onOpenJobCenter,
 }: BackgroundJobsDrawerProps) {
   const { t } = useTranslation();
+  const drawerRef = useRef<HTMLElement>(null);
+  useDrawerA11y(drawerRef, isOpen, onClose);
+
   if (!isOpen) {
     return null;
   }
 
   return (
-    <aside className="fixed inset-y-0 right-0 z-40 flex w-full max-w-md flex-col border-l bg-background shadow-xl">
+    <aside
+      aria-label={t("jobs.drawer.title")}
+      aria-modal="true"
+      className="fixed inset-y-0 right-0 z-40 flex w-full max-w-md flex-col border-l bg-background shadow-xl"
+      ref={drawerRef}
+      role="dialog"
+      tabIndex={-1}
+    >
       <div className="flex items-center justify-between border-b px-4 py-3">
         <h2 className="text-sm font-semibold">{t("jobs.drawer.title")}</h2>
         <button

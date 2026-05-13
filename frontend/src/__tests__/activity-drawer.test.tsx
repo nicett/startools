@@ -1,7 +1,9 @@
 import { cleanup, render, screen } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 
 import { ActivityDrawer } from "../components/ActivityDrawer";
+import { BackgroundJobsDrawer } from "../components/BackgroundJobsDrawer";
 import i18n from "../i18n";
 import type { ActivityCenterPayload, JobCenterPayload } from "../types";
 
@@ -225,4 +227,64 @@ test("does not render when closed", () => {
     />,
   );
   expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+});
+
+test("activity drawer keeps keyboard focus inside and closes on Escape", async () => {
+  const user = userEvent.setup();
+  const onClose = vi.fn();
+
+  render(
+    <>
+      <button type="button">Before drawer</button>
+      <ActivityDrawer open payload={payload} onClose={onClose} />
+      <button type="button">After drawer</button>
+    </>,
+  );
+
+  const closeButton = screen.getByRole("button", { name: /close/i });
+  expect(closeButton).toHaveFocus();
+
+  await user.tab();
+  expect(closeButton).toHaveFocus();
+
+  await user.tab({ shift: true });
+  expect(closeButton).toHaveFocus();
+
+  await user.keyboard("{Escape}");
+  expect(onClose).toHaveBeenCalledTimes(1);
+});
+
+test("background jobs drawer keeps keyboard focus inside and closes on Escape", async () => {
+  const user = userEvent.setup();
+  const onClose = vi.fn();
+
+  render(
+    <>
+      <button type="button">Before drawer</button>
+      <BackgroundJobsDrawer
+        currentLocale="en"
+        isOpen
+        onClose={onClose}
+        onOpenJobCenter={vi.fn()}
+        payload={jobPayload}
+      />
+      <button type="button">After drawer</button>
+    </>,
+  );
+
+  const closeButton = screen.getByRole("button", { name: /close/i });
+  const openCenterButton = screen.getByRole("button", { name: /open background jobs/i });
+  expect(closeButton).toHaveFocus();
+
+  await user.tab();
+  expect(openCenterButton).toHaveFocus();
+
+  await user.tab();
+  expect(closeButton).toHaveFocus();
+
+  await user.tab({ shift: true });
+  expect(openCenterButton).toHaveFocus();
+
+  await user.keyboard("{Escape}");
+  expect(onClose).toHaveBeenCalledTimes(1);
 });
