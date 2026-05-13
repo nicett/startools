@@ -1,6 +1,7 @@
 import { Archive, CalendarDays, Gauge, ShieldAlert } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
+import { formatDate } from "../lib/formatters";
 import type { RepositoryListItem } from "../types";
 
 interface RepositoryCardGridProps {
@@ -107,21 +108,6 @@ function Metric({
       <dd className="mt-1 font-medium">{value}</dd>
     </div>
   );
-}
-
-function formatDate(value: string | null, locale: string): string {
-  if (!value) {
-    return "-";
-  }
-
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) {
-    return value;
-  }
-
-  return new Intl.DateTimeFormat(locale === "zh-CN" ? "zh-CN" : "en-US", {
-    dateStyle: "medium",
-  }).format(date);
 }
 
 function formatScore(value: number | null): string {

@@ -11,7 +11,7 @@ import {
 import { useTranslation } from "react-i18next";
 
 import { normalizeLocale } from "../i18n/locale";
-import { formatUnixTimestamp } from "../lib/formatters";
+import { formatDate, formatUnixTimestamp } from "../lib/formatters";
 import type { RepositoryDetailPayload } from "../types";
 
 interface RepositoryDetailPageProps {
@@ -332,21 +332,6 @@ function formatNumber(value: number, locale: string): string {
 
 function formatOptionalNumber(value: number | null): string {
   return value === null ? "-" : value.toString();
-}
-
-function formatDate(value: string | null, locale: string): string {
-  if (!value) {
-    return "-";
-  }
-
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) {
-    return value;
-  }
-
-  return new Intl.DateTimeFormat(locale === "zh-CN" ? "zh-CN" : "en-US", {
-    dateStyle: "medium",
-  }).format(date);
 }
 
 function formatBoolean(

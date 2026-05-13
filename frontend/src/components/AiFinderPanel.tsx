@@ -3,6 +3,8 @@ import { FormEvent, useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 
 import { normalizeLocale } from "../i18n/locale";
+import { getErrorMessage } from "../lib/errors";
+import { formatDateOnly } from "../lib/formatters";
 import type {
   AiFinderCandidate,
   AiFinderInput,
@@ -346,11 +348,11 @@ function EvidencePanel({
         />
         <EvidenceField
           label={t("finder.evidence.fields.starredAt")}
-          value={formatDate(candidate.starred_at, t("browse.repository.unknown"))}
+          value={formatDateOnly(candidate.starred_at, t("browse.repository.unknown"))}
         />
         <EvidenceField
           label={t("finder.evidence.fields.lastActive")}
-          value={formatDate(candidate.pushed_at, t("browse.repository.unknown"))}
+          value={formatDateOnly(candidate.pushed_at, t("browse.repository.unknown"))}
         />
       </div>
 
@@ -422,23 +424,4 @@ function EvidenceField({ label, value }: { label: string; value: string }) {
 function formatScore(value: number): string {
   const normalized = value <= 1 ? value * 100 : value;
   return `${Math.round(normalized)}%`;
-}
-
-function formatDate(value: string | null, fallback: string): string {
-  if (!value) {
-    return fallback;
-  }
-
-  return value.slice(0, 10);
-}
-
-function getErrorMessage(error: unknown): string {
-  if (typeof error === "object" && error !== null && "message" in error) {
-    const message = Reflect.get(error, "message");
-    if (typeof message === "string" && message.trim().length > 0) {
-      return message;
-    }
-  }
-
-  return "An unexpected error occurred.";
 }

@@ -1,6 +1,6 @@
 import type { AppLocale } from "../i18n/locale";
 
-function intlLocale(locale: AppLocale) {
+function intlLocale(locale: AppLocale | string) {
   return locale === "zh-CN" ? "zh-CN" : "en-US";
 }
 
@@ -63,4 +63,31 @@ export function formatBytes(bytes: number, locale: AppLocale) {
   }
 
   return `${formatter.format(value)} ${units[unitIndex]}`;
+}
+
+export function formatDate(
+  value: string | null | undefined,
+  locale: AppLocale | string,
+  fallback = "-",
+): string {
+  if (!value) {
+    return fallback;
+  }
+
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) {
+    return value;
+  }
+
+  return new Intl.DateTimeFormat(intlLocale(locale), {
+    dateStyle: "medium",
+  }).format(date);
+}
+
+export function formatDateOnly(value: string | null | undefined, fallback: string): string {
+  if (!value) {
+    return fallback;
+  }
+
+  return value.slice(0, 10);
 }
