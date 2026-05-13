@@ -15,10 +15,10 @@ interface JobPipelineSummaryProps {
 
 const toneClassNames: Record<JobPipelineTone, string> = {
   neutral: "border-border bg-card",
-  blue: "border-blue-200 bg-blue-50 text-blue-950",
-  amber: "border-amber-200 bg-amber-50 text-amber-950",
-  green: "border-emerald-200 bg-emerald-50 text-emerald-950",
-  red: "border-red-200 bg-red-50 text-red-950",
+  blue: "border-info/30 bg-info/10 text-info",
+  amber: "border-warning/30 bg-warning/10 text-warning",
+  green: "border-success/30 bg-success/10 text-success",
+  red: "border-destructive/30 bg-destructive/10 text-destructive",
 };
 
 export function JobPipelineSummary({ ariaLabel, items }: JobPipelineSummaryProps) {

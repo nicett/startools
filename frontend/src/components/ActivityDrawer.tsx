@@ -147,10 +147,10 @@ function visibleJobItems(payload?: JobCenterPayload | null): JobCenterItem[] {
 }
 
 function jobStatusClassName(status: JobStatus) {
-  if (status === "failed") return "border-red-300 bg-red-50 text-red-700";
+  if (status === "failed") return "border-destructive/40 bg-destructive/10 text-destructive";
   if (status === "pending" || status === "waiting") {
-    return "border-amber-300 bg-amber-50 text-amber-700";
+    return "border-warning/40 bg-warning/10 text-warning";
   }
-  if (status === "succeeded") return "border-emerald-300 bg-emerald-50 text-emerald-700";
+  if (status === "succeeded") return "border-success/40 bg-success/10 text-success";
   return "border-muted-foreground/20 bg-muted/40 text-muted-foreground";
 }

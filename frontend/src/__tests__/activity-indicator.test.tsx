@@ -187,8 +187,8 @@ test("uses warning styling instead of error styling when failures coexist with a
   );
 
   const button = screen.getByRole("button", { name: /background activity/i });
-  expect(button).toHaveClass("border-amber-300");
-  expect(button).not.toHaveClass("border-red-300");
+  expect(button).toHaveClass("border-warning/40");
+  expect(button).not.toHaveClass("border-destructive/40");
 });
 
 test("hides primary progress when there are only failed records and no active work", () => {

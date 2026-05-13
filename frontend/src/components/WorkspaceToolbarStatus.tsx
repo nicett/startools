@@ -190,7 +190,7 @@ function ConnectionBadge({ connected, label }: { connected: boolean; label: stri
     <span
       className={`inline-flex min-h-6 items-center rounded-full border px-2 text-[0.6875rem] font-medium ${
         connected
-          ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-700"
+          ? "border-success/30 bg-success/10 text-success"
           : "border-muted-foreground/20 bg-background/80 text-muted-foreground"
       }`}
     >

@@ -41,9 +41,9 @@ export function ActivityIndicator({
   const hasAttention = activeCount > 0 || failedCount > 0;
   const toneClassName =
     failedCount > 0 && activeCount === 0
-      ? "border-red-300 bg-red-50 text-red-700"
+      ? "border-destructive/40 bg-destructive/10 text-destructive"
       : failedCount > 0
-        ? "border-amber-300 bg-amber-50 text-amber-700"
+        ? "border-warning/40 bg-warning/10 text-warning"
         : "bg-background/70";
   const progressPercent = primaryProgress
     ? Math.min(100, Math.floor((primaryProgress.completed / Math.max(primaryProgress.total, 1)) * 100))

@@ -634,7 +634,7 @@ export function SettingsPage({
                           </p>
                         ) : null}
                         {localEmbeddingSelectionRequiresInstall ? (
-                          <p className="mt-2 text-xs text-red-600">
+                          <p className="mt-2 text-xs text-destructive">
                             {t("settings.localEmbeddingInstallRequired")}
                           </p>
                         ) : null}
@@ -782,7 +782,7 @@ export function SettingsPage({
               </p>
             ) : null}
             {selectedIndexFailed ? (
-              <p className="rounded-md border border-red-300 px-3 py-2 text-sm text-red-600">
+              <p className="rounded-md border border-destructive/40 px-3 py-2 text-sm text-destructive">
                 {t("settings.vectorIndexFailed", {
                   error: desiredIndex.last_error ?? "",
                 })}
@@ -854,7 +854,7 @@ export function SettingsPage({
           <p className="text-sm text-muted-foreground">{t("settings.accountStorageNotice")}</p>
           {isPurgeConfirmationOpen ? (
             <div className="space-y-3">
-              <p className="text-sm text-red-600">{t("settings.purgeWarning")}</p>
+              <p className="text-sm text-destructive">{t("settings.purgeWarning")}</p>
 
               <label className="grid gap-1 text-sm" htmlFor="purge-confirmation-input">
                 <span className="text-muted-foreground">
@@ -874,14 +874,14 @@ export function SettingsPage({
               </label>
 
               {purgeConfirmationError ? (
-                <p className="text-sm text-red-600">{purgeConfirmationError}</p>
+                <p className="text-sm text-destructive">{purgeConfirmationError}</p>
               ) : null}
               {purgeStatusMessage ? (
-                <p className="text-sm text-red-600">{purgeStatusMessage}</p>
+                <p className="text-sm text-destructive">{purgeStatusMessage}</p>
               ) : null}
 
               <button
-                className={`${buttonClassName} border-red-500 text-red-600 disabled:border-red-300 disabled:text-red-300`}
+                className={`${buttonClassName} border-destructive text-destructive disabled:border-destructive/40 disabled:text-destructive/40`}
                 aria-disabled={!purgeEnabled || isPurgingCurrentAccount}
                 disabled={!settings.github_configured || isPurgingCurrentAccount}
                 onClick={handlePurgeClick}
@@ -894,7 +894,7 @@ export function SettingsPage({
             </div>
           ) : (
             <button
-              className={`${buttonClassName} border-red-500 text-red-600 disabled:border-red-300 disabled:text-red-300`}
+              className={`${buttonClassName} border-destructive text-destructive disabled:border-destructive/40 disabled:text-destructive/40`}
               disabled={!settings.github_configured || isPurgingCurrentAccount}
               onClick={() => setIsPurgeConfirmationOpen(true)}
               type="button"
