@@ -282,8 +282,6 @@ impl Db {
             if let Some((Some(github_user_id), _)) = existing {
                 upsert_account_identity_stable(self.pool(), github_user_id, github_login, None)
                     .await?
-            } else if existing.is_some() {
-                upsert_account_legacy(self.pool(), github_login).await?
             } else {
                 upsert_account_legacy(self.pool(), github_login).await?
             }

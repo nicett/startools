@@ -140,6 +140,17 @@ async fn bootstrap_migration_seeds_controller_state_from_legacy_account_storage(
         })
         .await
         .unwrap();
+    sqlx::query("UPDATE accounts SET github_token = ?1 WHERE id = ?2")
+        .bind("legacy-account-token")
+        .bind(legacy_account_id)
+        .execute(account_db.pool())
+        .await
+        .unwrap();
+    sqlx::query("UPDATE app_settings SET github_token = ?1 WHERE id = 1")
+        .bind("legacy-settings-token")
+        .execute(account_db.pool())
+        .await
+        .unwrap();
 
     let controller_db = Db::controller_in_memory().await.unwrap();
     let migrated = seed_controller_from_account_storage_if_needed(

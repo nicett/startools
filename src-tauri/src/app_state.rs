@@ -120,12 +120,15 @@ impl AppState {
         controller_db_path: impl Into<String>,
         mounted_account: MountedAccountState,
     ) -> AppResult<Self> {
+        let secret_store = controller_db.secret_store();
         Ok(Self {
             controller_db,
             controller_db_path: controller_db_path.into(),
-            secret_store: InMemorySecretStore::shared(),
+            secret_store: secret_store.clone(),
             local_embedding_data_dir: Arc::new(default_local_embedding_data_dir()?),
-            mounted_account: Arc::new(RwLock::new(Some(Arc::new(mounted_account)))),
+            mounted_account: Arc::new(RwLock::new(Some(Arc::new(
+                mounted_account.with_secret_store(secret_store),
+            )))),
             activity_event_sink: Arc::new(RwLock::new(Arc::new(NoopActivityEventSink))),
             job_event_sink: Arc::new(RwLock::new(Arc::new(NoopJobEventSink))),
         })

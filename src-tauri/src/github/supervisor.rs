@@ -439,9 +439,10 @@ mod tests {
     };
     use std::{
         io::{Read, Write},
-        net::TcpListener,
+        net::{SocketAddr, TcpListener, TcpStream},
         sync::{Arc, Mutex},
         thread,
+        time::Duration,
     };
     use url::Url;
 
@@ -480,15 +481,18 @@ mod tests {
     }
 
     struct TestServer {
+        addr: SocketAddr,
         base_url: Url,
         handle: thread::JoinHandle<()>,
+        request_count: usize,
     }
 
     impl TestServer {
         fn spawn(responses: Vec<String>) -> Self {
             let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-            let base_url =
-                Url::parse(&format!("http://{}", listener.local_addr().unwrap())).unwrap();
+            let addr = listener.local_addr().unwrap();
+            let request_count = responses.len();
+            let base_url = Url::parse(&format!("http://{addr}")).unwrap();
             let handle = thread::spawn(move || {
                 for body in responses {
                     let (mut stream, _) = listener.accept().unwrap();
@@ -502,7 +506,12 @@ mod tests {
                 }
             });
 
-            Self { base_url, handle }
+            Self {
+                addr,
+                base_url,
+                handle,
+                request_count,
+            }
         }
 
         fn url(&self) -> Url {
@@ -512,6 +521,18 @@ mod tests {
 
     impl Drop for TestServer {
         fn drop(&mut self) {
+            for _ in 0..self.request_count {
+                if let Ok(mut stream) =
+                    TcpStream::connect_timeout(&self.addr, Duration::from_millis(50))
+                {
+                    let _ = stream.write_all(
+                        b"GET /__drain HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+                    );
+                    let _ = stream.set_read_timeout(Some(Duration::from_millis(50)));
+                    let mut buffer = [0; 128];
+                    let _ = stream.read(&mut buffer);
+                }
+            }
             let handle = std::mem::replace(&mut self.handle, thread::spawn(|| {}));
             handle.join().unwrap();
         }
@@ -546,7 +567,7 @@ mod tests {
         .unwrap();
 
         let server = TestServer::spawn(vec![r#"{"id":2,"login":"different-user"}"#.to_string()]);
-        let supervisor = SyncSupervisor::new(db.clone());
+        let supervisor = SyncSupervisor::new(db.clone()).with_secret_store(db.secret_store());
         supervisor
             .set_user_api_base_override_for_test(Some(server.url()))
             .await;
@@ -605,7 +626,7 @@ mod tests {
             r#"{"id":99,"login":"renamed-user"}"#.to_string(),
             "[]".to_string(),
         ]);
-        let supervisor = SyncSupervisor::new(db.clone());
+        let supervisor = SyncSupervisor::new(db.clone()).with_secret_store(db.secret_store());
         supervisor
             .set_user_api_base_override_for_test(Some(server.url()))
             .await;
@@ -668,6 +689,7 @@ mod tests {
         let server = TestServer::spawn(vec![r#"{"id":99,"login":"octo"}"#.to_string()]);
         let sink = Arc::new(RecordingSink::default());
         let supervisor = SyncSupervisor::new(db.clone())
+            .with_secret_store(db.secret_store())
             .with_event_sink(sink.clone() as Arc<dyn ActivityEventSink>);
         supervisor
             .set_user_api_base_override_for_test(Some(server.url()))
@@ -718,6 +740,7 @@ mod tests {
         let server = TestServer::spawn(vec![r#"{"id":99,"login":"octo"}"#.to_string()]);
         let sink = Arc::new(RecordingJobSink::default());
         let supervisor = SyncSupervisor::new(db.clone())
+            .with_secret_store(db.secret_store())
             .with_job_event_sink(sink.clone() as Arc<dyn JobEventSink>);
         supervisor
             .set_user_api_base_override_for_test(Some(server.url()))
@@ -778,6 +801,7 @@ mod tests {
         ]);
         let sink = Arc::new(RecordingJobSink::default());
         let supervisor = SyncSupervisor::new(db.clone())
+            .with_secret_store(db.secret_store())
             .with_job_event_sink(sink.clone() as Arc<dyn JobEventSink>);
         supervisor
             .set_user_api_base_override_for_test(Some(server.url()))
