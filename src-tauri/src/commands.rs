@@ -57,7 +57,7 @@ use crate::storage::{
     AppSettings, Db, JobCenterFilter, JobInput, JobKind, JobStage, JobStatus, JobUpdateInput,
     SettingsInput,
 };
-use crate::system::storage_usage::{calculate_storage_usage, StorageUsageSnapshot};
+use crate::system::storage_usage::{calculate_storage_usage_async, StorageUsageSnapshot};
 use crate::tasks::repository_analysis_job::{
     ensure_repository_analysis_job_item, has_unfinished_repository_analysis_job_item,
 };
@@ -597,7 +597,8 @@ pub async fn load_settings_payload_with_storage_paths(
 ) -> AppResult<SettingsPayload> {
     let _ = db.current_account().await?;
     let settings = db.get_settings().await?;
-    let storage_usage = calculate_storage_usage(sqlite_db_path, vector_db_path)
+    let storage_usage = calculate_storage_usage_async(sqlite_db_path, vector_db_path)
+        .await
         .map(StorageUsagePayload::from)
         .unwrap_or_else(|_| StorageUsagePayload::empty());
     build_settings_payload(settings, storage_usage, None, Some(db)).await
@@ -611,7 +612,8 @@ pub async fn load_settings_payload_with_storage_paths_and_local_embedding_data_d
 ) -> AppResult<SettingsPayload> {
     let _ = db.current_account().await?;
     let settings = db.get_settings().await?;
-    let storage_usage = calculate_storage_usage(sqlite_db_path, vector_db_path)
+    let storage_usage = calculate_storage_usage_async(sqlite_db_path, vector_db_path)
+        .await
         .map(StorageUsagePayload::from)
         .unwrap_or_else(|_| StorageUsagePayload::empty());
     build_settings_payload(
@@ -1090,7 +1092,8 @@ async fn load_settings_payload_for_state(state: &AppState) -> AppResult<Settings
         .controller_db
         .get_settings_with_secrets(state.secret_store.as_ref())
         .await?;
-    let storage_usage = calculate_storage_usage(&sqlite_db_path, &vector_db_path)
+    let storage_usage = calculate_storage_usage_async(&sqlite_db_path, &vector_db_path)
+        .await
         .map(StorageUsagePayload::from)
         .unwrap_or_else(|_| StorageUsagePayload::empty());
     let local_embedding_data_dir = state.local_embedding_data_dir();
@@ -1611,9 +1614,17 @@ pub async fn sign_out_current_account_payload(state: &AppState) -> AppResult<Set
 }
 
 async fn delete_account_storage_root(account_root: &std::path::Path) -> AppResult<()> {
+    let account_root = account_root.to_path_buf();
     let mut last_error = None;
     for attempt in 0..5 {
-        match std::fs::remove_dir_all(account_root) {
+        let deletion_path = account_root.clone();
+        let delete_result =
+            tokio::task::spawn_blocking(move || std::fs::remove_dir_all(deletion_path))
+                .await
+                .map_err(|err| {
+                    AppError::Storage(format!("join account storage deletion task: {err}"))
+                })?;
+        match delete_result {
             Ok(()) => return Ok(()),
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
             Err(err) if attempt < 4 => {
@@ -1778,7 +1789,8 @@ async fn save_merged_settings_payload_for_state(
         .controller_db
         .get_settings_with_secrets(state.secret_store.as_ref())
         .await?;
-    let storage_usage = calculate_storage_usage(&sqlite_db_path, &vector_db_path)
+    let storage_usage = calculate_storage_usage_async(&sqlite_db_path, &vector_db_path)
+        .await
         .map(StorageUsagePayload::from)
         .unwrap_or_else(|_| StorageUsagePayload::empty());
     build_settings_payload(
@@ -2483,7 +2495,8 @@ pub async fn save_settings_payload_with_storage_paths_and_local_embedding_data_d
     db.upsert_settings(merged).await?;
     let _ = db.current_account().await?;
     let settings = db.get_settings().await?;
-    let storage_usage = calculate_storage_usage(sqlite_db_path, vector_db_path)
+    let storage_usage = calculate_storage_usage_async(sqlite_db_path, vector_db_path)
+        .await
         .map(StorageUsagePayload::from)
         .unwrap_or_else(|_| StorageUsagePayload::empty());
     build_settings_payload(

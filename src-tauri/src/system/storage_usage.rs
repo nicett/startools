@@ -1,3 +1,4 @@
+use std::path::PathBuf;
 use std::{fs, io, path::Path};
 
 use chrono::Utc;
@@ -25,6 +26,18 @@ pub fn calculate_storage_usage(
         total_bytes: sqlite_bytes.saturating_add(vector_bytes),
         calculated_at: Utc::now().timestamp(),
     })
+}
+
+pub async fn calculate_storage_usage_async(
+    sqlite_db_path: impl AsRef<Path>,
+    vector_db_path: impl AsRef<Path>,
+) -> AppResult<StorageUsageSnapshot> {
+    let sqlite_db_path: PathBuf = sqlite_db_path.as_ref().to_path_buf();
+    let vector_db_path: PathBuf = vector_db_path.as_ref().to_path_buf();
+
+    tokio::task::spawn_blocking(move || calculate_storage_usage(sqlite_db_path, vector_db_path))
+        .await
+        .map_err(|err| AppError::Config(format!("join storage usage task: {err}")))?
 }
 
 fn file_size_or_zero(path: &Path) -> AppResult<u64> {

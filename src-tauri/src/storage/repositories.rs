@@ -1705,18 +1705,29 @@ pub async fn ensure_account_storage_initialized(
     let sqlite_path = account_dir.join("app.sqlite");
     let vector_path = account_dir.join("vectors");
 
-    std::fs::create_dir_all(&account_dir)
-        .map_err(|err| AppError::Storage(format!("create account storage directory: {err}")))?;
-    if !sqlite_path.exists() {
+    create_dir_all_blocking(account_dir.clone(), "create account storage directory").await?;
+    if !path_exists_blocking(sqlite_path.clone()).await? {
         let _db = Db::connect(&sqlite_path).await?;
     }
-    std::fs::create_dir_all(&vector_path)
-        .map_err(|err| AppError::Storage(format!("create account vector directory: {err}")))?;
+    create_dir_all_blocking(vector_path.clone(), "create account vector directory").await?;
 
     Ok(AccountStoragePaths {
         sqlite_path,
         vector_path,
     })
+}
+
+async fn create_dir_all_blocking(path: PathBuf, context: &'static str) -> AppResult<()> {
+    tokio::task::spawn_blocking(move || std::fs::create_dir_all(path))
+        .await
+        .map_err(|err| AppError::Storage(format!("join {context} task: {err}")))?
+        .map_err(|err| AppError::Storage(format!("{context}: {err}")))
+}
+
+async fn path_exists_blocking(path: PathBuf) -> AppResult<bool> {
+    tokio::task::spawn_blocking(move || path.exists())
+        .await
+        .map_err(|err| AppError::Storage(format!("join path existence task: {err}")))
 }
 
 async fn accounts_use_stable_identity(pool: &sqlx::SqlitePool) -> AppResult<bool> {

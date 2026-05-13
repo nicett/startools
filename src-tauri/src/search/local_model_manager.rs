@@ -44,7 +44,12 @@ pub async fn local_model_statuses_for_app_data_dir(
     cache_dir: &Path,
 ) -> AppResult<Vec<LocalModelInstallStatus>> {
     let supported_models = supported_local_models_for_app_data_dir(app_data_dir).await?;
-    local_model_statuses_for_supported_models(cache_dir, &supported_models)
+    let cache_dir = cache_dir.to_path_buf();
+    tokio::task::spawn_blocking(move || {
+        local_model_statuses_for_supported_models(&cache_dir, &supported_models)
+    })
+    .await
+    .map_err(|err| AppError::Search(format!("join local model status task: {err}")))?
 }
 
 pub async fn install_local_model(
@@ -70,16 +75,20 @@ pub async fn delete_local_model_cache_for_app_data_dir(
     ensure_runtime_catalog_model_supported(app_data_dir, model_id).await?;
 
     let model_dir = fastembed_model_cache_dir(cache_dir, model_id);
-    if model_dir.exists() {
-        fs::remove_dir_all(&model_dir).map_err(|err| {
-            AppError::Search(format!(
-                "remove model cache '{}': {err}",
-                model_dir.display()
-            ))
-        })?;
-    }
+    tokio::task::spawn_blocking(move || {
+        if model_dir.exists() {
+            fs::remove_dir_all(&model_dir).map_err(|err| {
+                AppError::Search(format!(
+                    "remove model cache '{}': {err}",
+                    model_dir.display()
+                ))
+            })?;
+        }
 
-    Ok(())
+        Ok(())
+    })
+    .await
+    .map_err(|err| AppError::Search(format!("join local model deletion task: {err}")))?
 }
 
 fn local_model_statuses_for_supported_models(
