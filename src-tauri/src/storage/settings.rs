@@ -346,9 +346,15 @@ impl Db {
         secret_store: &dyn SecretStore,
     ) -> AppResult<()> {
         self.clear_user_profile_settings().await?;
-        secret_store.delete_secret(&controller_settings_secret_key("github_token"))?;
-        secret_store.delete_secret(&controller_settings_secret_key("chat_api_key"))?;
-        secret_store.delete_secret(&controller_settings_secret_key("embedding_api_key"))?;
+        let db_secret_store = self.secret_store();
+        for key in [
+            controller_settings_secret_key("github_token"),
+            controller_settings_secret_key("chat_api_key"),
+            controller_settings_secret_key("embedding_api_key"),
+        ] {
+            secret_store.delete_secret(&key)?;
+            db_secret_store.delete_secret(&key)?;
+        }
         Ok(())
     }
 
