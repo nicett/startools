@@ -203,6 +203,7 @@ export function App() {
     localEmbeddingInstallSpeedBytesPerSecond,
     setLocalEmbeddingInstallSpeedBytesPerSecond,
   ] = useState<number | null>(null);
+  const [isDocumentVisible, setIsDocumentVisible] = useState(currentDocumentVisible);
   const tauriRuntime = useMemo(() => hasTauriRuntime(), []);
   const currentLocale = normalizeLocale(i18n.resolvedLanguage ?? i18n.language);
   const formattedStatusMessage = formatMessage(t, statusMessage);
@@ -225,6 +226,17 @@ export function App() {
         item.kind === "sync_stars" &&
         (item.status === "pending" || item.status === "running" || item.status === "waiting"),
     ) ?? false;
+
+  useEffect(() => {
+    function handleVisibilityChange() {
+      setIsDocumentVisible(currentDocumentVisible());
+    }
+
+    document.addEventListener("visibilitychange", handleVisibilityChange);
+    return () => {
+      document.removeEventListener("visibilitychange", handleVisibilityChange);
+    };
+  }, []);
 
   useEffect(() => {
     if (activeView !== "settings") {
@@ -261,7 +273,7 @@ export function App() {
   }, [activeView, tauriRuntime]);
 
   useEffect(() => {
-    if (!tauriRuntime || !installingLocalEmbeddingModelId) {
+    if (!tauriRuntime || !installingLocalEmbeddingModelId || !isDocumentVisible) {
       return;
     }
 
@@ -340,7 +352,7 @@ export function App() {
       cancelled = true;
       window.clearInterval(intervalId);
     };
-  }, [installingLocalEmbeddingModelId, tauriRuntime]);
+  }, [installingLocalEmbeddingModelId, isDocumentVisible, tauriRuntime]);
 
   useEffect(() => {
     if (!tauriRuntime) {
@@ -471,6 +483,9 @@ export function App() {
       setJobCenterPayload(null);
       return;
     }
+    if (!isDocumentVisible) {
+      return;
+    }
 
     let cancelled = false;
     let timeoutId: number | null = null;
@@ -498,7 +513,7 @@ export function App() {
         window.clearTimeout(timeoutId);
       }
     };
-  }, [refreshJobCenter, tauriRuntime]);
+  }, [isDocumentVisible, refreshJobCenter, tauriRuntime]);
 
   useEffect(() => {
     if (!tauriRuntime) {
@@ -510,6 +525,10 @@ export function App() {
     let refreshTimer: number | null = null;
 
     function scheduleRefresh() {
+      if (!isDocumentVisible) {
+        return;
+      }
+
       if (refreshTimer !== null) {
         window.clearTimeout(refreshTimer);
       }
@@ -543,7 +562,7 @@ export function App() {
       }
       unlisten?.();
     };
-  }, [refreshActivityCenter, tauriRuntime]);
+  }, [isDocumentVisible, refreshActivityCenter, tauriRuntime]);
 
   useEffect(() => {
     if (!tauriRuntime) {
@@ -555,6 +574,10 @@ export function App() {
     let refreshTimer: number | null = null;
 
     function scheduleRefresh() {
+      if (!isDocumentVisible) {
+        return;
+      }
+
       if (refreshTimer !== null) {
         window.clearTimeout(refreshTimer);
       }
@@ -588,11 +611,14 @@ export function App() {
       }
       unlisten?.();
     };
-  }, [refreshJobCenter, tauriRuntime]);
+  }, [isDocumentVisible, refreshJobCenter, tauriRuntime]);
 
   useEffect(() => {
     if (!tauriRuntime) {
       setActivityPayload(null);
+      return;
+    }
+    if (!isDocumentVisible) {
       return;
     }
 
@@ -623,7 +649,7 @@ export function App() {
         window.clearTimeout(timeoutId);
       }
     };
-  }, [tauriRuntime]);
+  }, [isDocumentVisible, tauriRuntime]);
 
   async function handleLocaleChange(locale: AppLocale) {
     persistLocale(locale);
@@ -1284,6 +1310,10 @@ function ShellNavButton({
 }
 
 export default App;
+
+function currentDocumentVisible(): boolean {
+  return document.visibilityState !== "hidden";
+}
 
 function formatMessage(
   t: (key: string, values?: Record<string, number | string>) => string,

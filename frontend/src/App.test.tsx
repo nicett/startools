@@ -494,6 +494,56 @@ describe("App home shell", () => {
     expect(screen.queryByRole("region", { name: "Workspace content" })).not.toBeInTheDocument();
   });
 
+  it("pauses background polling while the document is hidden", async () => {
+    let visibilityState: DocumentVisibilityState = "visible";
+    Object.defineProperty(document, "visibilityState", {
+      configurable: true,
+      get: () => visibilityState,
+    });
+
+    try {
+      render(<App />);
+      await screen.findByRole("navigation", { name: "Primary" });
+
+      await waitFor(() => expect(apiMocks.getJobCenter).toHaveBeenCalled());
+      await waitFor(() => expect(apiMocks.getActivityCenter).toHaveBeenCalled());
+
+      const jobCallsAfterInitialPoll = apiMocks.getJobCenter.mock.calls.length;
+      const activityCallsAfterInitialPoll = apiMocks.getActivityCenter.mock.calls.length;
+
+      vi.useFakeTimers();
+      visibilityState = "hidden";
+      await act(async () => {
+        document.dispatchEvent(new Event("visibilitychange"));
+      });
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(12_000);
+      });
+
+      expect(apiMocks.getJobCenter).toHaveBeenCalledTimes(jobCallsAfterInitialPoll);
+      expect(apiMocks.getActivityCenter).toHaveBeenCalledTimes(activityCallsAfterInitialPoll);
+
+      vi.useRealTimers();
+      visibilityState = "visible";
+      await act(async () => {
+        document.dispatchEvent(new Event("visibilitychange"));
+      });
+
+      await waitFor(() =>
+        expect(apiMocks.getJobCenter).toHaveBeenCalledTimes(jobCallsAfterInitialPoll + 1),
+      );
+      await waitFor(() =>
+        expect(apiMocks.getActivityCenter).toHaveBeenCalledTimes(
+          activityCallsAfterInitialPoll + 1,
+        ),
+      );
+    } finally {
+      vi.useRealTimers();
+      Reflect.deleteProperty(document, "visibilityState");
+    }
+  });
+
   it("opens GitHub login from the login page", async () => {
     const user = userEvent.setup();
     apiMocks.hasTauriRuntime.mockReturnValue(true);
