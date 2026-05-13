@@ -118,12 +118,15 @@ export function SettingsPage({
 }: SettingsPageProps) {
   const { t } = useTranslation();
   const [chatProvider, setChatProvider] = useState(settings.chat_provider ?? "openai-compatible");
+  const [isChatProviderDirty, setIsChatProviderDirty] = useState(false);
   const [chatBaseUrl, setChatBaseUrl] = useState(settings.chat_base_url ?? "");
   const [isChatBaseUrlDirty, setIsChatBaseUrlDirty] = useState(false);
   const [chatApiKey, setChatApiKey] = useState("");
   const [isChatApiKeyDirty, setIsChatApiKeyDirty] = useState(false);
   const [chatModel, setChatModel] = useState(settings.chat_model ?? "");
+  const [isChatModelDirty, setIsChatModelDirty] = useState(false);
   const [embeddingProvider, setEmbeddingProvider] = useState(initialEmbeddingProvider(settings));
+  const [isEmbeddingProviderDirty, setIsEmbeddingProviderDirty] = useState(false);
   const [embeddingRemoteBaseUrl, setEmbeddingRemoteBaseUrl] = useState(
     settings.embedding_base_url ?? "",
   );
@@ -133,9 +136,11 @@ export function SettingsPage({
   const [embeddingRemoteModel, setEmbeddingRemoteModel] = useState(
     initialRemoteEmbeddingModel(settings),
   );
+  const [isEmbeddingRemoteModelDirty, setIsEmbeddingRemoteModelDirty] = useState(false);
   const [embeddingLocalModel, setEmbeddingLocalModel] = useState(
     initialLocalEmbeddingModel(settings),
   );
+  const [isEmbeddingLocalModelDirty, setIsEmbeddingLocalModelDirty] = useState(false);
   const [inputPrice, setInputPrice] = useState(settings.input_price_per_million?.toString() ?? "");
   const [outputPrice, setOutputPrice] = useState(settings.output_price_per_million?.toString() ?? "");
   const [isInputPriceDirty, setIsInputPriceDirty] = useState(false);
@@ -145,27 +150,53 @@ export function SettingsPage({
   const [purgeConfirmationError, setPurgeConfirmationError] = useState<string | null>(null);
 
   useEffect(() => {
-    setChatProvider(settings.chat_provider ?? "openai-compatible");
-    setChatBaseUrl(settings.chat_base_url ?? "");
-    setIsChatBaseUrlDirty(false);
-    setChatApiKey("");
-    setIsChatApiKeyDirty(false);
-    setChatModel(settings.chat_model ?? "");
-    setEmbeddingProvider(initialEmbeddingProvider(settings));
-    setEmbeddingRemoteBaseUrl(settings.embedding_base_url ?? "");
-    setIsEmbeddingRemoteBaseUrlDirty(false);
-    setEmbeddingRemoteApiKey("");
-    setIsEmbeddingRemoteApiKeyDirty(false);
-    setEmbeddingRemoteModel(initialRemoteEmbeddingModel(settings));
-    setEmbeddingLocalModel(initialLocalEmbeddingModel(settings));
-    setInputPrice(settings.input_price_per_million?.toString() ?? "");
-    setOutputPrice(settings.output_price_per_million?.toString() ?? "");
-    setIsInputPriceDirty(false);
-    setIsOutputPriceDirty(false);
-    setIsPurgeConfirmationOpen(false);
-    setPurgeInput("");
-    setPurgeConfirmationError(null);
-  }, [currentLocale, settings]);
+    if (!isChatProviderDirty) {
+      setChatProvider(settings.chat_provider ?? "openai-compatible");
+    }
+    if (!isChatBaseUrlDirty) {
+      setChatBaseUrl(settings.chat_base_url ?? "");
+    }
+    if (!isChatApiKeyDirty) {
+      setChatApiKey("");
+    }
+    if (!isChatModelDirty) {
+      setChatModel(settings.chat_model ?? "");
+    }
+    if (!isEmbeddingProviderDirty) {
+      setEmbeddingProvider(initialEmbeddingProvider(settings));
+    }
+    if (!isEmbeddingRemoteBaseUrlDirty) {
+      setEmbeddingRemoteBaseUrl(settings.embedding_base_url ?? "");
+    }
+    if (!isEmbeddingRemoteApiKeyDirty) {
+      setEmbeddingRemoteApiKey("");
+    }
+    if (!isEmbeddingRemoteModelDirty) {
+      setEmbeddingRemoteModel(initialRemoteEmbeddingModel(settings));
+    }
+    if (!isEmbeddingLocalModelDirty) {
+      setEmbeddingLocalModel(initialLocalEmbeddingModel(settings));
+    }
+    if (!isInputPriceDirty) {
+      setInputPrice(settings.input_price_per_million?.toString() ?? "");
+    }
+    if (!isOutputPriceDirty) {
+      setOutputPrice(settings.output_price_per_million?.toString() ?? "");
+    }
+  }, [
+    isChatApiKeyDirty,
+    isChatBaseUrlDirty,
+    isChatModelDirty,
+    isChatProviderDirty,
+    isEmbeddingLocalModelDirty,
+    isEmbeddingProviderDirty,
+    isEmbeddingRemoteApiKeyDirty,
+    isEmbeddingRemoteBaseUrlDirty,
+    isEmbeddingRemoteModelDirty,
+    isInputPriceDirty,
+    isOutputPriceDirty,
+    settings,
+  ]);
 
   const chatProviderOptions = useMemo(
     () =>
@@ -291,13 +322,16 @@ export function SettingsPage({
   const purgeEnabled = settings.github_configured && purgeInput.trim() === purgeConfirmationText;
 
   function handleEmbeddingProviderChange(value: string) {
+    setIsEmbeddingProviderDirty(true);
     setEmbeddingProvider(value);
     if (value === LOCAL_EMBEDDING_PROVIDER) {
+      setIsEmbeddingLocalModelDirty(true);
       setEmbeddingLocalModel((current) => current.trim() || DEFAULT_LOCAL_EMBEDDING_MODEL);
     }
   }
 
   function handleSelectLocalEmbeddingModel(modelId: string) {
+    setIsEmbeddingLocalModelDirty(true);
     setEmbeddingLocalModel(modelId);
   }
 
@@ -410,7 +444,10 @@ export function SettingsPage({
             <span className="text-muted-foreground">{t("settings.chatProvider")}</span>
             <select
               className={fieldClassName}
-              onChange={(event) => setChatProvider(event.target.value)}
+              onChange={(event) => {
+                setIsChatProviderDirty(true);
+                setChatProvider(event.target.value);
+              }}
               value={chatProvider}
             >
               {chatProviderOptions.map((provider) => (
@@ -462,7 +499,10 @@ export function SettingsPage({
             <span className="text-muted-foreground">{t("settings.chatModelName")}</span>
             <input
               className={fieldClassName}
-              onChange={(event) => setChatModel(event.target.value)}
+              onChange={(event) => {
+                setIsChatModelDirty(true);
+                setChatModel(event.target.value);
+              }}
               type="text"
               value={chatModel}
             />
@@ -686,7 +726,10 @@ export function SettingsPage({
                 <span className="text-muted-foreground">{t("settings.embeddingModelName")}</span>
                 <input
                   className={fieldClassName}
-                  onChange={(event) => setEmbeddingRemoteModel(event.target.value)}
+                  onChange={(event) => {
+                    setIsEmbeddingRemoteModelDirty(true);
+                    setEmbeddingRemoteModel(event.target.value);
+                  }}
                   type="text"
                   value={embeddingRemoteModel}
                 />

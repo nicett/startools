@@ -2375,12 +2375,33 @@ pub async fn run_ai_finder_command_payload_for_state(
 fn validate_external_url(url: &str) -> AppResult<Url> {
     let parsed =
         Url::parse(url).map_err(|err| AppError::Config(format!("Invalid external URL: {err}")))?;
+    let lower_url = url.to_ascii_lowercase();
+    if !lower_url.starts_with("http://") && !lower_url.starts_with("https://") {
+        return Err(AppError::Config(
+            "External URL must use an explicit http(s) network URL".to_string(),
+        ));
+    }
+
     match parsed.scheme() {
-        "http" | "https" => Ok(parsed),
+        "http" | "https" => {}
         scheme => Err(AppError::Config(format!(
             "Unsupported external URL scheme: {scheme}"
-        ))),
+        )))?,
     }
+
+    if parsed.host_str().is_none() {
+        return Err(AppError::Config(
+            "External URL must include a network host".to_string(),
+        ));
+    }
+
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err(AppError::Config(
+            "External URL must not include credentials".to_string(),
+        ));
+    }
+
+    Ok(parsed)
 }
 
 fn open_external_url_payload(app: &AppHandle, url: &str) -> AppResult<()> {
@@ -3354,7 +3375,8 @@ mod tests {
         callback_locale, github_callback_html, github_callback_url_for_port, load_settings_payload,
         load_settings_payload_for_state, merge_settings, merge_settings_patch, non_empty,
         request_sync_payload, resolve_github_oauth_credentials, sanitize_command_error,
-        sanitize_purge_command_error, EmbeddedGitHubOAuthConfig, SettingsPatchInput,
+        sanitize_purge_command_error, validate_external_url, EmbeddedGitHubOAuthConfig,
+        SettingsPatchInput,
     };
     use crate::{
         app_state::{AppState, MountedAccountState},
@@ -3583,6 +3605,15 @@ mod tests {
             Some(Some("https://api.example.test/v1".to_string()))
         );
         assert_eq!(set.input_price_per_million, Some(Some(0.15)));
+    }
+
+    #[test]
+    fn validate_external_url_requires_network_url_without_credentials() {
+        assert!(validate_external_url("https://github.com/tauri-apps/tauri").is_ok());
+        assert!(validate_external_url("https:github.com/tauri-apps/tauri").is_err());
+        assert!(validate_external_url("https://user@example.test/path").is_err());
+        assert!(validate_external_url("https://user:secret@example.test/path").is_err());
+        assert!(validate_external_url("mailto:security@example.test").is_err());
     }
 
     #[test]

@@ -287,6 +287,61 @@ test("keeps persisted chat api key out of the replacement input", async () => {
   expect(screen.getByText(/Chat API key configured/i)).toBeInTheDocument();
 });
 
+test("preserves dirty AI form fields when refreshed settings arrive", async () => {
+  await i18n.changeLanguage("en");
+  const user = userEvent.setup();
+  const props = {
+    settings: configuredSettings,
+    localEmbeddingModels,
+    currentLocale: "en" as const,
+    isSigningIn: false,
+    isSyncing: false,
+    isSavingAiSettings: false,
+    isTestingChat: false,
+    onLocaleChange: vi.fn(),
+    onSignInWithGitHub: vi.fn(),
+    onSyncStars: vi.fn(),
+    onSaveAiSettings: vi.fn(),
+    onSignOutCurrentAccount: vi.fn(),
+    onPurgeCurrentAccountAndSignOut: vi.fn(),
+    onTestChatConnection: vi.fn(),
+  };
+
+  const view = render(<SettingsPage {...props} />);
+
+  await user.clear(screen.getByRole("textbox", { name: /Chat base URL/i }));
+  await user.type(screen.getByRole("textbox", { name: /Chat base URL/i }), "https://draft.test/v1");
+  await user.clear(screen.getByRole("textbox", { name: /^Chat model$/i }));
+  await user.type(screen.getByRole("textbox", { name: /^Chat model$/i }), "draft-chat-model");
+  await user.clear(screen.getByRole("textbox", { name: /^Embedding model$/i }));
+  await user.type(
+    screen.getByRole("textbox", { name: /^Embedding model$/i }),
+    "draft-embedding-model",
+  );
+
+  view.rerender(
+    <SettingsPage
+      {...props}
+      settings={{
+        ...configuredSettings,
+        chat_base_url: "https://server-refresh.test/v1",
+        chat_model: "server-chat-model",
+        embedding_model: "server-embedding-model",
+      }}
+    />,
+  );
+
+  expect(screen.getByRole("textbox", { name: /Chat base URL/i })).toHaveValue(
+    "https://draft.test/v1",
+  );
+  expect(screen.getByRole("textbox", { name: /^Chat model$/i })).toHaveValue(
+    "draft-chat-model",
+  );
+  expect(screen.getByRole("textbox", { name: /^Embedding model$/i })).toHaveValue(
+    "draft-embedding-model",
+  );
+});
+
 test("shows the local semantic search notice and hides remote embedding credentials in local mode", async () => {
   await i18n.changeLanguage("en");
 
