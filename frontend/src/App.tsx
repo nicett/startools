@@ -672,7 +672,10 @@ export function App() {
     setIsDetailOpen(false);
   }
 
-  function applySignedOutState(nextSettings: SettingsPayload, message: string) {
+  function applySignedOutState(
+    nextSettings: SettingsPayload,
+    message: MessageDescriptor | string,
+  ) {
     setSettings(nextSettings);
     setDashboard(emptyDashboard);
     clearSignedInViewState();
@@ -776,11 +779,10 @@ export function App() {
       const result = await retryFailedJobs();
       await Promise.all([refreshJobCenter(), refreshLocalState()]);
       void refreshActivityCenter();
-      setStatusMessage(
-        currentLocale === "zh-CN"
-          ? `\u5df2\u91cd\u65b0\u6392\u961f ${result.affected_count} \u4e2a\u5931\u8d25\u4f5c\u4e1a\u3002`
-          : `Requeued ${result.affected_count} failed jobs.`,
-      );
+      setStatusMessage({
+        key: "app.retryFailedJobsStatus",
+        values: { count: result.affected_count },
+      });
     } catch (error) {
       setStatusMessage(getErrorMessage(error));
     } finally {
@@ -799,11 +801,10 @@ export function App() {
       const result = await retryJobItems({ item_ids: itemIds });
       await Promise.all([refreshJobCenter(), refreshLocalState()]);
       void refreshActivityCenter();
-      setStatusMessage(
-        currentLocale === "zh-CN"
-          ? `\u5df2\u91cd\u65b0\u6392\u961f ${result.affected_count} \u4e2a\u9009\u4e2d\u4f5c\u4e1a\u3002`
-          : `Requeued ${result.affected_count} selected jobs.`,
-      );
+      setStatusMessage({
+        key: "app.retrySelectedJobsStatus",
+        values: { count: result.affected_count },
+      });
     } catch (error) {
       setStatusMessage(getErrorMessage(error));
     } finally {
@@ -820,10 +821,7 @@ export function App() {
     try {
       const nextSettings = await signOutCurrentAccount();
       await Promise.all([refreshLocalState(), refreshJobCenter()]);
-      applySignedOutState(
-        nextSettings,
-        currentLocale === "zh-CN" ? "\u5df2\u9000\u51fa\u767b\u5f55" : "Signed out",
-      );
+      applySignedOutState(nextSettings, { key: "app.signedOut" });
     } catch (error) {
       setStatusMessage(getErrorMessage(error));
     }
@@ -845,12 +843,7 @@ export function App() {
     try {
       const nextSettings = await purgeCurrentAccountAndSignOut();
       await Promise.all([refreshLocalState(), refreshJobCenter()]);
-      applySignedOutState(
-        nextSettings,
-        currentLocale === "zh-CN"
-          ? "\u5df2\u6e05\u7406\u5f53\u524d\u8d26\u53f7\u672c\u5730\u6570\u636e\u5e76\u9000\u51fa\u767b\u5f55\u3002"
-          : "Purged local data for the current account and signed out.",
-      );
+      applySignedOutState(nextSettings, { key: "app.purgedAndSignedOut" });
     } catch (error) {
       const message = getErrorMessage(error);
       setStatusMessage(message);

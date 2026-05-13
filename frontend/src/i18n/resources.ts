@@ -305,7 +305,7 @@ export const resources = {
         starredRepos: "Starred repos",
         tokens: "Tokens",
         estimatedCost: "Estimated cost",
-        failures: "\u5931\u8d25\u4f5c\u4e1a",
+        failures: "Failures",
       },
       collections: {
         generatingTitle: "Generating AI collections",
@@ -869,6 +869,10 @@ enApp["githubSyncQueuedNeedsAi"] =
   "Upserted {{repositoriesUpserted}} repositories and added {{analysisTasksEnqueued}} analysis jobs. Configure AI to run them automatically.";
 enApp["queueingRepositoryAnalysis"] = "Queueing analysis for {{name}}";
 enApp["repositoryAnalysisQueued"] = "Queued analysis for {{name}}";
+enApp["retryFailedJobsStatus"] = "Requeued {{count}} failed jobs.";
+enApp["retrySelectedJobsStatus"] = "Requeued {{count}} selected jobs.";
+enApp["signedOut"] = "Signed out";
+enApp["purgedAndSignedOut"] = "Purged local data for the current account and signed out.";
 const zhApp = resources["zh-CN"].translation.app as Record<string, unknown>;
 zhApp["githubConnectedReady"] =
   "GitHub \u5df2\u8fde\u63a5\u3002\u68c0\u67e5\u8bbe\u7f6e\u540e\u518d\u540c\u6b65\u3002";
@@ -880,6 +884,13 @@ zhApp["githubSyncQueuedNeedsAi"] =
   "\u5df2\u5199\u5165 {{repositoriesUpserted}} \u4e2a\u4ed3\u5e93\uff0c\u5e76\u52a0\u5165 {{analysisTasksEnqueued}} \u4e2a\u5f85\u5206\u6790\u4f5c\u4e1a\u3002\u914d\u7f6e AI \u540e\u4f1a\u81ea\u52a8\u6267\u884c\u3002";
 zhApp["queueingRepositoryAnalysis"] = "\u6b63\u5728\u5c06 {{name}} \u52a0\u5165\u5206\u6790\u961f\u5217";
 zhApp["repositoryAnalysisQueued"] = "\u5df2\u5c06 {{name}} \u52a0\u5165\u5206\u6790\u961f\u5217";
+zhApp["retryFailedJobsStatus"] =
+  "\u5df2\u91cd\u65b0\u6392\u961f {{count}} \u4e2a\u5931\u8d25\u4f5c\u4e1a\u3002";
+zhApp["retrySelectedJobsStatus"] =
+  "\u5df2\u91cd\u65b0\u6392\u961f {{count}} \u4e2a\u9009\u4e2d\u4f5c\u4e1a\u3002";
+zhApp["signedOut"] = "\u5df2\u9000\u51fa\u767b\u5f55";
+zhApp["purgedAndSignedOut"] =
+  "\u5df2\u6e05\u7406\u5f53\u524d\u8d26\u53f7\u672c\u5730\u6570\u636e\u5e76\u9000\u51fa\u767b\u5f55\u3002";
 const enSync = resources.en.translation as Record<string, unknown>;
 enSync["sync"] = {
   title: "Sync center",
