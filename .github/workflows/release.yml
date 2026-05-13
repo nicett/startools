@@ -9,13 +9,40 @@ permissions:
   contents: write
 
 jobs:
-  windows:
-    name: Windows installer
-    runs-on: windows-latest
+  bundle:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Windows installer
+            os: windows-latest
+            bundles: nsis
+            artifact-name: startools-windows
+            artifact-path: src-tauri/target/release/bundle/nsis/*
+          - name: macOS disk image
+            os: macos-latest
+            bundles: dmg
+            artifact-name: startools-macos
+            artifact-path: src-tauri/target/release/bundle/dmg/*
+          - name: Linux packages
+            os: ubuntu-latest
+            bundles: deb,appimage
+            artifact-name: startools-linux
+            artifact-path: |
+              src-tauri/target/release/bundle/deb/*.deb
+              src-tauri/target/release/bundle/appimage/*.AppImage
 
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+
+      - name: Install Linux system dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf
 
       - name: Setup Node.js
         uses: actions/setup-node@v4
@@ -39,17 +66,17 @@ jobs:
         env:
           STARTOOLS_GITHUB_CLIENT_ID: ${{ secrets.STARTOOLS_GITHUB_CLIENT_ID }}
           STARTOOLS_GITHUB_CLIENT_SECRET: ${{ secrets.STARTOOLS_GITHUB_CLIENT_SECRET }}
-        run: npm run build
+        run: node frontend/node_modules/@tauri-apps/cli/tauri.js build --config src-tauri/tauri.conf.json --bundles ${{ matrix.bundles }}
 
-      - name: Upload installer artifact
+      - name: Upload bundle artifact
         uses: actions/upload-artifact@v4
         with:
-          name: startools-windows
-          path: src-tauri/target/release/bundle/nsis/*
+          name: ${{ matrix.artifact-name }}
+          path: ${{ matrix.artifact-path }}
           if-no-files-found: error
 
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          files: src-tauri/target/release/bundle/nsis/*
+          files: ${{ matrix.artifact-path }}
           fail_on_unmatched_files: true
