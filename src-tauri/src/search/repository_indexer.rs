@@ -1,7 +1,10 @@
 use crate::{
     domain::Repository,
     error::{AppError, AppResult},
-    search::{VectorDocumentInput, VectorDocumentKind, VectorStore, VectorUpsert},
+    search::{
+        path_segments::sanitize_model_path_segment, VectorDocumentInput, VectorDocumentKind,
+        VectorStore, VectorUpsert,
+    },
     storage::{
         search::{RepoEmbeddingStatusInput, RepoEmbeddingStatusKind},
         Db,
@@ -155,8 +158,8 @@ pub fn repository_vector_doc_id_for_model(
 
     format!(
         "{}:{}:{}",
-        safe_vector_doc_part(provider),
-        safe_vector_doc_part(model),
+        sanitize_model_path_segment(provider),
+        sanitize_model_path_segment(model),
         repository_vector_doc_id(account_id, repository_id)
     )
 }
@@ -261,23 +264,4 @@ async fn mark_repo_embedding_embedded(
         error_message: None,
     })
     .await
-}
-
-fn safe_vector_doc_part(value: &str) -> String {
-    let mut sanitized = String::new();
-    for ch in value.trim().chars() {
-        if matches!(ch, '/' | '\\') {
-            sanitized.push_str("__");
-        } else {
-            sanitized.push(
-                if ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_' | '.') {
-                    ch
-                } else {
-                    '_'
-                },
-            );
-        }
-    }
-
-    sanitized.trim_matches('_').to_string()
 }

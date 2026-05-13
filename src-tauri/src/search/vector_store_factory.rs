@@ -12,6 +12,7 @@ use crate::search::local_embedding_runtime::{
     local_embedding_cache_dir_from_data_dir, local_embedding_data_dir,
 };
 use crate::search::local_model_manager::local_model_statuses_for_app_data_dir;
+use crate::search::path_segments::sanitize_model_path_segment;
 use crate::storage::AppSettings;
 
 fn trimmed_non_empty(value: Option<&str>) -> Option<&str> {
@@ -37,27 +38,8 @@ pub fn vector_db_path_for_embedding_model(
     vector_root_path
         .as_ref()
         .join("indexes")
-        .join(sanitize_path_segment(provider))
-        .join(sanitize_path_segment(model))
-}
-
-fn sanitize_path_segment(value: &str) -> String {
-    let mut sanitized = String::new();
-    for ch in value.trim().chars() {
-        if matches!(ch, '/' | '\\') {
-            sanitized.push_str("__");
-        } else {
-            sanitized.push(
-                if ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_' | '.') {
-                    ch
-                } else {
-                    '_'
-                },
-            );
-        }
-    }
-
-    sanitized.trim_matches('_').to_string()
+        .join(sanitize_model_path_segment(provider))
+        .join(sanitize_model_path_segment(model))
 }
 
 pub async fn build_vector_store_from_settings(
