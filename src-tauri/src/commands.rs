@@ -63,8 +63,10 @@ use crate::tasks::repository_analysis_job::{
     ensure_repository_analysis_job_item, has_unfinished_repository_analysis_job_item,
 };
 
+mod external_url;
 mod oauth_callback;
 
+use external_url::open_external_url_payload;
 use oauth_callback::{
     github_callback_url_for_port, GITHUB_CALLBACK_HOST, GITHUB_CALLBACK_PATH,
     GITHUB_LOGIN_TIMEOUT_SECS,
@@ -2316,45 +2318,6 @@ pub async fn run_ai_finder_command_payload_for_state(
     .await
 }
 
-fn validate_external_url(url: &str) -> AppResult<Url> {
-    let parsed =
-        Url::parse(url).map_err(|err| AppError::Config(format!("Invalid external URL: {err}")))?;
-    let lower_url = url.to_ascii_lowercase();
-    if !lower_url.starts_with("http://") && !lower_url.starts_with("https://") {
-        return Err(AppError::Config(
-            "External URL must use an explicit http(s) network URL".to_string(),
-        ));
-    }
-
-    match parsed.scheme() {
-        "http" | "https" => {}
-        scheme => Err(AppError::Config(format!(
-            "Unsupported external URL scheme: {scheme}"
-        )))?,
-    }
-
-    if parsed.host_str().is_none() {
-        return Err(AppError::Config(
-            "External URL must include a network host".to_string(),
-        ));
-    }
-
-    if !parsed.username().is_empty() || parsed.password().is_some() {
-        return Err(AppError::Config(
-            "External URL must not include credentials".to_string(),
-        ));
-    }
-
-    Ok(parsed)
-}
-
-fn open_external_url_payload(app: &AppHandle, url: &str) -> AppResult<()> {
-    let parsed = validate_external_url(url)?;
-    app.opener()
-        .open_url(parsed.as_str(), None::<&str>)
-        .map_err(|err| AppError::Config(format!("Failed to open external URL: {err}")))
-}
-
 fn callback_locale(accept_language: Option<&str>) -> &'static str {
     if accept_language
         .unwrap_or_default()
@@ -3323,12 +3286,12 @@ pub async fn run_ai_finder(
 
 #[cfg(test)]
 mod tests {
+    use super::external_url::validate_external_url;
     use super::{
         callback_locale, github_callback_html, github_callback_url_for_port, load_settings_payload,
         load_settings_payload_for_state, merge_settings, merge_settings_patch, non_empty,
         request_sync_payload, resolve_github_oauth_credentials, sanitize_command_error,
-        sanitize_purge_command_error, validate_external_url, EmbeddedGitHubOAuthConfig,
-        SettingsPatchInput,
+        sanitize_purge_command_error, EmbeddedGitHubOAuthConfig, SettingsPatchInput,
     };
     use crate::{
         app_state::{AppState, MountedAccountState},
