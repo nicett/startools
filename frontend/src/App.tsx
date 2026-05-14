@@ -14,6 +14,7 @@ import { WorkspaceToolbarStatus } from "./components/WorkspaceToolbarStatus";
 import { useAdaptivePolling } from "./hooks/useAdaptivePolling";
 import { useDocumentVisibility } from "./hooks/useDocumentVisibility";
 import { useEventRefresh } from "./hooks/useEventRefresh";
+import { useRepositoryBrowser } from "./hooks/useRepositoryBrowser";
 import { normalizeLocale, persistLocale, type AppLocale } from "./i18n/locale";
 import {
   analyzeRepository,
@@ -22,10 +23,8 @@ import {
   getJobCenter,
   getLocalEmbeddingModelInstallProgress,
   getLocalEmbeddingModels,
-  getRepositoryDetail,
   getSettings,
   hasTauriRuntime,
-  listRepositories,
   openExternalUrl,
   purgeCurrentAccountAndSignOut,
   requestGitHubStarSync,
@@ -48,9 +47,6 @@ import type {
   JobCenterPayload,
   LocalEmbeddingModelInstallProgressPayload,
   LocalEmbeddingModelsPayload,
-  RepositoryDetailPayload,
-  RepositoryListInput,
-  RepositoryListItem,
   SaveSettingsInput,
   SettingsPayload,
 } from "./types";
@@ -75,15 +71,6 @@ const emptyDashboard: DashboardPayload = {
   estimated_cost_usd: 0,
   github_login: null,
   last_synced_at_ts: null,
-};
-
-const defaultBrowseInput: RepositoryListInput = {
-  query: null,
-  analysis_status: "all",
-  languages: [],
-  topics: [],
-  archived: null,
-  sort: "default",
 };
 
 const demoSettings: SettingsPayload = {
@@ -168,16 +155,6 @@ export function App() {
   const [isRetryingFailedJobs, setIsRetryingFailedJobs] = useState(false);
   const [isActivityDrawerOpen, setIsActivityDrawerOpen] = useState(false);
   const [isBackgroundJobsDrawerOpen, setIsBackgroundJobsDrawerOpen] = useState(false);
-  const [browseInput, setBrowseInput] = useState<RepositoryListInput>(defaultBrowseInput);
-  const [browseRepositories, setBrowseRepositories] = useState<RepositoryListItem[]>([]);
-  const [browseTotal, setBrowseTotal] = useState(0);
-  const [browseReloadVersion, setBrowseReloadVersion] = useState(0);
-  const [isBrowseLoading, setIsBrowseLoading] = useState(false);
-  const [browseErrorMessage, setBrowseErrorMessage] = useState<string | null>(null);
-  const [detailRepository, setDetailRepository] = useState<RepositoryDetailPayload | null>(null);
-  const [isDetailOpen, setIsDetailOpen] = useState(false);
-  const [isDetailLoading, setIsDetailLoading] = useState(false);
-  const [detailErrorMessage, setDetailErrorMessage] = useState<string | null>(null);
   const [currentStage, setCurrentStage] = useState<MessageDescriptor>({
     key: "app.homeShellReady",
   });
@@ -208,6 +185,11 @@ export function App() {
   ] = useState<number | null>(null);
   const isDocumentVisible = useDocumentVisibility();
   const tauriRuntime = useMemo(() => hasTauriRuntime(), []);
+  const repositoryBrowser = useRepositoryBrowser({
+    isBrowseActive: homeMode === "browse",
+    runtimeUnavailableMessage: t("detail.runtimeUnavailable"),
+    tauriRuntime,
+  });
   const currentLocale = normalizeLocale(i18n.resolvedLanguage ?? i18n.language);
   const formattedStatusMessage = formatMessage(t, statusMessage);
   const formattedCurrentStage = t(currentStage.key, currentStage.values);
@@ -391,49 +373,6 @@ export function App() {
     };
   }, [tauriRuntime]);
 
-  useEffect(() => {
-    if (!tauriRuntime) {
-      setBrowseRepositories([]);
-      setBrowseTotal(0);
-      setBrowseErrorMessage(null);
-      return;
-    }
-
-    if (homeMode !== "browse") {
-      return;
-    }
-
-    let cancelled = false;
-    setIsBrowseLoading(true);
-    setBrowseErrorMessage(null);
-
-    void (async () => {
-      try {
-        const payload = await listRepositories(browseInput);
-        if (cancelled) {
-          return;
-        }
-        setBrowseRepositories(payload.repositories);
-        setBrowseTotal(payload.total);
-      } catch (error) {
-        if (cancelled) {
-          return;
-        }
-        setBrowseRepositories([]);
-        setBrowseTotal(0);
-        setBrowseErrorMessage(getErrorMessage(error));
-      } finally {
-        if (!cancelled) {
-          setIsBrowseLoading(false);
-        }
-      }
-    })();
-
-    return () => {
-      cancelled = true;
-    };
-  }, [browseInput, browseReloadVersion, homeMode, tauriRuntime]);
-
   async function refreshLocalState() {
     if (!tauriRuntime) {
       return null;
@@ -513,19 +452,12 @@ export function App() {
   }
 
   function reloadBrowseResultsIfActive() {
-    if (homeMode === "browse") {
-      setBrowseReloadVersion((version) => version + 1);
-    }
+    repositoryBrowser.reloadBrowseResultsIfActive();
   }
 
   function clearSignedInViewState() {
-    setBrowseRepositories([]);
-    setBrowseTotal(0);
-    setBrowseErrorMessage(null);
     setJobCenterPayload(null);
-    setDetailRepository(null);
-    setDetailErrorMessage(null);
-    setIsDetailOpen(false);
+    repositoryBrowser.clearSignedInViewState();
   }
 
   function applySignedOutState(
@@ -540,32 +472,6 @@ export function App() {
     setCurrentStage({ key: "app.connectGithubPrompt" });
     setStatusMessage(message);
   }
-
-  const loadRepositoryDetail = useCallback(
-    async (repositoryId: number) => {
-      setIsDetailOpen(true);
-      setIsDetailLoading(true);
-      setDetailErrorMessage(null);
-
-      if (!tauriRuntime) {
-        setDetailRepository(null);
-        setDetailErrorMessage(t("detail.runtimeUnavailable"));
-        setIsDetailLoading(false);
-        return;
-      }
-
-      try {
-        const repository = await getRepositoryDetail(repositoryId);
-        setDetailRepository(repository);
-      } catch (error) {
-        setDetailRepository(null);
-        setDetailErrorMessage(getErrorMessage(error));
-      } finally {
-        setIsDetailLoading(false);
-      }
-    },
-    [tauriRuntime, t],
-  );
 
   async function handleGitHubLogin() {
     if (!tauriRuntime) {
@@ -756,23 +662,6 @@ export function App() {
     }
   }
 
-  const handleBrowseInputChange = useCallback((input: RepositoryListInput) => {
-    setBrowseInput(input);
-  }, []);
-
-  const handleOpenRepository = useCallback(
-    (repositoryId: number) => {
-      void loadRepositoryDetail(repositoryId);
-    },
-    [loadRepositoryDetail],
-  );
-
-  function handleBackToResults() {
-    setIsDetailOpen(false);
-    setDetailRepository(null);
-    setDetailErrorMessage(null);
-  }
-
   async function handleOpenExternalUrl(url: string) {
     if (!tauriRuntime) {
       window.open(url, "_blank", "noopener,noreferrer");
@@ -834,7 +723,7 @@ export function App() {
   }
 
   async function handleAnalyzeRepository() {
-    if (!detailRepository) {
+    if (!repositoryBrowser.detailRepository) {
       return;
     }
 
@@ -843,11 +732,11 @@ export function App() {
       return;
     }
 
-    const repositoryId = detailRepository.id;
+    const repositoryId = repositoryBrowser.detailRepository.id;
     setIsAnalyzingRepository(true);
     setCurrentStage({
       key: "app.queueingRepositoryAnalysis",
-      values: { name: detailRepository.full_name },
+      values: { name: repositoryBrowser.detailRepository.full_name },
     });
     setStatusMessage(null);
 
@@ -879,12 +768,12 @@ export function App() {
   const workspaceTitle = isJobCenterOpen
     ? t("jobs.title")
     : isSettingsOpen
-    ? t("settings.title")
-    : isDetailOpen && detailRepository
-      ? detailRepository.full_name
-      : homeMode === "browse"
-        ? t("home.mode.browse")
-        : t("home.mode.ai");
+      ? t("settings.title")
+      : repositoryBrowser.isDetailOpen && repositoryBrowser.detailRepository
+        ? repositoryBrowser.detailRepository.full_name
+        : homeMode === "browse"
+          ? t("home.mode.browse")
+          : t("home.mode.ai");
 
   function switchToHomeMode(mode: HomeMode) {
     setActiveView("home");
@@ -1060,24 +949,24 @@ export function App() {
                 </section>
               ) : (
                 <section className="min-h-[520px]">
-                  {isDetailOpen ? (
+                  {repositoryBrowser.isDetailOpen ? (
                     <RepositoryDetailPage
-                      errorMessage={detailErrorMessage}
+                      errorMessage={repositoryBrowser.detailErrorMessage}
                       isAnalyzing={isAnalyzingRepository}
-                      isLoading={isDetailLoading}
-                      repository={detailRepository}
+                      isLoading={repositoryBrowser.isDetailLoading}
+                      repository={repositoryBrowser.detailRepository}
                       onAnalyze={handleAnalyzeRepository}
-                      onBack={handleBackToResults}
+                      onBack={repositoryBrowser.handleBackToResults}
                       onOpenExternalUrl={handleOpenExternalUrl}
                     />
                   ) : homeMode === "browse" ? (
                     <RepositoryBrowser
-                      errorMessage={browseErrorMessage}
-                      isLoading={isBrowseLoading}
-                      repositories={browseRepositories}
-                      total={browseTotal}
-                      onInputChange={handleBrowseInputChange}
-                      onOpenRepository={handleOpenRepository}
+                      errorMessage={repositoryBrowser.browseErrorMessage}
+                      isLoading={repositoryBrowser.isBrowseLoading}
+                      repositories={repositoryBrowser.browseRepositories}
+                      total={repositoryBrowser.browseTotal}
+                      onInputChange={repositoryBrowser.handleBrowseInputChange}
+                      onOpenRepository={repositoryBrowser.handleOpenRepository}
                     />
                   ) : (
                     <AiFinderPanel
@@ -1093,7 +982,7 @@ export function App() {
                       vectorIndexLabel={`${settings.vector_index.indexed_repositories} / ${settings.vector_index.total_repositories}`}
                       isRuntimeAvailable={tauriRuntime}
                       onRunFinder={runAiFinder}
-                      onSelectCandidate={handleOpenRepository}
+                      onSelectCandidate={repositoryBrowser.handleOpenRepository}
                       repositoryCount={dashboard.repositories_count}
                     />
                   )}
