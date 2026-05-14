@@ -23,9 +23,7 @@ pub use crate::search::ai_finder::{
     AiFinderCandidatePayload, AiFinderInput, AiFinderPayload, AiFinderReasonGroupPayload,
 };
 use crate::search::fastembed_store::is_supported_fastembed_model;
-use crate::search::local_embedding_runtime::{
-    local_embedding_cache_dir_from_data_dir, local_embedding_data_dir,
-};
+use crate::search::local_embedding_runtime::local_embedding_cache_dir_from_data_dir;
 use crate::search::local_model_manager::{
     delete_local_model_cache_for_app_data_dir, install_local_model,
     local_model_statuses_for_app_data_dir,
@@ -82,7 +80,10 @@ use local_embedding_events::{
     model_download_job_event_payload, model_download_lock_key, model_download_unified_job_id,
     ModelDownloadJobEventInput,
 };
-use local_embedding_payload::local_embedding_models_payload_from_settings;
+use local_embedding_payload::{
+    local_embedding_models_payload_from_settings, local_embedding_ready_for_catalog_model,
+    validate_local_embedding_settings_for_persist,
+};
 use oauth_callback::{
     accept_github_callback, callback_locale, github_callback_url_for_port, write_html_response,
     GitHubCallbackQuery, GITHUB_CALLBACK_HOST,
@@ -795,41 +796,6 @@ async fn embedding_search_payload_for_settings(
         search_unavailable_reason,
         pending_promotion,
     })
-}
-
-async fn local_embedding_ready_for_catalog_model(
-    embedding_provider: Option<&str>,
-    embedding_model: Option<&str>,
-    local_embedding_data_dir_override: Option<&std::path::Path>,
-) -> bool {
-    let Some(model_id) = embedding_model else {
-        return false;
-    };
-    let Some(provider) = embedding_provider else {
-        return false;
-    };
-    if !matches!(provider, "local-fastembed" | "local_fastembed")
-        || !is_supported_fastembed_model(model_id)
-    {
-        return false;
-    }
-
-    let data_dir = match local_embedding_data_dir_override {
-        Some(path) => path.to_path_buf(),
-        None => match local_embedding_data_dir() {
-            Ok(path) => path,
-            Err(_) => return false,
-        },
-    };
-    let cache_dir = local_embedding_cache_dir_from_data_dir(&data_dir);
-    local_model_statuses_for_app_data_dir(&data_dir, &cache_dir)
-        .await
-        .map(|statuses| {
-            statuses
-                .into_iter()
-                .any(|status| status.id == model_id && status.installed)
-        })
-        .unwrap_or(false)
 }
 
 async fn mount_active_account_into_state(
@@ -1956,42 +1922,6 @@ pub async fn save_settings_payload_with_storage_paths_and_local_embedding_data_d
         Some(db),
     )
     .await
-}
-
-async fn validate_local_embedding_settings_for_persist(
-    input: &SettingsInput,
-    local_embedding_data_dir: &std::path::Path,
-) -> AppResult<()> {
-    let Some(provider) = input.embedding_provider.as_deref().map(str::trim) else {
-        return Ok(());
-    };
-    if !matches!(provider, "local-fastembed" | "local_fastembed") {
-        return Ok(());
-    }
-
-    let model_id = input
-        .embedding_model
-        .as_deref()
-        .map(str::trim)
-        .filter(|model| !model.is_empty())
-        .ok_or_else(|| {
-            AppError::Config(
-                "local embedding model must be installed before it can be selected".to_string(),
-            )
-        })?;
-    let cache_dir = local_embedding_cache_dir_from_data_dir(local_embedding_data_dir);
-    let installed = local_model_statuses_for_app_data_dir(local_embedding_data_dir, &cache_dir)
-        .await?
-        .into_iter()
-        .any(|status| status.id == model_id && status.installed);
-
-    if installed {
-        Ok(())
-    } else {
-        Err(AppError::Config(format!(
-            "local embedding model '{model_id}' must be installed before it can be selected"
-        )))
-    }
 }
 
 async fn chat_config_from_state(state: &AppState) -> AppResult<RigChatConfig> {

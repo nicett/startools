@@ -1,11 +1,17 @@
 use std::collections::{BTreeSet, HashMap};
 
 use crate::{
-    error::AppResult,
-    search::local_model_manager::{
-        local_model_statuses_for_app_data_dir, supported_local_models_for_app_data_dir,
+    error::{AppError, AppResult},
+    search::{
+        fastembed_store::is_supported_fastembed_model,
+        local_embedding_runtime::{
+            local_embedding_cache_dir_from_data_dir, local_embedding_data_dir,
+        },
+        local_model_manager::{
+            local_model_statuses_for_app_data_dir, supported_local_models_for_app_data_dir,
+        },
     },
-    storage::AppSettings,
+    storage::{AppSettings, SettingsInput},
 };
 
 use super::{LocalEmbeddingModelPayload, LocalEmbeddingModelsPayload};
@@ -72,4 +78,75 @@ pub(super) async fn local_embedding_models_payload_from_settings(
             })
             .collect(),
     })
+}
+
+pub(super) async fn local_embedding_ready_for_catalog_model(
+    embedding_provider: Option<&str>,
+    embedding_model: Option<&str>,
+    local_embedding_data_dir_override: Option<&std::path::Path>,
+) -> bool {
+    let Some(model_id) = embedding_model else {
+        return false;
+    };
+    let Some(provider) = embedding_provider else {
+        return false;
+    };
+    if !matches!(provider, "local-fastembed" | "local_fastembed")
+        || !is_supported_fastembed_model(model_id)
+    {
+        return false;
+    }
+
+    let data_dir = match local_embedding_data_dir_override {
+        Some(path) => path.to_path_buf(),
+        None => match local_embedding_data_dir() {
+            Ok(path) => path,
+            Err(_) => return false,
+        },
+    };
+    let cache_dir = local_embedding_cache_dir_from_data_dir(&data_dir);
+    local_model_statuses_for_app_data_dir(&data_dir, &cache_dir)
+        .await
+        .map(|statuses| {
+            statuses
+                .into_iter()
+                .any(|status| status.id == model_id && status.installed)
+        })
+        .unwrap_or(false)
+}
+
+pub(super) async fn validate_local_embedding_settings_for_persist(
+    input: &SettingsInput,
+    local_embedding_data_dir: &std::path::Path,
+) -> AppResult<()> {
+    let Some(provider) = input.embedding_provider.as_deref().map(str::trim) else {
+        return Ok(());
+    };
+    if !matches!(provider, "local-fastembed" | "local_fastembed") {
+        return Ok(());
+    }
+
+    let model_id = input
+        .embedding_model
+        .as_deref()
+        .map(str::trim)
+        .filter(|model| !model.is_empty())
+        .ok_or_else(|| {
+            AppError::Config(
+                "local embedding model must be installed before it can be selected".to_string(),
+            )
+        })?;
+    let cache_dir = local_embedding_cache_dir_from_data_dir(local_embedding_data_dir);
+    let installed = local_model_statuses_for_app_data_dir(local_embedding_data_dir, &cache_dir)
+        .await?
+        .into_iter()
+        .any(|status| status.id == model_id && status.installed);
+
+    if installed {
+        Ok(())
+    } else {
+        Err(AppError::Config(format!(
+            "local embedding model '{model_id}' must be installed before it can be selected"
+        )))
+    }
 }
