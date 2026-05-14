@@ -4,6 +4,10 @@ use std::{
 };
 
 use parking_lot::RwLock;
+use tokio::{
+    sync::Notify,
+    time::{timeout, Duration},
+};
 
 use crate::{
     activity_events::{ActivityEventPayload, ActivityEventSink, NoopActivityEventSink},
@@ -83,6 +87,7 @@ pub struct AppState {
     mounted_account: Arc<RwLock<Option<Arc<MountedAccountState>>>>,
     activity_event_sink: Arc<RwLock<Arc<dyn ActivityEventSink>>>,
     job_event_sink: Arc<RwLock<Arc<dyn JobEventSink>>>,
+    task_worker_notify: Arc<Notify>,
 }
 
 impl AppState {
@@ -103,6 +108,7 @@ impl AppState {
             mounted_account: Arc::new(RwLock::new(None)),
             activity_event_sink: Arc::new(RwLock::new(Arc::new(NoopActivityEventSink))),
             job_event_sink: Arc::new(RwLock::new(Arc::new(NoopJobEventSink))),
+            task_worker_notify: Arc::new(Notify::new()),
         })
     }
 
@@ -131,6 +137,7 @@ impl AppState {
             )))),
             activity_event_sink: Arc::new(RwLock::new(Arc::new(NoopActivityEventSink))),
             job_event_sink: Arc::new(RwLock::new(Arc::new(NoopJobEventSink))),
+            task_worker_notify: Arc::new(Notify::new()),
         })
     }
 
@@ -168,6 +175,7 @@ impl AppState {
                 .with_job_event_sink(job_sink)
         });
         *self.mounted_account.write() = mounted_account.map(Arc::new);
+        self.notify_task_workers();
     }
 
     pub fn set_activity_event_sink(&self, sink: Arc<dyn ActivityEventSink>) {
@@ -202,6 +210,14 @@ impl AppState {
 
     pub fn emit_job_event(&self, payload: JobEventPayload) {
         self.job_event_sink().emit_job_event(payload);
+    }
+
+    pub fn notify_task_workers(&self) {
+        self.task_worker_notify.notify_waiters();
+    }
+
+    pub async fn wait_for_task_worker_signal(&self, max_wait: Duration) {
+        let _ = timeout(max_wait, self.task_worker_notify.notified()).await;
     }
 }
 
@@ -240,6 +256,26 @@ mod tests {
 
         let account = state.mounted_account().unwrap();
         let _: Arc<MountedAccountState> = account;
+    }
+
+    #[tokio::test]
+    async fn task_worker_notify_wakes_waiters_before_timeout() {
+        let controller_db = Db::in_memory().await.unwrap();
+        let state = AppState::controller_only(controller_db, ":memory:");
+        let waiter_state = state.clone();
+        let waiter = tokio::spawn(async move {
+            waiter_state
+                .wait_for_task_worker_signal(std::time::Duration::from_secs(60))
+                .await;
+        });
+
+        tokio::task::yield_now().await;
+        state.notify_task_workers();
+
+        let join_result = tokio::time::timeout(std::time::Duration::from_millis(50), waiter)
+            .await
+            .expect("task worker notify should wake without waiting for the full timeout");
+        join_result.expect("task worker waiter should complete");
     }
 
     #[test]

@@ -1649,6 +1649,7 @@ pub async fn start_embedding_index_build_job_payload_for_state(
         Some(state.job_event_sink()),
     )
     .await?;
+    state.notify_task_workers();
 
     if completed {
         promote_active_embedding_model_if_strictly_ready(
@@ -1778,6 +1779,7 @@ async fn start_or_promote_embedding_index_job(
         Some(state.job_event_sink()),
     )
     .await?;
+    state.notify_task_workers();
     if completed {
         promote_active_embedding_model_if_strictly_ready(
             &state.controller_db,
@@ -1893,6 +1895,7 @@ async fn analyze_repository_payload_for_state(
         "Repository analysis already queued."
     } else {
         ensure_repository_analysis_job_item(&repository_db, account.id, repository.id).await?;
+        state.notify_task_workers();
         "Repository analysis queued."
     };
 
@@ -3201,9 +3204,13 @@ pub async fn sync_github_stars(
 ) -> Result<SyncRequestPayload, CommandError> {
     let supervisor = sync_supervisor_required(&state)
         .map_err(|error| sanitize_command_error(error, "Failed to sync GitHub stars"))?;
-    request_sync_payload(&supervisor, crate::storage::SyncTriggerSource::Manual)
+    let payload = request_sync_payload(&supervisor, crate::storage::SyncTriggerSource::Manual)
         .await
-        .map_err(|error| sanitize_command_error(error, "Failed to sync GitHub stars"))
+        .map_err(|error| sanitize_command_error(error, "Failed to sync GitHub stars"))?;
+    if payload.accepted {
+        state.notify_task_workers();
+    }
+    Ok(payload)
 }
 
 #[tauri::command]
@@ -3212,9 +3219,13 @@ pub async fn request_github_star_sync(
 ) -> Result<SyncRequestPayload, CommandError> {
     let supervisor = sync_supervisor_required(&state)
         .map_err(|error| sanitize_command_error(error, "Failed to request GitHub sync"))?;
-    request_sync_payload(&supervisor, crate::storage::SyncTriggerSource::Manual)
+    let payload = request_sync_payload(&supervisor, crate::storage::SyncTriggerSource::Manual)
         .await
-        .map_err(|error| sanitize_command_error(error, "Failed to request GitHub sync"))
+        .map_err(|error| sanitize_command_error(error, "Failed to request GitHub sync"))?;
+    if payload.accepted {
+        state.notify_task_workers();
+    }
+    Ok(payload)
 }
 
 #[tauri::command]

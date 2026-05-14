@@ -1,6 +1,6 @@
 use async_trait::async_trait;
 use std::sync::Arc;
-use tokio::time::{sleep, timeout, Duration};
+use tokio::time::{timeout, Duration};
 
 use crate::{
     activity_events::ActivityEventSink,
@@ -80,7 +80,9 @@ async fn run_repository_analysis_worker(state: AppState) -> AppResult<()> {
 
     loop {
         let Some(account) = state.mounted_account() else {
-            sleep(TASK_WORKER_POLL_INTERVAL).await;
+            state
+                .wait_for_task_worker_signal(TASK_WORKER_POLL_INTERVAL)
+                .await;
             continue;
         };
 
@@ -102,12 +104,18 @@ async fn run_repository_analysis_worker(state: AppState) -> AppResult<()> {
         .await
         {
             Ok(true) => {}
-            Ok(false) => sleep(TASK_WORKER_POLL_INTERVAL).await,
+            Ok(false) => {
+                state
+                    .wait_for_task_worker_signal(TASK_WORKER_POLL_INTERVAL)
+                    .await;
+            }
             Err(error) => {
                 if !is_transient_database_lock(&error) {
                     eprintln!("repository analysis worker iteration failed: {error}");
                 }
-                sleep(TASK_WORKER_POLL_INTERVAL).await;
+                state
+                    .wait_for_task_worker_signal(TASK_WORKER_POLL_INTERVAL)
+                    .await;
             }
         }
     }
@@ -116,7 +124,9 @@ async fn run_repository_analysis_worker(state: AppState) -> AppResult<()> {
 async fn run_vector_index_worker(state: AppState) -> AppResult<()> {
     loop {
         let Some(account) = state.mounted_account() else {
-            sleep(TASK_WORKER_POLL_INTERVAL).await;
+            state
+                .wait_for_task_worker_signal(TASK_WORKER_POLL_INTERVAL)
+                .await;
             continue;
         };
 
@@ -127,13 +137,17 @@ async fn run_vector_index_worker(state: AppState) -> AppResult<()> {
         let Some((embedding_provider, embedding_model)) =
             embedding_key_from_settings(settings.as_ref())
         else {
-            sleep(TASK_WORKER_POLL_INTERVAL).await;
+            state
+                .wait_for_task_worker_signal(TASK_WORKER_POLL_INTERVAL)
+                .await;
             continue;
         };
         let Some(vector_store) =
             configured_vector_store(settings.as_ref(), &account.vector_db_path).await?
         else {
-            sleep(TASK_WORKER_POLL_INTERVAL).await;
+            state
+                .wait_for_task_worker_signal(TASK_WORKER_POLL_INTERVAL)
+                .await;
             continue;
         };
 
@@ -150,12 +164,18 @@ async fn run_vector_index_worker(state: AppState) -> AppResult<()> {
         .await
         {
             Ok(true) => {}
-            Ok(false) => sleep(TASK_WORKER_POLL_INTERVAL).await,
+            Ok(false) => {
+                state
+                    .wait_for_task_worker_signal(TASK_WORKER_POLL_INTERVAL)
+                    .await;
+            }
             Err(error) => {
                 if !is_transient_database_lock(&error) {
                     eprintln!("vector index worker iteration failed: {error}");
                 }
-                sleep(TASK_WORKER_POLL_INTERVAL).await;
+                state
+                    .wait_for_task_worker_signal(TASK_WORKER_POLL_INTERVAL)
+                    .await;
             }
         }
     }
