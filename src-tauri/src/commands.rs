@@ -6,7 +6,7 @@ use std::{
 };
 use tauri::{AppHandle, Manager, State};
 use tauri_plugin_opener::OpenerExt;
-use tokio::{net::TcpListener, time::Duration};
+use tokio::net::TcpListener;
 
 use crate::activity::{
     load_activity_center_payload_for_state, ActivityCenterPayload, ActivityProgressPayload,
@@ -54,6 +54,7 @@ use crate::tasks::repository_analysis_job::{
     ensure_repository_analysis_job_item, has_unfinished_repository_analysis_job_item,
 };
 
+mod account_storage;
 mod command_errors;
 mod external_url;
 mod job_center_helpers;
@@ -68,6 +69,7 @@ mod storage_usage_payload;
 mod sync_payload;
 mod vector_index_payload;
 
+use account_storage::delete_account_storage_root;
 use command_errors::{
     sanitize_command_error, sanitize_purge_command_error, PURGE_REPOSITORY_JOBS_RUNNING_MESSAGE,
     PURGE_SYNC_RUNNING_MESSAGE,
@@ -1280,34 +1282,6 @@ pub async fn sign_out_current_account_payload(state: &AppState) -> AppResult<Set
         ))?;
     state.replace_mounted_account(None);
     load_settings_payload_for_state(state).await
-}
-
-async fn delete_account_storage_root(account_root: &std::path::Path) -> AppResult<()> {
-    let account_root = account_root.to_path_buf();
-    let mut last_error = None;
-    for attempt in 0..5 {
-        let deletion_path = account_root.clone();
-        let delete_result =
-            tokio::task::spawn_blocking(move || std::fs::remove_dir_all(deletion_path))
-                .await
-                .map_err(|err| {
-                    AppError::Storage(format!("join account storage deletion task: {err}"))
-                })?;
-        match delete_result {
-            Ok(()) => return Ok(()),
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-            Err(err) if attempt < 4 => {
-                last_error = Some(err);
-                tokio::time::sleep(Duration::from_millis(50)).await;
-            }
-            Err(err) => {
-                return Err(AppError::Storage(format!("delete account storage: {err}")));
-            }
-        }
-    }
-
-    let err = last_error.expect("retry loop stores the last deletion error");
-    Err(AppError::Storage(format!("delete account storage: {err}")))
 }
 
 pub async fn purge_current_account_and_sign_out_payload(
