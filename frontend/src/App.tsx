@@ -17,10 +17,10 @@ import { useDocumentVisibility } from "./hooks/useDocumentVisibility";
 import { useEventRefresh } from "./hooks/useEventRefresh";
 import { useJobCenterState } from "./hooks/useJobCenterState";
 import { useLocalEmbeddingModels } from "./hooks/useLocalEmbeddingModels";
+import { useRepositoryAnalysisAction } from "./hooks/useRepositoryAnalysisAction";
 import { useRepositoryBrowser } from "./hooks/useRepositoryBrowser";
 import { normalizeLocale, persistLocale, type AppLocale } from "./i18n/locale";
 import {
-  analyzeRepository,
   getActivityCenter,
   getDashboard,
   getSettings,
@@ -152,7 +152,6 @@ export function App() {
   const [isSigningIn, setIsSigningIn] = useState(false);
   const [isPurgingCurrentAccount, setIsPurgingCurrentAccount] = useState(false);
   const [purgeAccountStatusMessage, setPurgeAccountStatusMessage] = useState<string | null>(null);
-  const [isAnalyzingRepository, setIsAnalyzingRepository] = useState(false);
   const isDocumentVisible = useDocumentVisibility();
   const tauriRuntime = useMemo(() => hasTauriRuntime(), []);
   const repositoryBrowser = useRepositoryBrowser({
@@ -266,6 +265,15 @@ export function App() {
     onRefreshActivityCenter: refreshActivityCenter,
     onRefreshJobCenter: jobCenter.refreshJobCenter,
     onSettingsChanged: setSettings,
+    onStatusMessage: setStatusMessage,
+    tauriRuntime,
+  });
+  const repositoryAnalysis = useRepositoryAnalysisAction({
+    detailRepository: repositoryBrowser.detailRepository,
+    onCurrentStage: setCurrentStage,
+    onDashboardChanged: setDashboard,
+    onRefreshActivityCenter: refreshActivityCenter,
+    onReloadBrowseResults: repositoryBrowser.reloadBrowseResultsIfActive,
     onStatusMessage: setStatusMessage,
     tauriRuntime,
   });
@@ -447,47 +455,6 @@ export function App() {
       await openExternalUrl(url);
     } catch (error) {
       setStatusMessage(getErrorMessage(error));
-    }
-  }
-
-  async function handleAnalyzeRepository() {
-    if (!repositoryBrowser.detailRepository) {
-      return;
-    }
-
-    if (!tauriRuntime) {
-      setStatusMessage({ key: "app.syncDesktopOnly" });
-      return;
-    }
-
-    const repositoryId = repositoryBrowser.detailRepository.id;
-    setIsAnalyzingRepository(true);
-    setCurrentStage({
-      key: "app.queueingRepositoryAnalysis",
-      values: { name: repositoryBrowser.detailRepository.full_name },
-    });
-    setStatusMessage(null);
-
-    try {
-      const result = await analyzeRepository(repositoryId);
-      setDashboard(result.dashboard);
-      void refreshActivityCenter();
-      if (result.repository_full_name) {
-        setCurrentStage({
-          key: result.analyzed ? "app.repositoryAnalysisComplete" : "app.repositoryAnalysisQueued",
-          values: { name: result.repository_full_name },
-        });
-        setStatusMessage(result.summary ?? result.message);
-      } else {
-        setCurrentStage({ key: "app.noRepositoriesToAnalyze" });
-        setStatusMessage(result.message);
-      }
-      reloadBrowseResultsIfActive();
-    } catch (error) {
-      setCurrentStage({ key: "app.repositoryAnalysisFailed" });
-      setStatusMessage(getErrorMessage(error));
-    } finally {
-      setIsAnalyzingRepository(false);
     }
   }
 
@@ -690,10 +657,10 @@ export function App() {
                   {repositoryBrowser.isDetailOpen ? (
                     <RepositoryDetailPage
                       errorMessage={repositoryBrowser.detailErrorMessage}
-                      isAnalyzing={isAnalyzingRepository}
+                      isAnalyzing={repositoryAnalysis.isAnalyzingRepository}
                       isLoading={repositoryBrowser.isDetailLoading}
                       repository={repositoryBrowser.detailRepository}
-                      onAnalyze={handleAnalyzeRepository}
+                      onAnalyze={repositoryAnalysis.handleAnalyzeRepository}
                       onBack={repositoryBrowser.handleBackToResults}
                       onOpenExternalUrl={handleOpenExternalUrl}
                     />
