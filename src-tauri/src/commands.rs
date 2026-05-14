@@ -65,20 +65,16 @@ use crate::tasks::repository_analysis_job::{
 
 mod external_url;
 mod oauth_callback;
+mod oauth_config;
 
 use external_url::open_external_url_payload;
 use oauth_callback::{
     github_callback_url_for_port, GITHUB_CALLBACK_HOST, GITHUB_CALLBACK_PATH,
     GITHUB_LOGIN_TIMEOUT_SECS,
 };
+use oauth_config::{embedded_github_oauth_config, resolve_github_oauth_credentials};
 
 const JOB_WORKER_STALE_AFTER_SECONDS: i64 = 300;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct EmbeddedGitHubOAuthConfig {
-    client_id: Option<&'static str>,
-    client_secret: Option<&'static str>,
-}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DashboardPayload {
@@ -2347,28 +2343,6 @@ fn github_callback_html(success: bool, accept_language: Option<&str>) -> &'stati
     }
 }
 
-fn embedded_github_oauth_config() -> EmbeddedGitHubOAuthConfig {
-    EmbeddedGitHubOAuthConfig {
-        client_id: non_empty(option_env!("STARTOOLS_GITHUB_CLIENT_ID")),
-        client_secret: non_empty(option_env!("STARTOOLS_GITHUB_CLIENT_SECRET")),
-    }
-}
-
-fn resolve_github_oauth_credentials(
-    settings: Option<AppSettings>,
-    embedded: EmbeddedGitHubOAuthConfig,
-) -> Option<(String, String)> {
-    if let (Some(client_id), Some(client_secret)) = (embedded.client_id, embedded.client_secret) {
-        return Some((client_id.to_string(), client_secret.to_string()));
-    }
-
-    let settings = settings?;
-    let client_id = non_empty(settings.github_client_id.as_deref())?;
-    let client_secret = non_empty(settings.github_client_secret.as_deref())?;
-
-    Some((client_id.to_string(), client_secret.to_string()))
-}
-
 pub async fn semantic_search_payloads(query: &str) -> AppResult<Vec<SearchResultPayload>> {
     if query.trim().is_empty() {
         return Ok(vec![]);
@@ -3287,11 +3261,12 @@ pub async fn run_ai_finder(
 #[cfg(test)]
 mod tests {
     use super::external_url::validate_external_url;
+    use super::oauth_config::EmbeddedGitHubOAuthConfig;
     use super::{
         callback_locale, github_callback_html, github_callback_url_for_port, load_settings_payload,
         load_settings_payload_for_state, merge_settings, merge_settings_patch, non_empty,
         request_sync_payload, resolve_github_oauth_credentials, sanitize_command_error,
-        sanitize_purge_command_error, EmbeddedGitHubOAuthConfig, SettingsPatchInput,
+        sanitize_purge_command_error, SettingsPatchInput,
     };
     use crate::{
         app_state::{AppState, MountedAccountState},
