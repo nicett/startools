@@ -1,7 +1,6 @@
-use std::{
-    collections::HashMap,
-    sync::{Arc, Mutex},
-};
+use std::{collections::HashMap, sync::Arc};
+
+use parking_lot::Mutex;
 
 use crate::error::{AppError, AppResult};
 
@@ -108,25 +107,16 @@ impl SecretStore for InMemorySecretStore {
     fn set_secret(&self, key: &str, value: &str) -> AppResult<()> {
         self.values
             .lock()
-            .expect("in-memory secret store lock poisoned")
             .insert(key.to_string(), value.to_string());
         Ok(())
     }
 
     fn get_secret(&self, key: &str) -> AppResult<Option<String>> {
-        Ok(self
-            .values
-            .lock()
-            .expect("in-memory secret store lock poisoned")
-            .get(key)
-            .cloned())
+        Ok(self.values.lock().get(key).cloned())
     }
 
     fn delete_secret(&self, key: &str) -> AppResult<()> {
-        self.values
-            .lock()
-            .expect("in-memory secret store lock poisoned")
-            .remove(key);
+        self.values.lock().remove(key);
         Ok(())
     }
 }
@@ -157,5 +147,13 @@ mod tests {
             secret_key_for(None, "chat_api_key"),
             secret_key_for(None, "embedding_api_key")
         );
+    }
+
+    #[test]
+    fn in_memory_secret_store_uses_non_poisoning_mutex() {
+        let source = include_str!("secrets.rs");
+
+        assert!(source.contains("parking_lot::Mutex"));
+        assert!(!source.contains(concat!("lock ", "poisoned")));
     }
 }
