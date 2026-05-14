@@ -100,6 +100,7 @@ use state_access::{
     mounted_account, mounted_storage_paths, sync_supervisor_required,
 };
 use sync_payload::request_sync_payload;
+use vector_index_payload::vector_index_payload_for_settings;
 
 const JOB_WORKER_STALE_AFTER_SECONDS: i64 = 300;
 
@@ -708,50 +709,6 @@ async fn build_settings_payload(
             ..SettingsPayload::empty()
         },
     })
-}
-
-async fn vector_index_payload_for_settings(
-    account_db: Option<&Db>,
-    embedding_provider: Option<&str>,
-    embedding_model: Option<&str>,
-) -> AppResult<VectorIndexPayload> {
-    let provider = embedding_provider.map(str::to_string);
-    let model = embedding_model.map(str::to_string);
-    let (Some(db), Some(provider_ref), Some(model_ref)) =
-        (account_db, embedding_provider, embedding_model)
-    else {
-        return Ok(VectorIndexPayload::missing(provider, model));
-    };
-
-    match db
-        .embedding_index_job_for_model(provider_ref, model_ref)
-        .await?
-    {
-        Some(job) => {
-            let (indexed_repositories, total_repositories) = if job.status.as_str() == "completed" {
-                let counts = db
-                    .embedding_dependency_counts(provider_ref, model_ref)
-                    .await?;
-                if counts.starred_total > 0 || counts.embedded_count > 0 {
-                    (counts.embedded_count, counts.starred_total)
-                } else {
-                    (job.completed_count, job.total_count)
-                }
-            } else {
-                (job.completed_count, job.total_count)
-            };
-
-            Ok(VectorIndexPayload {
-                status: job.status.as_str().to_string(),
-                embedding_provider: Some(job.embedding_provider),
-                embedding_model: Some(job.embedding_model),
-                indexed_repositories,
-                total_repositories,
-                last_error: job.error_message,
-            })
-        }
-        None => Ok(VectorIndexPayload::missing(provider, model)),
-    }
 }
 
 async fn embedding_search_payload_for_settings(
