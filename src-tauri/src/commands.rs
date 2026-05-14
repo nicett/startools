@@ -45,7 +45,8 @@ use crate::search::{
         start_or_resume_unified_embedding_index_job, unified_embedding_index_job_id,
     },
     embedding_index_readiness::{
-        embedding_index_readiness, promote_active_embedding_model_if_strictly_ready,
+        active_index_unavailable_reason, embedding_index_readiness,
+        promote_active_embedding_model_if_strictly_ready,
     },
     VectorStore,
 };
@@ -532,12 +533,38 @@ impl From<StorageUsageSnapshot> for StorageUsagePayload {
 }
 
 pub async fn load_dashboard_payload(db: &Db) -> AppResult<DashboardPayload> {
+    let current_account = db.current_account().await?;
+    load_dashboard_payload_from_account_db(Some(db), current_account).await
+}
+
+async fn load_dashboard_payload_from_account_db(
+    account_db: Option<&Db>,
+    current_account: Option<AccountRow>,
+) -> AppResult<DashboardPayload> {
+    let Some(db) = account_db else {
+        let (github_login, last_synced_at_ts) = current_account
+            .map(|account| (Some(account.github_login), account.last_synced_at_ts))
+            .unwrap_or((None, None));
+        return Ok(DashboardPayload {
+            collections_count: 0,
+            repositories_count: 0,
+            failed_tasks_count: 0,
+            running_repositories_count: 0,
+            pending_repositories_count: 0,
+            failed_repositories_count: 0,
+            recent_completed_tasks_count: 0,
+            total_tokens: 0,
+            estimated_cost_usd: 0.0,
+            github_login,
+            last_synced_at_ts,
+        });
+    };
+
     let usage = db.usage_totals().await?;
     let collections_count = sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM collections")
         .fetch_one(db.pool())
         .await
         .map_err(|err| AppError::Storage(format!("count collections: {err}")))?;
-    let current_account = db.current_account().await?;
     let account_id = current_account.as_ref().map(|account| account.id);
     let progress_counts = db.dashboard_job_progress_counts(account_id).await?;
     let (github_login, repositories_count, last_synced_at_ts) = match current_account {
@@ -832,8 +859,11 @@ async fn embedding_search_payload_for_settings(
         Some("active_index_unavailable".to_string())
     } else if !active_index_ready {
         Some(
-            active_index_unavailable_reason(active_index_readiness, active_index.status.as_str())
-                .to_string(),
+            active_index_unavailable_reason(
+                active_index_readiness,
+                Some(active_index.status.as_str()),
+            )
+            .to_string(),
         )
     } else {
         None
@@ -862,46 +892,6 @@ async fn embedding_search_payload_for_settings(
         search_unavailable_reason,
         pending_promotion,
     })
-}
-
-fn active_index_unavailable_reason(
-    readiness: Option<crate::search::embedding_index_readiness::EmbeddingIndexReadiness>,
-    fallback_status: &str,
-) -> &'static str {
-    if let Some(readiness) = readiness {
-        if !readiness.job_completed {
-            return match fallback_status {
-                "pending" | "running" | "rebuilding" => "active_index_building",
-                "failed" => "active_index_failed",
-                "missing" => "active_index_missing",
-                _ => "active_index_unavailable",
-            };
-        }
-        return match readiness.vector_index_status {
-            Some(VectorIndexStatus::Ready)
-                if readiness.has_pending_or_running_items || readiness.ready_to_index_count > 0 =>
-            {
-                "active_index_building"
-            }
-            Some(VectorIndexStatus::Ready) => "active_index_unavailable",
-            Some(VectorIndexStatus::Rebuilding) => "active_index_building",
-            Some(VectorIndexStatus::Failed) => "active_index_failed",
-            Some(VectorIndexStatus::Missing) | None => {
-                if readiness.has_pending_or_running_items || readiness.ready_to_index_count > 0 {
-                    "active_index_building"
-                } else {
-                    "active_index_missing"
-                }
-            }
-        };
-    }
-
-    match fallback_status {
-        "missing" => "active_index_missing",
-        "failed" => "active_index_failed",
-        "pending" | "running" | "rebuilding" => "active_index_building",
-        _ => "active_index_unavailable",
-    }
 }
 
 async fn local_embedding_ready_for_catalog_model(
@@ -1021,68 +1011,10 @@ async fn current_account_required_from_controller(state: &AppState) -> AppResult
 async fn load_dashboard_payload_for_state(state: &AppState) -> AppResult<DashboardPayload> {
     let current_account = state.controller_db.current_account().await?;
     let Some(account_db) = mounted_account(state).map(|account| account.db.clone()) else {
-        let (github_login, last_synced_at_ts) = current_account
-            .map(|account| (Some(account.github_login), account.last_synced_at_ts))
-            .unwrap_or((None, None));
-        return Ok(DashboardPayload {
-            collections_count: 0,
-            repositories_count: 0,
-            failed_tasks_count: 0,
-            running_repositories_count: 0,
-            pending_repositories_count: 0,
-            failed_repositories_count: 0,
-            recent_completed_tasks_count: 0,
-            total_tokens: 0,
-            estimated_cost_usd: 0.0,
-            github_login,
-            last_synced_at_ts,
-        });
+        return load_dashboard_payload_from_account_db(None, current_account).await;
     };
 
-    let usage = account_db.usage_totals().await?;
-    let collections_count = sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM collections")
-        .fetch_one(account_db.pool())
-        .await
-        .map_err(|err| AppError::Storage(format!("count collections: {err}")))?;
-    let account_id = current_account.as_ref().map(|account| account.id);
-    let progress_counts = account_db.dashboard_job_progress_counts(account_id).await?;
-    let (github_login, repositories_count, last_synced_at_ts) = match current_account {
-        Some(account) => {
-            let repositories_count = sqlx::query_scalar::<_, i64>(
-                "SELECT COUNT(*) FROM repositories WHERE account_id = ?1 AND is_starred = 1",
-            )
-            .bind(account.id)
-            .fetch_one(account_db.pool())
-            .await
-            .map_err(|err| {
-                AppError::Storage(format!(
-                    "count starred repositories for account {}: {err}",
-                    account.id
-                ))
-            })?;
-
-            (
-                Some(account.github_login),
-                repositories_count,
-                account.last_synced_at_ts,
-            )
-        }
-        None => (None, 0, None),
-    };
-
-    Ok(DashboardPayload {
-        collections_count,
-        repositories_count,
-        failed_tasks_count: progress_counts.failed_repositories_count,
-        running_repositories_count: progress_counts.running_repositories_count,
-        pending_repositories_count: progress_counts.pending_repositories_count,
-        failed_repositories_count: progress_counts.failed_repositories_count,
-        recent_completed_tasks_count: progress_counts.recent_completed_tasks_count,
-        total_tokens: usage.total_tokens,
-        estimated_cost_usd: usage.estimated_cost_usd,
-        github_login,
-        last_synced_at_ts,
-    })
+    load_dashboard_payload_from_account_db(Some(&account_db), current_account).await
 }
 
 async fn load_settings_payload_for_state(state: &AppState) -> AppResult<SettingsPayload> {

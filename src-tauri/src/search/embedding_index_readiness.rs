@@ -33,6 +33,55 @@ impl EmbeddingIndexReadiness {
     }
 }
 
+pub fn active_index_unavailable_reason(
+    readiness: Option<EmbeddingIndexReadiness>,
+    fallback_status: Option<&str>,
+) -> &'static str {
+    if let Some(readiness) = readiness {
+        if !readiness.job_completed {
+            return if let Some(status) = fallback_status {
+                active_index_unavailable_fallback_reason(status)
+            } else if readiness.has_pending_or_running_items || readiness.ready_to_index_count > 0 {
+                "active_index_building"
+            } else {
+                "active_index_missing"
+            };
+        }
+        return match readiness.vector_index_status {
+            Some(VectorIndexStatus::Ready)
+                if fallback_status.is_some()
+                    && (readiness.has_pending_or_running_items
+                        || readiness.ready_to_index_count > 0) =>
+            {
+                "active_index_building"
+            }
+            Some(VectorIndexStatus::Ready) => "active_index_unavailable",
+            Some(VectorIndexStatus::Rebuilding) => "active_index_building",
+            Some(VectorIndexStatus::Failed) => "active_index_failed",
+            Some(VectorIndexStatus::Missing) | None => {
+                if readiness.has_pending_or_running_items || readiness.ready_to_index_count > 0 {
+                    "active_index_building"
+                } else {
+                    "active_index_missing"
+                }
+            }
+        };
+    }
+
+    fallback_status
+        .map(active_index_unavailable_fallback_reason)
+        .unwrap_or("active_index_missing")
+}
+
+fn active_index_unavailable_fallback_reason(status: &str) -> &'static str {
+    match status {
+        "missing" => "active_index_missing",
+        "failed" => "active_index_failed",
+        "pending" | "running" | "rebuilding" => "active_index_building",
+        _ => "active_index_unavailable",
+    }
+}
+
 pub async fn embedding_index_readiness(
     account_db: &Db,
     embedding_provider: &str,
@@ -168,4 +217,81 @@ pub async fn promote_active_embedding_model_if_strictly_ready(
         .await?;
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn readiness(
+        job_completed: bool,
+        has_pending_or_running_items: bool,
+        ready_to_index_count: i64,
+        vector_index_status: Option<VectorIndexStatus>,
+    ) -> EmbeddingIndexReadiness {
+        EmbeddingIndexReadiness {
+            job_completed,
+            has_pending_or_running_items,
+            embedded_count: 0,
+            ready_to_index_count,
+            starred_total: 0,
+            vector_index_status,
+        }
+    }
+
+    #[test]
+    fn active_index_reason_defaults_missing_without_readiness_or_fallback() {
+        assert_eq!(
+            active_index_unavailable_reason(None, None),
+            "active_index_missing"
+        );
+    }
+
+    #[test]
+    fn active_index_reason_uses_fallback_status_when_readiness_is_missing() {
+        assert_eq!(
+            active_index_unavailable_reason(None, Some("failed")),
+            "active_index_failed"
+        );
+        assert_eq!(
+            active_index_unavailable_reason(None, Some("running")),
+            "active_index_building"
+        );
+    }
+
+    #[test]
+    fn active_index_reason_preserves_activity_missing_behavior_without_fallback() {
+        assert_eq!(
+            active_index_unavailable_reason(
+                Some(readiness(false, false, 0, Some(VectorIndexStatus::Missing))),
+                None,
+            ),
+            "active_index_missing"
+        );
+    }
+
+    #[test]
+    fn active_index_reason_preserves_command_fallback_for_incomplete_jobs() {
+        assert_eq!(
+            active_index_unavailable_reason(
+                Some(readiness(false, false, 0, Some(VectorIndexStatus::Missing))),
+                Some("running"),
+            ),
+            "active_index_building"
+        );
+    }
+
+    #[test]
+    fn active_index_reason_preserves_ready_with_pending_call_site_difference() {
+        let ready_with_pending = Some(readiness(true, true, 0, Some(VectorIndexStatus::Ready)));
+
+        assert_eq!(
+            active_index_unavailable_reason(ready_with_pending, None),
+            "active_index_unavailable"
+        );
+        assert_eq!(
+            active_index_unavailable_reason(ready_with_pending, Some("ready")),
+            "active_index_building"
+        );
+    }
 }

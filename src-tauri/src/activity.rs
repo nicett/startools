@@ -5,7 +5,7 @@ use crate::{
     error::AppResult,
     search::{
         embedding_index_job::unified_embedding_index_job_id,
-        embedding_index_readiness::{embedding_index_readiness, EmbeddingIndexReadiness},
+        embedding_index_readiness::{active_index_unavailable_reason, embedding_index_readiness},
         fastembed_store::recognize_local_embedding_provider,
         local_embedding_runtime::local_embedding_cache_dir_from_data_dir,
         local_model_manager::local_model_statuses_for_app_data_dir,
@@ -356,7 +356,7 @@ async fn embedding_summary_for_state(
     } else if let Some(reason) = active_configuration_reason {
         Some(reason.to_string())
     } else {
-        Some(active_index_unavailable_reason(active_readiness).to_string())
+        Some(active_index_unavailable_reason(active_readiness, None).to_string())
     };
     let search_model = if active_search_available {
         active_model.map(str::to_string)
@@ -414,31 +414,6 @@ async fn active_embedding_configuration_unavailable_reason(
     }
 
     Ok(Some("active_index_unavailable"))
-}
-
-fn active_index_unavailable_reason(readiness: Option<EmbeddingIndexReadiness>) -> &'static str {
-    let Some(readiness) = readiness else {
-        return "active_index_missing";
-    };
-    if !readiness.job_completed {
-        return if readiness.has_pending_or_running_items || readiness.ready_to_index_count > 0 {
-            "active_index_building"
-        } else {
-            "active_index_missing"
-        };
-    }
-    match readiness.vector_index_status {
-        Some(crate::storage::search::VectorIndexStatus::Ready) => "active_index_unavailable",
-        Some(crate::storage::search::VectorIndexStatus::Rebuilding) => "active_index_building",
-        Some(crate::storage::search::VectorIndexStatus::Failed) => "active_index_failed",
-        Some(crate::storage::search::VectorIndexStatus::Missing) | None => {
-            if readiness.has_pending_or_running_items || readiness.ready_to_index_count > 0 {
-                "active_index_building"
-            } else {
-                "active_index_missing"
-            }
-        }
-    }
 }
 
 fn activity_status_from_job_status(status: JobStatus) -> &'static str {
