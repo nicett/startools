@@ -26,7 +26,6 @@ use crate::error::{AppError, AppResult, CommandError};
 use crate::github::{
     create_login_session, GitHubClient, GitHubOAuthClient, SyncRequestResult, SyncSupervisor,
 };
-use crate::job_events::JobEventPayload;
 pub use crate::search::ai_finder::{
     AiFinderCandidatePayload, AiFinderInput, AiFinderPayload, AiFinderReasonGroupPayload,
 };
@@ -65,6 +64,7 @@ use crate::tasks::repository_analysis_job::{
 
 mod command_errors;
 mod external_url;
+mod local_embedding_events;
 mod local_embedding_payload;
 mod oauth_callback;
 mod oauth_config;
@@ -76,6 +76,7 @@ use command_errors::{
     PURGE_SYNC_RUNNING_MESSAGE,
 };
 use external_url::open_external_url_payload;
+use local_embedding_events::{model_download_job_event_payload, ModelDownloadJobEventInput};
 use local_embedding_payload::local_embedding_models_payload_from_settings;
 use oauth_callback::{
     callback_locale, github_callback_url_for_port, GITHUB_CALLBACK_HOST, GITHUB_CALLBACK_PATH,
@@ -1009,41 +1010,6 @@ fn model_download_lock_key(model_id: &str) -> String {
         "model_download:{}",
         model_id.trim().replace(['/', '\\'], "__")
     )
-}
-
-struct ModelDownloadJobEventInput<'a> {
-    job_id: &'a str,
-    model_id: &'a str,
-    status: JobStatus,
-    stage: JobStage,
-    message: String,
-    current: Option<i64>,
-    total: Option<i64>,
-    failed: Option<i64>,
-    error: Option<String>,
-}
-
-fn model_download_job_event_payload(input: ModelDownloadJobEventInput<'_>) -> JobEventPayload {
-    let model_id = input.model_id.to_string();
-    JobEventPayload {
-        job_id: input.job_id.to_string(),
-        item_id: None,
-        kind: JobKind::ModelDownload.as_str().to_string(),
-        status: input.status.as_str().to_string(),
-        stage: input.stage.as_str().to_string(),
-        title: "Model download".to_string(),
-        message: input.message,
-        current: input.current,
-        total: input.total,
-        failed: input.failed,
-        target_type: Some("local_embedding_model".to_string()),
-        target_id: Some(model_id.clone()),
-        target_label: Some(model_id.clone()),
-        embedding_provider: Some("local-fastembed".to_string()),
-        embedding_model: Some(model_id),
-        error: input.error,
-        updated_at_ts: now_ts(),
-    }
 }
 
 pub async fn get_local_embedding_models_payload_for_state(
