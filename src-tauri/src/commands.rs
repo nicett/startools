@@ -63,14 +63,14 @@ use crate::tasks::repository_analysis_job::{
     ensure_repository_analysis_job_item, has_unfinished_repository_analysis_job_item,
 };
 
-const JOB_WORKER_STALE_AFTER_SECONDS: i64 = 300;
-const GITHUB_CALLBACK_HOST: &str = "127.0.0.1";
-const GITHUB_CALLBACK_PATH: &str = "/github/oauth/callback";
-const GITHUB_LOGIN_TIMEOUT_SECS: u64 = 300;
+mod oauth_callback;
 
-fn github_callback_url_for_port(port: u16) -> String {
-    format!("http://{GITHUB_CALLBACK_HOST}:{port}{GITHUB_CALLBACK_PATH}")
-}
+use oauth_callback::{
+    github_callback_url_for_port, GITHUB_CALLBACK_HOST, GITHUB_CALLBACK_PATH,
+    GITHUB_LOGIN_TIMEOUT_SECS,
+};
+
+const JOB_WORKER_STALE_AFTER_SECONDS: i64 = 300;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct EmbeddedGitHubOAuthConfig {
