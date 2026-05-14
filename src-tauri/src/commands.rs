@@ -55,7 +55,7 @@ use crate::storage::{
     AppSettings, Db, JobCenterFilter, JobInput, JobKind, JobStage, JobStatus, JobUpdateInput,
     SettingsInput,
 };
-use crate::system::storage_usage::{calculate_storage_usage_async, StorageUsageSnapshot};
+use crate::system::storage_usage::calculate_storage_usage_async;
 use crate::tasks::repository_analysis_job::{
     ensure_repository_analysis_job_item, has_unfinished_repository_analysis_job_item,
 };
@@ -70,6 +70,7 @@ mod oauth_config;
 mod repository_payloads;
 mod settings_merge;
 mod state_access;
+mod storage_usage_payload;
 mod sync_payload;
 
 use command_errors::{
@@ -529,29 +530,6 @@ impl From<VectorIndexStatusRow> for VectorIndexPayload {
             indexed_repositories: row.indexed_repositories,
             total_repositories: row.total_repositories,
             last_error: row.last_error,
-        }
-    }
-}
-
-impl StorageUsagePayload {
-    pub fn empty() -> Self {
-        StorageUsageSnapshot {
-            sqlite_bytes: 0,
-            vector_bytes: 0,
-            total_bytes: 0,
-            calculated_at: chrono::Utc::now().timestamp(),
-        }
-        .into()
-    }
-}
-
-impl From<StorageUsageSnapshot> for StorageUsagePayload {
-    fn from(value: StorageUsageSnapshot) -> Self {
-        Self {
-            sqlite_bytes: value.sqlite_bytes,
-            vector_bytes: value.vector_bytes,
-            total_bytes: value.total_bytes,
-            calculated_at: value.calculated_at,
         }
     }
 }
