@@ -1189,6 +1189,41 @@ fn model_download_lock_key(model_id: &str) -> String {
     )
 }
 
+struct ModelDownloadJobEventInput<'a> {
+    job_id: &'a str,
+    model_id: &'a str,
+    status: JobStatus,
+    stage: JobStage,
+    message: String,
+    current: Option<i64>,
+    total: Option<i64>,
+    failed: Option<i64>,
+    error: Option<String>,
+}
+
+fn model_download_job_event_payload(input: ModelDownloadJobEventInput<'_>) -> JobEventPayload {
+    let model_id = input.model_id.to_string();
+    JobEventPayload {
+        job_id: input.job_id.to_string(),
+        item_id: None,
+        kind: JobKind::ModelDownload.as_str().to_string(),
+        status: input.status.as_str().to_string(),
+        stage: input.stage.as_str().to_string(),
+        title: "Model download".to_string(),
+        message: input.message,
+        current: input.current,
+        total: input.total,
+        failed: input.failed,
+        target_type: Some("local_embedding_model".to_string()),
+        target_id: Some(model_id.clone()),
+        target_label: Some(model_id.clone()),
+        embedding_provider: Some("local-fastembed".to_string()),
+        embedding_model: Some(model_id),
+        error: input.error,
+        updated_at_ts: now_ts(),
+    }
+}
+
 pub async fn get_local_embedding_models_payload_for_state(
     state: &AppState,
 ) -> AppResult<LocalEmbeddingModelsPayload> {
@@ -1386,8 +1421,6 @@ where
     let current_count = status.downloaded_bytes.min(i64::MAX as u64) as i64;
     let job_id = model_download_unified_job_id(&model_id);
     let lock_key = model_download_lock_key(&model_id);
-    let embedding_provider = Some("local-fastembed".to_string());
-    let embedding_model = Some(model_id.clone());
 
     state
         .controller_db
@@ -1421,25 +1454,19 @@ where
         });
     }
 
-    state.emit_job_event(JobEventPayload {
-        job_id: job_id.clone(),
-        item_id: None,
-        kind: JobKind::ModelDownload.as_str().to_string(),
-        status: JobStatus::Running.as_str().to_string(),
-        stage: JobStage::ModelDownloadStarting.as_str().to_string(),
-        title: "Model download".to_string(),
-        message: format!("Installing local embedding model {model_id}"),
-        current: Some(current_count),
-        total: Some(total_count),
-        failed: Some(0),
-        target_type: Some("local_embedding_model".to_string()),
-        target_id: Some(model_id.clone()),
-        target_label: Some(model_id.clone()),
-        embedding_provider: embedding_provider.clone(),
-        embedding_model: embedding_model.clone(),
-        error: None,
-        updated_at_ts: now_ts(),
-    });
+    state.emit_job_event(model_download_job_event_payload(
+        ModelDownloadJobEventInput {
+            job_id: &job_id,
+            model_id: &model_id,
+            status: JobStatus::Running,
+            stage: JobStage::ModelDownloadStarting,
+            message: format!("Installing local embedding model {model_id}"),
+            current: Some(current_count),
+            total: Some(total_count),
+            failed: Some(0),
+            error: None,
+        },
+    ));
 
     let db = state.controller_db.clone();
     let sink = state.job_event_sink();
@@ -1459,25 +1486,19 @@ where
                 error_message: None,
             })
             .await;
-        sink.emit_job_event(JobEventPayload {
-            job_id: background_job_id.clone(),
-            item_id: None,
-            kind: JobKind::ModelDownload.as_str().to_string(),
-            status: JobStatus::Running.as_str().to_string(),
-            stage: JobStage::ModelDownloadDownloading.as_str().to_string(),
-            title: "Model download".to_string(),
-            message: format!("Downloading local embedding model {model_id}"),
-            current: None,
-            total: None,
-            failed: Some(0),
-            target_type: Some("local_embedding_model".to_string()),
-            target_id: Some(model_id.clone()),
-            target_label: Some(model_id.clone()),
-            embedding_provider: embedding_provider.clone(),
-            embedding_model: embedding_model.clone(),
-            error: None,
-            updated_at_ts: now_ts(),
-        });
+        sink.emit_job_event(model_download_job_event_payload(
+            ModelDownloadJobEventInput {
+                job_id: &background_job_id,
+                model_id: &model_id,
+                status: JobStatus::Running,
+                stage: JobStage::ModelDownloadDownloading,
+                message: format!("Downloading local embedding model {model_id}"),
+                current: None,
+                total: None,
+                failed: Some(0),
+                error: None,
+            },
+        ));
 
         let result = installer(model_id.clone(), local_embedding_data_dir, cache_dir).await;
 
@@ -1496,25 +1517,19 @@ where
                         error_message: None,
                     })
                     .await;
-                sink.emit_job_event(JobEventPayload {
-                    job_id: background_job_id.clone(),
-                    item_id: None,
-                    kind: JobKind::ModelDownload.as_str().to_string(),
-                    status: JobStatus::Succeeded.as_str().to_string(),
-                    stage: JobStage::ModelDownloadFinished.as_str().to_string(),
-                    title: "Model download".to_string(),
-                    message: format!("Installed local embedding model {model_id}"),
-                    current: None,
-                    total: None,
-                    failed: Some(0),
-                    target_type: Some("local_embedding_model".to_string()),
-                    target_id: Some(model_id.clone()),
-                    target_label: Some(model_id.clone()),
-                    embedding_provider: embedding_provider.clone(),
-                    embedding_model: embedding_model.clone(),
-                    error: None,
-                    updated_at_ts: now_ts(),
-                });
+                sink.emit_job_event(model_download_job_event_payload(
+                    ModelDownloadJobEventInput {
+                        job_id: &background_job_id,
+                        model_id: &model_id,
+                        status: JobStatus::Succeeded,
+                        stage: JobStage::ModelDownloadFinished,
+                        message: format!("Installed local embedding model {model_id}"),
+                        current: None,
+                        total: None,
+                        failed: Some(0),
+                        error: None,
+                    },
+                ));
             }
             Err(error) => {
                 let error_message = error.to_string();
@@ -1533,25 +1548,19 @@ where
                         error_message: Some(error_message.clone()),
                     })
                     .await;
-                sink.emit_job_event(JobEventPayload {
-                    job_id: background_job_id.clone(),
-                    item_id: None,
-                    kind: JobKind::ModelDownload.as_str().to_string(),
-                    status: JobStatus::Failed.as_str().to_string(),
-                    stage: JobStage::ModelDownloadDownloading.as_str().to_string(),
-                    title: "Model download".to_string(),
-                    message: format!("Failed to install local embedding model {model_id}"),
-                    current: None,
-                    total: None,
-                    failed: Some(1),
-                    target_type: Some("local_embedding_model".to_string()),
-                    target_id: Some(model_id.clone()),
-                    target_label: Some(model_id.clone()),
-                    embedding_provider: embedding_provider.clone(),
-                    embedding_model: embedding_model.clone(),
-                    error: Some(error_message),
-                    updated_at_ts: now_ts(),
-                });
+                sink.emit_job_event(model_download_job_event_payload(
+                    ModelDownloadJobEventInput {
+                        job_id: &background_job_id,
+                        model_id: &model_id,
+                        status: JobStatus::Failed,
+                        stage: JobStage::ModelDownloadDownloading,
+                        message: format!("Failed to install local embedding model {model_id}"),
+                        current: None,
+                        total: None,
+                        failed: Some(1),
+                        error: Some(error_message),
+                    },
+                ));
             }
         }
 
@@ -3614,6 +3623,17 @@ mod tests {
         assert!(validate_external_url("https://user@example.test/path").is_err());
         assert!(validate_external_url("https://user:secret@example.test/path").is_err());
         assert!(validate_external_url("mailto:security@example.test").is_err());
+    }
+
+    #[test]
+    fn model_download_job_event_common_fields_are_centralized() {
+        let source = include_str!("commands.rs");
+        let production_source = source.split("#[cfg(test)]").next().unwrap_or(source);
+        let repeated_target_field_count = production_source
+            .matches("target_type: Some(\"local_embedding_model\".to_string())")
+            .count();
+
+        assert_eq!(repeated_target_field_count, 1);
     }
 
     #[test]
