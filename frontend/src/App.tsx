@@ -15,6 +15,7 @@ import { useAdaptivePolling } from "./hooks/useAdaptivePolling";
 import { useAiSettingsActions } from "./hooks/useAiSettingsActions";
 import { useDocumentVisibility } from "./hooks/useDocumentVisibility";
 import { useEventRefresh } from "./hooks/useEventRefresh";
+import { useGithubAccountActions } from "./hooks/useGithubAccountActions";
 import { useJobCenterState } from "./hooks/useJobCenterState";
 import { useLocalEmbeddingModels } from "./hooks/useLocalEmbeddingModels";
 import { useRepositoryAnalysisAction } from "./hooks/useRepositoryAnalysisAction";
@@ -26,11 +27,7 @@ import {
   getSettings,
   hasTauriRuntime,
   openExternalUrl,
-  purgeCurrentAccountAndSignOut,
-  requestGitHubStarSync,
   runAiFinder,
-  signOutCurrentAccount,
-  startGitHubLogin,
 } from "./lib/api";
 import { listenToActivityEvents } from "./lib/activityEvents";
 import { getErrorMessage } from "./lib/errors";
@@ -149,9 +146,6 @@ export function App() {
     key: "app.homeShellStatus",
   });
   const [isInitialSessionLoading, setIsInitialSessionLoading] = useState(true);
-  const [isSigningIn, setIsSigningIn] = useState(false);
-  const [isPurgingCurrentAccount, setIsPurgingCurrentAccount] = useState(false);
-  const [purgeAccountStatusMessage, setPurgeAccountStatusMessage] = useState<string | null>(null);
   const isDocumentVisible = useDocumentVisibility();
   const tauriRuntime = useMemo(() => hasTauriRuntime(), []);
   const repositoryBrowser = useRepositoryBrowser({
@@ -251,6 +245,18 @@ export function App() {
     onStatusMessage: setStatusMessage,
     tauriRuntime,
   });
+  const githubAccount = useGithubAccountActions({
+    onActiveView: setActiveView,
+    onCurrentStage: setCurrentStage,
+    onRefreshActivityCenter: refreshActivityCenter,
+    onRefreshJobCenter: jobCenter.refreshJobCenter,
+    onRefreshLocalState: refreshLocalState,
+    onReloadBrowseResults: repositoryBrowser.reloadBrowseResultsIfActive,
+    onSignedOut: applySignedOutState,
+    onStatusMessage: setStatusMessage,
+    settings,
+    tauriRuntime,
+  });
   const aiSettingsActions = useAiSettingsActions({
     onCurrentStage: setCurrentStage,
     onRefreshActivityCenter: refreshActivityCenter,
@@ -322,10 +328,6 @@ export function App() {
     await i18n.changeLanguage(locale);
   }
 
-  function reloadBrowseResultsIfActive() {
-    repositoryBrowser.reloadBrowseResultsIfActive();
-  }
-
   function clearSignedInViewState() {
     jobCenter.clearJobCenter();
     repositoryBrowser.clearSignedInViewState();
@@ -342,107 +344,6 @@ export function App() {
     setHomeMode("ai");
     setCurrentStage({ key: "app.connectGithubPrompt" });
     setStatusMessage(message);
-  }
-
-  async function handleGitHubLogin() {
-    if (!tauriRuntime) {
-      setStatusMessage({ key: "app.githubDesktopOnly" });
-      return;
-    }
-
-    setIsSigningIn(true);
-    setCurrentStage({ key: "app.waitingForGithubSignIn" });
-    setStatusMessage({ key: "app.openingGithubBrowser" });
-    try {
-      const result = await startGitHubLogin();
-      const [nextSettings] = await Promise.all([
-        refreshLocalState(),
-        jobCenter.refreshJobCenter(),
-      ]);
-      void refreshActivityCenter();
-      setCurrentStage({ key: "app.githubConnected", values: { login: result.github_login } });
-      if (nextSettings && (!nextSettings.chat_configured || !nextSettings.embedding_configured)) {
-        setActiveView("settings");
-        setStatusMessage({ key: "app.configureAiBeforeSync" });
-      } else {
-        setStatusMessage({ key: "app.githubConnectedReady" });
-      }
-      reloadBrowseResultsIfActive();
-    } catch (error) {
-      setStatusMessage(getErrorMessage(error));
-      setCurrentStage({ key: "app.githubSignInFailed" });
-    } finally {
-      setIsSigningIn(false);
-    }
-  }
-
-  async function handleSyncStars() {
-    if (!tauriRuntime) {
-      setStatusMessage({ key: "app.syncDesktopOnly" });
-      return;
-    }
-
-    if (!settings.chat_configured || !settings.embedding_configured) {
-      setActiveView("settings");
-      setCurrentStage({ key: "app.githubConnected" });
-      setStatusMessage({ key: "app.configureAiBeforeSync" });
-      return;
-    }
-
-    setCurrentStage({ key: "app.syncingGithubStars" });
-    setStatusMessage(null);
-    try {
-      const result = await requestGitHubStarSync();
-      await Promise.all([refreshLocalState(), jobCenter.refreshJobCenter()]);
-      void refreshActivityCenter();
-      setCurrentStage({ key: "app.syncingGithubStars" });
-      setStatusMessage(result.message);
-      reloadBrowseResultsIfActive();
-    } catch (error) {
-      setStatusMessage(getErrorMessage(error));
-      setCurrentStage({ key: "app.githubSyncFailed" });
-    }
-  }
-
-  async function handleDisconnectGitHub() {
-    if (!tauriRuntime) {
-      setStatusMessage({ key: "app.githubDesktopOnly" });
-      return;
-    }
-
-    try {
-      const nextSettings = await signOutCurrentAccount();
-      await Promise.all([refreshLocalState(), jobCenter.refreshJobCenter()]);
-      applySignedOutState(nextSettings, { key: "app.signedOut" });
-    } catch (error) {
-      setStatusMessage(getErrorMessage(error));
-    }
-  }
-
-  async function handlePurgeCurrentAccountAndSignOut() {
-    if (!tauriRuntime) {
-      setStatusMessage({ key: "app.githubDesktopOnly" });
-      return;
-    }
-
-    if (isPurgingCurrentAccount) {
-      return;
-    }
-
-    setIsPurgingCurrentAccount(true);
-    setStatusMessage(null);
-    setPurgeAccountStatusMessage(null);
-    try {
-      const nextSettings = await purgeCurrentAccountAndSignOut();
-      await Promise.all([refreshLocalState(), jobCenter.refreshJobCenter()]);
-      applySignedOutState(nextSettings, { key: "app.purgedAndSignedOut" });
-    } catch (error) {
-      const message = getErrorMessage(error);
-      setStatusMessage(message);
-      setPurgeAccountStatusMessage(message);
-    } finally {
-      setIsPurgingCurrentAccount(false);
-    }
   }
 
   async function handleOpenExternalUrl(url: string) {
@@ -486,10 +387,10 @@ export function App() {
       <LoginPage
         currentLocale={currentLocale}
         isLoadingSession={isInitialSessionLoading}
-        isSigningIn={isSigningIn}
+        isSigningIn={githubAccount.isSigningIn}
         statusMessage={formattedStatusMessage}
         onLocaleChange={handleLocaleChange}
-        onSignInWithGitHub={handleGitHubLogin}
+        onSignInWithGitHub={githubAccount.handleGitHubLogin}
       />
     );
   }
@@ -560,10 +461,10 @@ export function App() {
                   failedRepositoriesCount={dashboard.failed_repositories_count}
                   githubConfigured={settings.github_configured}
                   githubLogin={dashboard.github_login}
-                  isSigningIn={isSigningIn}
+                  isSigningIn={githubAccount.isSigningIn}
                   isSyncing={isSyncing}
                   lastSyncedAt={dashboard.last_synced_at_ts}
-                  onConnectGitHub={handleGitHubLogin}
+                  onConnectGitHub={githubAccount.handleGitHubLogin}
                   onOpenFailedJobs={() => {
                     jobCenter.setJobCenterFilter("failed");
                     setActiveView("jobs");
@@ -576,7 +477,7 @@ export function App() {
                   }}
                   onOpenActivityCenter={() => setIsActivityDrawerOpen(true)}
                   onOpenBackgroundJobsDrawer={() => setIsBackgroundJobsDrawerOpen(true)}
-                  onSyncStars={handleSyncStars}
+                  onSyncStars={githubAccount.handleSyncStars}
                   pendingRepositoriesCount={dashboard.pending_repositories_count}
                   repositoriesCount={dashboard.repositories_count}
                   runningRepositoriesCount={dashboard.running_repositories_count}
@@ -597,11 +498,11 @@ export function App() {
                     settings={settings}
                     localEmbeddingModels={localEmbedding.localEmbeddingModels}
                     currentLocale={currentLocale}
-                    isSigningIn={isSigningIn}
+                    isSigningIn={githubAccount.isSigningIn}
                     isSyncing={isSyncing}
                     isSavingAiSettings={aiSettingsActions.isSavingAiSettings}
                     isTestingChat={aiSettingsActions.isTestingChat}
-                    isPurgingCurrentAccount={isPurgingCurrentAccount}
+                    isPurgingCurrentAccount={githubAccount.isPurgingCurrentAccount}
                     isInstallingLocalEmbeddingModel={
                       localEmbedding.isInstallingLocalEmbeddingModel
                     }
@@ -614,13 +515,15 @@ export function App() {
                       localEmbedding.localEmbeddingInstallSpeedBytesPerSecond
                     }
                     statusMessage={formattedStatusMessage}
-                    purgeStatusMessage={purgeAccountStatusMessage}
+                    purgeStatusMessage={githubAccount.purgeAccountStatusMessage}
                     onLocaleChange={handleLocaleChange}
-                    onSignInWithGitHub={handleGitHubLogin}
-                    onSyncStars={handleSyncStars}
+                    onSignInWithGitHub={githubAccount.handleGitHubLogin}
+                    onSyncStars={githubAccount.handleSyncStars}
                     onSaveAiSettings={aiSettingsActions.handleSaveAiSettings}
-                    onSignOutCurrentAccount={handleDisconnectGitHub}
-                    onPurgeCurrentAccountAndSignOut={handlePurgeCurrentAccountAndSignOut}
+                    onSignOutCurrentAccount={githubAccount.handleDisconnectGitHub}
+                    onPurgeCurrentAccountAndSignOut={
+                      githubAccount.handlePurgeCurrentAccountAndSignOut
+                    }
                     onInstallLocalEmbeddingModel={localEmbedding.handleInstallLocalEmbeddingModel}
                     onDeleteLocalEmbeddingModel={localEmbedding.handleDeleteLocalEmbeddingModel}
                     onOpenActivityCenter={() => setIsActivityDrawerOpen(true)}
