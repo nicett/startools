@@ -6,12 +6,7 @@ use std::{
 };
 use tauri::{AppHandle, Manager, State};
 use tauri_plugin_opener::OpenerExt;
-use tokio::{
-    io::{AsyncReadExt, AsyncWriteExt},
-    net::TcpListener,
-    time::{timeout, Duration},
-};
-use url::Url;
+use tokio::{net::TcpListener, time::Duration};
 
 use crate::activity::{
     load_activity_center_payload_for_state, ActivityCenterPayload, ActivityProgressPayload,
@@ -87,8 +82,8 @@ use local_embedding_events::{
 };
 use local_embedding_payload::local_embedding_models_payload_from_settings;
 use oauth_callback::{
-    callback_locale, github_callback_url_for_port, GITHUB_CALLBACK_HOST, GITHUB_CALLBACK_PATH,
-    GITHUB_LOGIN_TIMEOUT_SECS,
+    accept_github_callback, callback_locale, github_callback_url_for_port, write_html_response,
+    GitHubCallbackQuery, GITHUB_CALLBACK_HOST,
 };
 use oauth_config::{embedded_github_oauth_config, resolve_github_oauth_credentials};
 use repository_payloads::repository_detail_payload;
@@ -453,15 +448,6 @@ pub struct RepositoryDetailPayload {
     pub quality_score: Option<i64>,
     pub activity_score: Option<i64>,
     pub risk_level: Option<String>,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-struct GitHubCallbackQuery {
-    code: Option<String>,
-    state: Option<String>,
-    error: Option<String>,
-    error_description: Option<String>,
-    accept_language: Option<String>,
 }
 
 impl SettingsPayload {
@@ -2318,105 +2304,6 @@ async fn finish_github_login(
     })
 }
 
-async fn accept_github_callback(
-    listener: TcpListener,
-) -> AppResult<(tokio::net::TcpStream, GitHubCallbackQuery)> {
-    let (mut stream, _) = timeout(
-        Duration::from_secs(GITHUB_LOGIN_TIMEOUT_SECS),
-        listener.accept(),
-    )
-    .await
-    .map_err(|_| {
-        AppError::GitHub("GitHub login timed out waiting for browser callback".to_string())
-    })?
-    .map_err(|err| AppError::GitHub(format!("GitHub callback failed: {err}")))?;
-
-    let mut buffer = vec![0_u8; 8192];
-    let bytes_read = timeout(Duration::from_secs(10), stream.read(&mut buffer))
-        .await
-        .map_err(|_| {
-            AppError::GitHub("GitHub callback timed out while reading request".to_string())
-        })?
-        .map_err(|err| AppError::GitHub(format!("GitHub callback read failed: {err}")))?;
-
-    let request = String::from_utf8_lossy(&buffer[..bytes_read]).to_string();
-    let request_line = request
-        .lines()
-        .next()
-        .ok_or_else(|| AppError::GitHub("GitHub callback was empty".to_string()))?;
-    let mut parts = request_line.split_whitespace();
-    let method = parts.next().unwrap_or_default();
-    let target = parts.next().unwrap_or_default();
-
-    if method != "GET" {
-        return Err(AppError::GitHub(
-            "GitHub callback used an unsupported method".to_string(),
-        ));
-    }
-
-    let url = Url::parse(&format!("http://{GITHUB_CALLBACK_HOST}{target}"))
-        .map_err(|err| AppError::GitHub(format!("GitHub callback URL was invalid: {err}")))?;
-    if url.path() != GITHUB_CALLBACK_PATH {
-        return Err(AppError::GitHub(
-            "GitHub callback path did not match".to_string(),
-        ));
-    }
-
-    let callback = GitHubCallbackQuery {
-        code: url
-            .query_pairs()
-            .find(|(key, _)| key == "code")
-            .map(|(_, value)| value.to_string()),
-        state: url
-            .query_pairs()
-            .find(|(key, _)| key == "state")
-            .map(|(_, value)| value.to_string()),
-        error: url
-            .query_pairs()
-            .find(|(key, _)| key == "error")
-            .map(|(_, value)| value.to_string()),
-        error_description: url
-            .query_pairs()
-            .find(|(key, _)| key == "error_description")
-            .map(|(_, value)| value.to_string()),
-        accept_language: request
-            .lines()
-            .skip(1)
-            .take_while(|line| !line.trim().is_empty())
-            .find_map(|line| {
-                let (name, value) = line.split_once(':')?;
-                if name.eq_ignore_ascii_case("accept-language") {
-                    Some(value.trim().to_string())
-                } else {
-                    None
-                }
-            }),
-    };
-
-    Ok((stream, callback))
-}
-
-async fn write_html_response(
-    stream: &mut tokio::net::TcpStream,
-    status_code: u16,
-    body: &str,
-) -> AppResult<()> {
-    let reason = match status_code {
-        200 => "OK",
-        400 => "Bad Request",
-        _ => "OK",
-    };
-    let response = format!(
-        "HTTP/1.1 {status_code} {reason}\r\ncontent-type: text/html; charset=utf-8\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
-        body.len()
-    );
-    stream
-        .write_all(response.as_bytes())
-        .await
-        .map_err(|err| AppError::GitHub(format!("write GitHub callback response: {err}")))?;
-    Ok(())
-}
-
 async fn persist_settings_patch(state: &AppState, patch: SettingsInput) -> AppResult<()> {
     let merged = normalize_settings_for_persist(merge_settings(
         state
@@ -2908,7 +2795,7 @@ mod tests {
 
     #[test]
     fn model_download_job_event_common_fields_are_centralized() {
-        let source = include_str!("commands.rs");
+        let source = include_str!("commands/local_embedding_events.rs");
         let production_source = source.split("#[cfg(test)]").next().unwrap_or(source);
         let repeated_target_field_count = production_source
             .matches("target_type: Some(\"local_embedding_model\".to_string())")
