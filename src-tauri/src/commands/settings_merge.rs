@@ -91,3 +91,20 @@ pub(super) fn merge_settings_patch(
         ),
     }
 }
+
+pub(super) fn normalize_settings_for_persist(mut input: SettingsInput) -> SettingsInput {
+    if input
+        .github_token
+        .as_deref()
+        .is_some_and(|token| token.trim().is_empty())
+    {
+        input.github_token = Some(String::new());
+        input.active_account_id = None;
+    }
+
+    input
+}
+
+pub(super) fn non_empty(value: Option<&str>) -> Option<&str> {
+    value.map(str::trim).filter(|value| !value.is_empty())
+}

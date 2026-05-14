@@ -74,7 +74,9 @@ use oauth_callback::{
     GITHUB_LOGIN_TIMEOUT_SECS,
 };
 use oauth_config::{embedded_github_oauth_config, resolve_github_oauth_credentials};
-use settings_merge::{merge_settings, merge_settings_patch};
+use settings_merge::{
+    merge_settings, merge_settings_patch, non_empty, normalize_settings_for_persist,
+};
 
 const JOB_WORKER_STALE_AFTER_SECONDS: i64 = 300;
 
@@ -2927,23 +2929,6 @@ async fn persist_settings_patch(state: &AppState, patch: SettingsInput) -> AppRe
         .controller_db
         .upsert_settings_with_secrets(merged, state.secret_store.as_ref())
         .await
-}
-
-fn normalize_settings_for_persist(mut input: SettingsInput) -> SettingsInput {
-    if input
-        .github_token
-        .as_deref()
-        .is_some_and(|token| token.trim().is_empty())
-    {
-        input.github_token = Some(String::new());
-        input.active_account_id = None;
-    }
-
-    input
-}
-
-fn non_empty(value: Option<&str>) -> Option<&str> {
-    value.map(str::trim).filter(|value| !value.is_empty())
 }
 
 #[tauri::command]
