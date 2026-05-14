@@ -12,6 +12,7 @@ import { LoginPage } from "./components/LoginPage";
 import { SettingsPage } from "./components/SettingsPage";
 import { WorkspaceToolbarStatus } from "./components/WorkspaceToolbarStatus";
 import { useAdaptivePolling } from "./hooks/useAdaptivePolling";
+import { useAiSettingsActions } from "./hooks/useAiSettingsActions";
 import { useDocumentVisibility } from "./hooks/useDocumentVisibility";
 import { useEventRefresh } from "./hooks/useEventRefresh";
 import { useJobCenterState } from "./hooks/useJobCenterState";
@@ -28,10 +29,8 @@ import {
   purgeCurrentAccountAndSignOut,
   requestGitHubStarSync,
   runAiFinder,
-  saveSettings,
   signOutCurrentAccount,
   startGitHubLogin,
-  testChatModel,
 } from "./lib/api";
 import { listenToActivityEvents } from "./lib/activityEvents";
 import { getErrorMessage } from "./lib/errors";
@@ -39,7 +38,6 @@ import { listenToJobEvents } from "./lib/jobEvents";
 import type {
   ActivityCenterPayload,
   DashboardPayload,
-  SaveSettingsInput,
   SettingsPayload,
 } from "./types";
 
@@ -154,8 +152,6 @@ export function App() {
   const [isSigningIn, setIsSigningIn] = useState(false);
   const [isPurgingCurrentAccount, setIsPurgingCurrentAccount] = useState(false);
   const [purgeAccountStatusMessage, setPurgeAccountStatusMessage] = useState<string | null>(null);
-  const [isSavingAiSettings, setIsSavingAiSettings] = useState(false);
-  const [isTestingChat, setIsTestingChat] = useState(false);
   const [isAnalyzingRepository, setIsAnalyzingRepository] = useState(false);
   const isDocumentVisible = useDocumentVisibility();
   const tauriRuntime = useMemo(() => hasTauriRuntime(), []);
@@ -253,6 +249,13 @@ export function App() {
   const jobCenter = useJobCenterState({
     onRefreshActivityCenter: refreshActivityCenter,
     onRefreshLocalState: refreshLocalState,
+    onStatusMessage: setStatusMessage,
+    tauriRuntime,
+  });
+  const aiSettingsActions = useAiSettingsActions({
+    onCurrentStage: setCurrentStage,
+    onRefreshActivityCenter: refreshActivityCenter,
+    onSettingsChanged: setSettings,
     onStatusMessage: setStatusMessage,
     tauriRuntime,
   });
@@ -431,53 +434,6 @@ export function App() {
       setPurgeAccountStatusMessage(message);
     } finally {
       setIsPurgingCurrentAccount(false);
-    }
-  }
-
-  async function handleSaveAiSettings(input: SaveSettingsInput) {
-    if (!tauriRuntime) {
-      setStatusMessage({ key: "app.syncDesktopOnly" });
-      return;
-    }
-
-    setIsSavingAiSettings(true);
-    setCurrentStage({ key: "app.savingAiSettings" });
-    setStatusMessage(null);
-    try {
-      const nextSettings = await saveSettings(input);
-      setSettings(nextSettings);
-      void refreshActivityCenter();
-      setCurrentStage({ key: "app.aiSettingsSaved" });
-    } catch (error) {
-      setStatusMessage(getErrorMessage(error));
-    } finally {
-      setIsSavingAiSettings(false);
-    }
-  }
-
-  async function handleTestChatConnection() {
-    if (!tauriRuntime) {
-      setStatusMessage({ key: "app.syncDesktopOnly" });
-      return;
-    }
-
-    setIsTestingChat(true);
-    setCurrentStage({ key: "app.testingChatConnection" });
-    setStatusMessage(null);
-    try {
-      const result = await testChatModel();
-      setCurrentStage({
-        key: "app.chatConnectionSucceeded",
-        values: {
-          provider: result.provider,
-          model: result.model,
-        },
-      });
-    } catch (error) {
-      setCurrentStage({ key: "app.chatConnectionFailed" });
-      setStatusMessage(getErrorMessage(error));
-    } finally {
-      setIsTestingChat(false);
     }
   }
 
@@ -676,8 +632,8 @@ export function App() {
                     currentLocale={currentLocale}
                     isSigningIn={isSigningIn}
                     isSyncing={isSyncing}
-                    isSavingAiSettings={isSavingAiSettings}
-                    isTestingChat={isTestingChat}
+                    isSavingAiSettings={aiSettingsActions.isSavingAiSettings}
+                    isTestingChat={aiSettingsActions.isTestingChat}
                     isPurgingCurrentAccount={isPurgingCurrentAccount}
                     isInstallingLocalEmbeddingModel={
                       localEmbedding.isInstallingLocalEmbeddingModel
@@ -695,13 +651,13 @@ export function App() {
                     onLocaleChange={handleLocaleChange}
                     onSignInWithGitHub={handleGitHubLogin}
                     onSyncStars={handleSyncStars}
-                    onSaveAiSettings={handleSaveAiSettings}
+                    onSaveAiSettings={aiSettingsActions.handleSaveAiSettings}
                     onSignOutCurrentAccount={handleDisconnectGitHub}
                     onPurgeCurrentAccountAndSignOut={handlePurgeCurrentAccountAndSignOut}
                     onInstallLocalEmbeddingModel={localEmbedding.handleInstallLocalEmbeddingModel}
                     onDeleteLocalEmbeddingModel={localEmbedding.handleDeleteLocalEmbeddingModel}
                     onOpenActivityCenter={() => setIsActivityDrawerOpen(true)}
-                    onTestChatConnection={handleTestChatConnection}
+                    onTestChatConnection={aiSettingsActions.handleTestChatConnection}
                   />
                 </section>
               ) : isJobCenterOpen ? (
