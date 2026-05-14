@@ -76,7 +76,10 @@ use command_errors::{
     PURGE_SYNC_RUNNING_MESSAGE,
 };
 use external_url::open_external_url_payload;
-use local_embedding_events::{model_download_job_event_payload, ModelDownloadJobEventInput};
+use local_embedding_events::{
+    model_download_job_event_payload, model_download_lock_key, model_download_unified_job_id,
+    ModelDownloadJobEventInput,
+};
 use local_embedding_payload::local_embedding_models_payload_from_settings;
 use oauth_callback::{
     callback_locale, github_callback_url_for_port, GITHUB_CALLBACK_HOST, GITHUB_CALLBACK_PATH,
@@ -996,20 +999,6 @@ async fn load_settings_payload_for_state(state: &AppState) -> AppResult<Settings
 
 fn local_embedding_cache_dir_for_state(state: &AppState) -> std::path::PathBuf {
     local_embedding_cache_dir_from_data_dir(&state.local_embedding_data_dir())
-}
-
-fn model_download_unified_job_id(model_id: &str) -> String {
-    format!(
-        "model-download:{}",
-        model_id.trim().replace(['/', '\\'], "__")
-    )
-}
-
-fn model_download_lock_key(model_id: &str) -> String {
-    format!(
-        "model_download:{}",
-        model_id.trim().replace(['/', '\\'], "__")
-    )
 }
 
 pub async fn get_local_embedding_models_payload_for_state(

@@ -4,6 +4,20 @@ use crate::{
     storage::{JobKind, JobStage, JobStatus},
 };
 
+pub(super) fn model_download_unified_job_id(model_id: &str) -> String {
+    format!(
+        "model-download:{}",
+        model_id.trim().replace(['/', '\\'], "__")
+    )
+}
+
+pub(super) fn model_download_lock_key(model_id: &str) -> String {
+    format!(
+        "model_download:{}",
+        model_id.trim().replace(['/', '\\'], "__")
+    )
+}
+
 pub(super) struct ModelDownloadJobEventInput<'a> {
     pub(super) job_id: &'a str,
     pub(super) model_id: &'a str,
