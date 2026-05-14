@@ -23,9 +23,7 @@ use crate::activity_events::{
 use crate::ai::{rig_chat_config_from_settings, RigChatConfig, RigRepoAnalyzer};
 use crate::app_state::{AppState, MountedAccountState};
 use crate::error::{AppError, AppResult, CommandError};
-use crate::github::{
-    create_login_session, GitHubClient, GitHubOAuthClient, SyncRequestResult, SyncSupervisor,
-};
+use crate::github::{create_login_session, GitHubClient, GitHubOAuthClient};
 pub use crate::search::ai_finder::{
     AiFinderCandidatePayload, AiFinderInput, AiFinderPayload, AiFinderReasonGroupPayload,
 };
@@ -72,6 +70,7 @@ mod oauth_config;
 mod repository_payloads;
 mod settings_merge;
 mod state_access;
+mod sync_payload;
 
 use command_errors::{
     sanitize_command_error, sanitize_purge_command_error, PURGE_REPOSITORY_JOBS_RUNNING_MESSAGE,
@@ -99,6 +98,7 @@ use state_access::{
     account_db_required, current_account_required, current_account_required_from_controller,
     mounted_account, mounted_storage_paths, sync_supervisor_required,
 };
+use sync_payload::request_sync_payload;
 
 const JOB_WORKER_STALE_AFTER_SECONDS: i64 = 300;
 
@@ -2286,25 +2286,6 @@ pub async fn analyze_repository_payload(
         dashboard: load_dashboard_payload(db).await?,
         message: message.to_string(),
     })
-}
-
-fn sync_request_payload_from_result(result: SyncRequestResult) -> SyncRequestPayload {
-    SyncRequestPayload {
-        accepted: result.accepted,
-        current_run_id: result.current_run_id,
-        job_id: result
-            .current_run_id
-            .map(crate::activity_events::sync_job_id),
-        message: result.message,
-    }
-}
-
-async fn request_sync_payload(
-    supervisor: &SyncSupervisor,
-    trigger_source: crate::storage::SyncTriggerSource,
-) -> AppResult<SyncRequestPayload> {
-    let result = supervisor.request_sync(trigger_source).await?;
-    Ok(sync_request_payload_from_result(result))
 }
 
 async fn github_login_payload(app: &AppHandle, state: &AppState) -> AppResult<GitHubLoginPayload> {
