@@ -68,6 +68,7 @@ mod external_url;
 mod oauth_callback;
 mod oauth_config;
 mod settings_merge;
+mod state_access;
 
 use command_errors::{
     sanitize_command_error, sanitize_purge_command_error, PURGE_REPOSITORY_JOBS_RUNNING_MESSAGE,
@@ -81,6 +82,10 @@ use oauth_callback::{
 use oauth_config::{embedded_github_oauth_config, resolve_github_oauth_credentials};
 use settings_merge::{
     merge_settings, merge_settings_patch, non_empty, normalize_settings_for_persist,
+};
+use state_access::{
+    account_db_required, current_account_required_from_controller, mounted_account,
+    mounted_storage_paths, sync_supervisor_required,
 };
 
 const JOB_WORKER_STALE_AFTER_SECONDS: i64 = 300;
@@ -936,33 +941,6 @@ async fn local_embedding_ready_for_catalog_model(
         .unwrap_or(false)
 }
 
-fn mounted_account(state: &AppState) -> Option<Arc<MountedAccountState>> {
-    state.mounted_account()
-}
-
-fn account_db_required(state: &AppState) -> AppResult<Db> {
-    mounted_account(state)
-        .map(|account| account.db.clone())
-        .ok_or_else(|| AppError::Config("GitHub account is not configured".to_string()))
-}
-
-fn sync_supervisor_required(state: &AppState) -> AppResult<SyncSupervisor> {
-    mounted_account(state)
-        .map(|account| account.sync_supervisor.clone())
-        .ok_or_else(|| AppError::Config("GitHub account is not configured".to_string()))
-}
-
-fn mounted_storage_paths(state: &AppState) -> (String, String) {
-    mounted_account(state)
-        .map(|account| {
-            (
-                account.sqlite_db_path.clone(),
-                account.vector_db_path.clone(),
-            )
-        })
-        .unwrap_or_else(|| ("".to_string(), "".to_string()))
-}
-
 async fn mount_active_account_into_state(
     state: &AppState,
     app_data_dir: &std::path::Path,
@@ -980,14 +958,6 @@ async fn mount_active_account_into_state(
         storage_paths.vector_path.to_string_lossy().into_owned(),
     )));
     Ok(())
-}
-
-async fn current_account_required_from_controller(state: &AppState) -> AppResult<AccountRow> {
-    state
-        .controller_db
-        .current_account()
-        .await?
-        .ok_or_else(|| AppError::Config("GitHub account is not configured".to_string()))
 }
 
 async fn load_dashboard_payload_for_state(state: &AppState) -> AppResult<DashboardPayload> {
