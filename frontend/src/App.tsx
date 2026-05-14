@@ -11,6 +11,9 @@ import { JobCenterPage, type JobCenterPageFilter } from "./components/JobCenterP
 import { LoginPage } from "./components/LoginPage";
 import { SettingsPage } from "./components/SettingsPage";
 import { WorkspaceToolbarStatus } from "./components/WorkspaceToolbarStatus";
+import { useAdaptivePolling } from "./hooks/useAdaptivePolling";
+import { useDocumentVisibility } from "./hooks/useDocumentVisibility";
+import { useEventRefresh } from "./hooks/useEventRefresh";
 import { normalizeLocale, persistLocale, type AppLocale } from "./i18n/locale";
 import {
   analyzeRepository,
@@ -203,7 +206,7 @@ export function App() {
     localEmbeddingInstallSpeedBytesPerSecond,
     setLocalEmbeddingInstallSpeedBytesPerSecond,
   ] = useState<number | null>(null);
-  const [isDocumentVisible, setIsDocumentVisible] = useState(currentDocumentVisible);
+  const isDocumentVisible = useDocumentVisibility();
   const tauriRuntime = useMemo(() => hasTauriRuntime(), []);
   const currentLocale = normalizeLocale(i18n.resolvedLanguage ?? i18n.language);
   const formattedStatusMessage = formatMessage(t, statusMessage);
@@ -226,17 +229,6 @@ export function App() {
         item.kind === "sync_stars" &&
         (item.status === "pending" || item.status === "running" || item.status === "waiting"),
     ) ?? false;
-
-  useEffect(() => {
-    function handleVisibilityChange() {
-      setIsDocumentVisible(currentDocumentVisible());
-    }
-
-    document.addEventListener("visibilitychange", handleVisibilityChange);
-    return () => {
-      document.removeEventListener("visibilitychange", handleVisibilityChange);
-    };
-  }, []);
 
   useEffect(() => {
     if (activeView !== "settings") {
@@ -478,178 +470,42 @@ export function App() {
     return payload;
   }, [tauriRuntime]);
 
-  useEffect(() => {
-    if (!tauriRuntime) {
-      setJobCenterPayload(null);
-      return;
-    }
-    if (!isDocumentVisible) {
-      return;
-    }
+  useAdaptivePolling(
+    tauriRuntime && isDocumentVisible,
+    async () => {
+      const payload = await refreshJobCenter();
+      const hasActiveJobs = (payload?.overview.running_count ?? 0) > 0;
+      return hasActiveJobs ? 2000 : 12000;
+    },
+    12000,
+    [isDocumentVisible, refreshJobCenter, tauriRuntime],
+  );
 
-    let cancelled = false;
-    let timeoutId: number | null = null;
+  useEventRefresh(
+    tauriRuntime && isDocumentVisible,
+    listenToActivityEvents,
+    refreshActivityCenter,
+    150,
+    [isDocumentVisible, refreshActivityCenter, tauriRuntime],
+  );
 
-    async function poll() {
-      try {
-        const payload = await refreshJobCenter();
-        if (cancelled) {
-          return;
-        }
-        const hasActiveJobs = (payload?.overview.running_count ?? 0) > 0;
-        timeoutId = window.setTimeout(poll, hasActiveJobs ? 2000 : 12000);
-      } catch {
-        if (!cancelled) {
-          timeoutId = window.setTimeout(poll, 12000);
-        }
-      }
-    }
+  useEventRefresh(tauriRuntime && isDocumentVisible, listenToJobEvents, refreshJobCenter, 150, [
+    isDocumentVisible,
+    refreshJobCenter,
+    tauriRuntime,
+  ]);
 
-    void poll();
-
-    return () => {
-      cancelled = true;
-      if (timeoutId !== null) {
-        window.clearTimeout(timeoutId);
-      }
-    };
-  }, [isDocumentVisible, refreshJobCenter, tauriRuntime]);
-
-  useEffect(() => {
-    if (!tauriRuntime) {
-      return;
-    }
-
-    let cancelled = false;
-    let unlisten: (() => void) | null = null;
-    let refreshTimer: number | null = null;
-
-    function scheduleRefresh() {
-      if (!isDocumentVisible) {
-        return;
-      }
-
-      if (refreshTimer !== null) {
-        window.clearTimeout(refreshTimer);
-      }
-
-      refreshTimer = window.setTimeout(() => {
-        refreshTimer = null;
-        void refreshActivityCenter().catch(() => {
-          // Polling remains the fallback when an event-triggered refresh fails.
-        });
-      }, 150);
-    }
-
-    void listenToActivityEvents(() => {
-      if (!cancelled) {
-        scheduleRefresh();
-      }
-    })
-      .then((cleanup) => {
-        if (cancelled) {
-          cleanup();
-        } else {
-          unlisten = cleanup;
-        }
-      })
-      .catch(() => {});
-
-    return () => {
-      cancelled = true;
-      if (refreshTimer !== null) {
-        window.clearTimeout(refreshTimer);
-      }
-      unlisten?.();
-    };
-  }, [isDocumentVisible, refreshActivityCenter, tauriRuntime]);
-
-  useEffect(() => {
-    if (!tauriRuntime) {
-      return;
-    }
-
-    let cancelled = false;
-    let unlisten: (() => void) | null = null;
-    let refreshTimer: number | null = null;
-
-    function scheduleRefresh() {
-      if (!isDocumentVisible) {
-        return;
-      }
-
-      if (refreshTimer !== null) {
-        window.clearTimeout(refreshTimer);
-      }
-
-      refreshTimer = window.setTimeout(() => {
-        refreshTimer = null;
-        void refreshJobCenter().catch(() => {
-          // Job Center is durable; the next event or poll can recover failed refreshes.
-        });
-      }, 150);
-    }
-
-    void listenToJobEvents(() => {
-      if (!cancelled) {
-        scheduleRefresh();
-      }
-    })
-      .then((cleanup) => {
-        if (cancelled) {
-          cleanup();
-        } else {
-          unlisten = cleanup;
-        }
-      })
-      .catch(() => {});
-
-    return () => {
-      cancelled = true;
-      if (refreshTimer !== null) {
-        window.clearTimeout(refreshTimer);
-      }
-      unlisten?.();
-    };
-  }, [isDocumentVisible, refreshJobCenter, tauriRuntime]);
-
-  useEffect(() => {
-    if (!tauriRuntime) {
-      setActivityPayload(null);
-      return;
-    }
-    if (!isDocumentVisible) {
-      return;
-    }
-
-    let cancelled = false;
-    let timeoutId: number | null = null;
-
-    async function poll() {
-      try {
-        const payload = await getActivityCenter();
-        if (cancelled) {
-          return;
-        }
-        setActivityPayload(payload);
-        const hasActiveWork = payload.summary.active_count > 0 || payload.summary.failed_count > 0;
-        timeoutId = window.setTimeout(poll, hasActiveWork ? 2000 : 12000);
-      } catch {
-        if (!cancelled) {
-          timeoutId = window.setTimeout(poll, 12000);
-        }
-      }
-    }
-
-    void poll();
-
-    return () => {
-      cancelled = true;
-      if (timeoutId !== null) {
-        window.clearTimeout(timeoutId);
-      }
-    };
-  }, [isDocumentVisible, tauriRuntime]);
+  useAdaptivePolling(
+    tauriRuntime && isDocumentVisible,
+    async () => {
+      const payload = await refreshActivityCenter();
+      const hasActiveWork =
+        (payload?.summary.active_count ?? 0) > 0 || (payload?.summary.failed_count ?? 0) > 0;
+      return hasActiveWork ? 2000 : 12000;
+    },
+    12000,
+    [isDocumentVisible, refreshActivityCenter, tauriRuntime],
+  );
 
   async function handleLocaleChange(locale: AppLocale) {
     persistLocale(locale);
@@ -1303,10 +1159,6 @@ function ShellNavButton({
 }
 
 export default App;
-
-function currentDocumentVisible(): boolean {
-  return document.visibilityState !== "hidden";
-}
 
 function formatMessage(
   t: (key: string, values?: Record<string, number | string>) => string,
