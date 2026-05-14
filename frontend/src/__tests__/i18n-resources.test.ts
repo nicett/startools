@@ -1,8 +1,14 @@
 import { describe, expect, test } from "vitest";
 
 import i18n from "../i18n";
+import resourcesSource from "../i18n/resources.ts?raw";
 
 describe("i18n resources", () => {
+  test("keeps resource definitions static and type-safe", () => {
+    expect(resourcesSource).not.toContain(" as Record<");
+    expect(resourcesSource).not.toMatch(/resources\[[^\]]+\]\.translation/);
+  });
+
   test("keeps English progress and app status resources in English", () => {
     expect(i18n.t("progress.failures", { lng: "en" })).toBe("Failures");
     expect(i18n.t("app.retryFailedJobsStatus", { lng: "en", count: 2 })).toBe(
