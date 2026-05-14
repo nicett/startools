@@ -42,6 +42,24 @@ impl GitHubOAuthClient {
         }
     }
 
+    #[doc(hidden)]
+    pub fn with_endpoint_urls(
+        client_id: String,
+        client_secret: String,
+        redirect_uri: String,
+        authorize_url: Url,
+        access_token_url: Url,
+    ) -> Self {
+        Self {
+            client_id,
+            client_secret,
+            redirect_uri,
+            authorize_url,
+            access_token_url,
+            http: reqwest::Client::new(),
+        }
+    }
+
     pub fn authorize_url(&self, state: &str, code_challenge: &str) -> AppResult<Url> {
         let mut url = self.authorize_url.clone();
         url.query_pairs_mut()
