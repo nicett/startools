@@ -50,7 +50,6 @@ use crate::search::{
 use crate::storage::repositories::ensure_account_storage_initialized;
 use crate::storage::repositories::AccountRow;
 pub use crate::storage::repositories::RepositoryListInput;
-use crate::storage::search::{VectorIndexStatus, VectorIndexStatusRow};
 use crate::storage::{
     AppSettings, Db, JobCenterFilter, JobInput, JobKind, JobStage, JobStatus, JobUpdateInput,
     SettingsInput,
@@ -72,6 +71,7 @@ mod settings_merge;
 mod state_access;
 mod storage_usage_payload;
 mod sync_payload;
+mod vector_index_payload;
 
 use command_errors::{
     sanitize_command_error, sanitize_purge_command_error, PURGE_REPOSITORY_JOBS_RUNNING_MESSAGE,
@@ -486,50 +486,6 @@ impl SettingsPayload {
             storage_usage: StorageUsagePayload::empty(),
             vector_index: VectorIndexPayload::missing(None, None),
             embedding_search: EmbeddingSearchPayload::empty(),
-        }
-    }
-}
-
-impl VectorIndexPayload {
-    fn missing(embedding_provider: Option<String>, embedding_model: Option<String>) -> Self {
-        Self {
-            status: VectorIndexStatus::Missing.as_str().to_string(),
-            embedding_provider,
-            embedding_model,
-            indexed_repositories: 0,
-            total_repositories: 0,
-            last_error: None,
-        }
-    }
-}
-
-impl EmbeddingSearchPayload {
-    fn empty() -> Self {
-        Self {
-            desired_provider: None,
-            desired_model: None,
-            active_provider: None,
-            active_model: None,
-            desired_index: VectorIndexPayload::missing(None, None),
-            active_index: VectorIndexPayload::missing(None, None),
-            active_search_available: false,
-            search_provider: None,
-            search_model: None,
-            search_unavailable_reason: Some("no_active_embedding_model".to_string()),
-            pending_promotion: false,
-        }
-    }
-}
-
-impl From<VectorIndexStatusRow> for VectorIndexPayload {
-    fn from(row: VectorIndexStatusRow) -> Self {
-        Self {
-            status: row.status.as_str().to_string(),
-            embedding_provider: Some(row.embedding_provider),
-            embedding_model: Some(row.embedding_model),
-            indexed_repositories: row.indexed_repositories,
-            total_repositories: row.total_repositories,
-            last_error: row.last_error,
         }
     }
 }
