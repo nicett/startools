@@ -1,4 +1,5 @@
 pub mod account_bootstrap;
+mod common_schema;
 pub mod controller_migrations;
 pub mod jobs;
 pub mod migrations;
