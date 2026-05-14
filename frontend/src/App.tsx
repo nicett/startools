@@ -11,6 +11,7 @@ import { JobCenterPage } from "./components/JobCenterPage";
 import { LoginPage } from "./components/LoginPage";
 import { SettingsPage } from "./components/SettingsPage";
 import { WorkspaceToolbarStatus } from "./components/WorkspaceToolbarStatus";
+import { useActivityCenterState } from "./hooks/useActivityCenterState";
 import { useAdaptivePolling } from "./hooks/useAdaptivePolling";
 import { useAiSettingsActions } from "./hooks/useAiSettingsActions";
 import { useDocumentVisibility } from "./hooks/useDocumentVisibility";
@@ -22,7 +23,6 @@ import { useRepositoryAnalysisAction } from "./hooks/useRepositoryAnalysisAction
 import { useRepositoryBrowser } from "./hooks/useRepositoryBrowser";
 import { normalizeLocale, persistLocale, type AppLocale } from "./i18n/locale";
 import {
-  getActivityCenter,
   getDashboard,
   getSettings,
   hasTauriRuntime,
@@ -32,11 +32,7 @@ import {
 import { listenToActivityEvents } from "./lib/activityEvents";
 import { getErrorMessage } from "./lib/errors";
 import { listenToJobEvents } from "./lib/jobEvents";
-import type {
-  ActivityCenterPayload,
-  DashboardPayload,
-  SettingsPayload,
-} from "./types";
+import type { DashboardPayload, SettingsPayload } from "./types";
 
 type MessageDescriptor = {
   key: string;
@@ -136,7 +132,6 @@ export function App() {
   const [dashboard, setDashboard] = useState<DashboardPayload>(emptyDashboard);
   const [activeView, setActiveView] = useState<AppView>("home");
   const [homeMode, setHomeMode] = useState<HomeMode>("ai");
-  const [activityPayload, setActivityPayload] = useState<ActivityCenterPayload | null>(null);
   const [isActivityDrawerOpen, setIsActivityDrawerOpen] = useState(false);
   const [isBackgroundJobsDrawerOpen, setIsBackgroundJobsDrawerOpen] = useState(false);
   const [currentStage, setCurrentStage] = useState<MessageDescriptor>({
@@ -228,19 +223,10 @@ export function App() {
     return nextSettings;
   }, [tauriRuntime]);
 
-  const refreshActivityCenter = useCallback(async () => {
-    if (!tauriRuntime) {
-      setActivityPayload(null);
-      return null;
-    }
-
-    const payload = await getActivityCenter();
-    setActivityPayload(payload);
-    return payload;
-  }, [tauriRuntime]);
+  const activityCenter = useActivityCenterState({ tauriRuntime });
 
   const jobCenter = useJobCenterState({
-    onRefreshActivityCenter: refreshActivityCenter,
+    onRefreshActivityCenter: activityCenter.refreshActivityCenter,
     onRefreshLocalState: refreshLocalState,
     onStatusMessage: setStatusMessage,
     tauriRuntime,
@@ -248,7 +234,7 @@ export function App() {
   const githubAccount = useGithubAccountActions({
     onActiveView: setActiveView,
     onCurrentStage: setCurrentStage,
-    onRefreshActivityCenter: refreshActivityCenter,
+    onRefreshActivityCenter: activityCenter.refreshActivityCenter,
     onRefreshJobCenter: jobCenter.refreshJobCenter,
     onRefreshLocalState: refreshLocalState,
     onReloadBrowseResults: repositoryBrowser.reloadBrowseResultsIfActive,
@@ -259,7 +245,7 @@ export function App() {
   });
   const aiSettingsActions = useAiSettingsActions({
     onCurrentStage: setCurrentStage,
-    onRefreshActivityCenter: refreshActivityCenter,
+    onRefreshActivityCenter: activityCenter.refreshActivityCenter,
     onSettingsChanged: setSettings,
     onStatusMessage: setStatusMessage,
     tauriRuntime,
@@ -268,7 +254,7 @@ export function App() {
   const localEmbedding = useLocalEmbeddingModels({
     isDocumentVisible,
     isSettingsActive: activeView === "settings",
-    onRefreshActivityCenter: refreshActivityCenter,
+    onRefreshActivityCenter: activityCenter.refreshActivityCenter,
     onRefreshJobCenter: jobCenter.refreshJobCenter,
     onSettingsChanged: setSettings,
     onStatusMessage: setStatusMessage,
@@ -278,7 +264,7 @@ export function App() {
     detailRepository: repositoryBrowser.detailRepository,
     onCurrentStage: setCurrentStage,
     onDashboardChanged: setDashboard,
-    onRefreshActivityCenter: refreshActivityCenter,
+    onRefreshActivityCenter: activityCenter.refreshActivityCenter,
     onReloadBrowseResults: repositoryBrowser.reloadBrowseResultsIfActive,
     onStatusMessage: setStatusMessage,
     tauriRuntime,
@@ -298,9 +284,9 @@ export function App() {
   useEventRefresh(
     tauriRuntime && isDocumentVisible,
     listenToActivityEvents,
-    refreshActivityCenter,
+    activityCenter.refreshActivityCenter,
     150,
-    [isDocumentVisible, refreshActivityCenter, tauriRuntime],
+    [isDocumentVisible, activityCenter.refreshActivityCenter, tauriRuntime],
   );
 
   useEventRefresh(
@@ -314,13 +300,13 @@ export function App() {
   useAdaptivePolling(
     tauriRuntime && isDocumentVisible,
     async () => {
-      const payload = await refreshActivityCenter();
+      const payload = await activityCenter.refreshActivityCenter();
       const hasActiveWork =
         (payload?.summary.active_count ?? 0) > 0 || (payload?.summary.failed_count ?? 0) > 0;
       return hasActiveWork ? 2000 : 12000;
     },
     12000,
-    [isDocumentVisible, refreshActivityCenter, tauriRuntime],
+    [isDocumentVisible, activityCenter.refreshActivityCenter, tauriRuntime],
   );
 
   async function handleLocaleChange(locale: AppLocale) {
@@ -454,7 +440,7 @@ export function App() {
 
               <div className="min-w-0">
                 <WorkspaceToolbarStatus
-                  activityPayload={activityPayload}
+                  activityPayload={activityCenter.activityPayload}
                   jobCenterPayload={jobCenter.jobCenterPayload}
                   currentLocale={currentLocale}
                   currentStage={toolbarCurrentStage}
@@ -603,7 +589,7 @@ export function App() {
       <ActivityDrawer
         open={isActivityDrawerOpen}
         jobPayload={jobCenter.jobCenterPayload}
-        payload={activityPayload}
+        payload={activityCenter.activityPayload}
         onClose={() => setIsActivityDrawerOpen(false)}
       />
       <BackgroundJobsDrawer
