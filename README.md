@@ -35,11 +35,13 @@ Install frontend dependencies:
 npm --prefix frontend ci
 ```
 
-Create a GitHub OAuth App with this callback URL:
+Create a GitHub OAuth App with this loopback callback URL:
 
 ```text
-http://127.0.0.1:38081/github/oauth/callback
+http://127.0.0.1/github/oauth/callback
 ```
+
+StarTools binds a free local port when sign-in starts and sends that port in the OAuth redirect URI. GitHub's loopback redirect matching does not require the runtime port to match the port in the app settings.
 
 For local development, you can enter the OAuth client ID and client secret in Settings after launch, or embed them at build time:
 
