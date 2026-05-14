@@ -96,8 +96,8 @@ use settings_merge::{
     merge_settings, merge_settings_patch, non_empty, normalize_settings_for_persist,
 };
 use state_access::{
-    account_db_required, current_account_required_from_controller, mounted_account,
-    mounted_storage_paths, sync_supervisor_required,
+    account_db_required, current_account_required, current_account_required_from_controller,
+    mounted_account, mounted_storage_paths, sync_supervisor_required,
 };
 
 const JOB_WORKER_STALE_AFTER_SECONDS: i64 = 300;
@@ -2286,12 +2286,6 @@ pub async fn analyze_repository_payload(
         dashboard: load_dashboard_payload(db).await?,
         message: message.to_string(),
     })
-}
-
-async fn current_account_required(db: &Db) -> AppResult<crate::storage::repositories::AccountRow> {
-    db.current_account()
-        .await?
-        .ok_or_else(|| AppError::Config("GitHub account is not configured".to_string()))
 }
 
 fn sync_request_payload_from_result(result: SyncRequestResult) -> SyncRequestPayload {

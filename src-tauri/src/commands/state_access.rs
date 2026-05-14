@@ -43,3 +43,9 @@ pub(super) async fn current_account_required_from_controller(
         .await?
         .ok_or_else(|| AppError::Config("GitHub account is not configured".to_string()))
 }
+
+pub(super) async fn current_account_required(db: &Db) -> AppResult<AccountRow> {
+    db.current_account()
+        .await?
+        .ok_or_else(|| AppError::Config("GitHub account is not configured".to_string()))
+}
