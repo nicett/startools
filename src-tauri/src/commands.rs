@@ -76,7 +76,7 @@ use command_errors::{
 };
 use external_url::open_external_url_payload;
 use oauth_callback::{
-    github_callback_url_for_port, GITHUB_CALLBACK_HOST, GITHUB_CALLBACK_PATH,
+    callback_locale, github_callback_url_for_port, GITHUB_CALLBACK_HOST, GITHUB_CALLBACK_PATH,
     GITHUB_LOGIN_TIMEOUT_SECS,
 };
 use oauth_config::{embedded_github_oauth_config, resolve_github_oauth_credentials};
@@ -2266,18 +2266,6 @@ pub async fn run_ai_finder_command_payload_for_state(
         input,
     )
     .await
-}
-
-fn callback_locale(accept_language: Option<&str>) -> &'static str {
-    if accept_language
-        .unwrap_or_default()
-        .to_ascii_lowercase()
-        .contains("zh")
-    {
-        "zh-CN"
-    } else {
-        "en"
-    }
 }
 
 fn github_callback_html(success: bool, accept_language: Option<&str>) -> &'static str {
