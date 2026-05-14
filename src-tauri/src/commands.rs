@@ -63,11 +63,16 @@ use crate::tasks::repository_analysis_job::{
     ensure_repository_analysis_job_item, has_unfinished_repository_analysis_job_item,
 };
 
+mod command_errors;
 mod external_url;
 mod oauth_callback;
 mod oauth_config;
 mod settings_merge;
 
+use command_errors::{
+    sanitize_command_error, sanitize_purge_command_error, PURGE_REPOSITORY_JOBS_RUNNING_MESSAGE,
+    PURGE_SYNC_RUNNING_MESSAGE,
+};
 use external_url::open_external_url_payload;
 use oauth_callback::{
     github_callback_url_for_port, GITHUB_CALLBACK_HOST, GITHUB_CALLBACK_PATH,
@@ -929,31 +934,6 @@ async fn local_embedding_ready_for_catalog_model(
                 .any(|status| status.id == model_id && status.installed)
         })
         .unwrap_or(false)
-}
-
-fn sanitize_command_error(error: AppError, message: &str) -> CommandError {
-    let mut error = CommandError::from(error);
-    error.message = message.to_string();
-    error
-}
-
-const PURGE_SYNC_RUNNING_MESSAGE: &str = "Cannot purge account while sync is still running";
-const PURGE_REPOSITORY_JOBS_RUNNING_MESSAGE: &str =
-    "Cannot purge account while repository jobs are still running";
-
-fn sanitize_purge_command_error(error: AppError) -> CommandError {
-    match error {
-        AppError::Config(message)
-            if message == PURGE_SYNC_RUNNING_MESSAGE
-                || message == PURGE_REPOSITORY_JOBS_RUNNING_MESSAGE =>
-        {
-            CommandError {
-                kind: "config".to_string(),
-                message,
-            }
-        }
-        other => sanitize_command_error(other, "Failed to purge account and sign out"),
-    }
 }
 
 fn mounted_account(state: &AppState) -> Option<Arc<MountedAccountState>> {
