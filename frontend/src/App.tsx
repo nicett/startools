@@ -7,13 +7,14 @@ import { ActivityDrawer } from "./components/ActivityDrawer";
 import { BackgroundJobsDrawer } from "./components/BackgroundJobsDrawer";
 import { RepositoryBrowser } from "./components/RepositoryBrowser";
 import { RepositoryDetailPage } from "./components/RepositoryDetailPage";
-import { JobCenterPage, type JobCenterPageFilter } from "./components/JobCenterPage";
+import { JobCenterPage } from "./components/JobCenterPage";
 import { LoginPage } from "./components/LoginPage";
 import { SettingsPage } from "./components/SettingsPage";
 import { WorkspaceToolbarStatus } from "./components/WorkspaceToolbarStatus";
 import { useAdaptivePolling } from "./hooks/useAdaptivePolling";
 import { useDocumentVisibility } from "./hooks/useDocumentVisibility";
 import { useEventRefresh } from "./hooks/useEventRefresh";
+import { useJobCenterState } from "./hooks/useJobCenterState";
 import { useLocalEmbeddingModels } from "./hooks/useLocalEmbeddingModels";
 import { useRepositoryBrowser } from "./hooks/useRepositoryBrowser";
 import { normalizeLocale, persistLocale, type AppLocale } from "./i18n/locale";
@@ -21,14 +22,11 @@ import {
   analyzeRepository,
   getActivityCenter,
   getDashboard,
-  getJobCenter,
   getSettings,
   hasTauriRuntime,
   openExternalUrl,
   purgeCurrentAccountAndSignOut,
   requestGitHubStarSync,
-  retryFailedJobs,
-  retryJobItems,
   runAiFinder,
   saveSettings,
   signOutCurrentAccount,
@@ -41,7 +39,6 @@ import { listenToJobEvents } from "./lib/jobEvents";
 import type {
   ActivityCenterPayload,
   DashboardPayload,
-  JobCenterPayload,
   SaveSettingsInput,
   SettingsPayload,
 } from "./types";
@@ -144,10 +141,7 @@ export function App() {
   const [dashboard, setDashboard] = useState<DashboardPayload>(emptyDashboard);
   const [activeView, setActiveView] = useState<AppView>("home");
   const [homeMode, setHomeMode] = useState<HomeMode>("ai");
-  const [jobCenterFilter, setJobCenterFilter] = useState<JobCenterPageFilter>("all");
   const [activityPayload, setActivityPayload] = useState<ActivityCenterPayload | null>(null);
-  const [jobCenterPayload, setJobCenterPayload] = useState<JobCenterPayload | null>(null);
-  const [isRetryingFailedJobs, setIsRetryingFailedJobs] = useState(false);
   const [isActivityDrawerOpen, setIsActivityDrawerOpen] = useState(false);
   const [isBackgroundJobsDrawerOpen, setIsBackgroundJobsDrawerOpen] = useState(false);
   const [currentStage, setCurrentStage] = useState<MessageDescriptor>({
@@ -185,12 +179,6 @@ export function App() {
   const toolbarCurrentStage =
     shouldHideToolbarStage ? null : formattedCurrentStage;
   const toolbarStatusMessage = shouldHideToolbarStatusMessage ? null : formattedStatusMessage;
-  const isSyncing =
-    jobCenterPayload?.items.some(
-      (item) =>
-        item.kind === "sync_stars" &&
-        (item.status === "pending" || item.status === "running" || item.status === "waiting"),
-    ) ?? false;
 
   useEffect(() => {
     if (!tauriRuntime) {
@@ -237,7 +225,7 @@ export function App() {
     };
   }, [tauriRuntime]);
 
-  async function refreshLocalState() {
+  const refreshLocalState = useCallback(async () => {
     if (!tauriRuntime) {
       return null;
     }
@@ -249,7 +237,7 @@ export function App() {
     setSettings(nextSettings);
     setDashboard(nextDashboard);
     return nextSettings;
-  }
+  }, [tauriRuntime]);
 
   const refreshActivityCenter = useCallback(async () => {
     if (!tauriRuntime) {
@@ -262,22 +250,18 @@ export function App() {
     return payload;
   }, [tauriRuntime]);
 
-  const refreshJobCenter = useCallback(async () => {
-    if (!tauriRuntime) {
-      setJobCenterPayload(null);
-      return null;
-    }
-
-    const payload = await getJobCenter();
-    setJobCenterPayload(payload);
-    return payload;
-  }, [tauriRuntime]);
+  const jobCenter = useJobCenterState({
+    onRefreshActivityCenter: refreshActivityCenter,
+    onRefreshLocalState: refreshLocalState,
+    onStatusMessage: setStatusMessage,
+    tauriRuntime,
+  });
 
   const localEmbedding = useLocalEmbeddingModels({
     isDocumentVisible,
     isSettingsActive: activeView === "settings",
     onRefreshActivityCenter: refreshActivityCenter,
-    onRefreshJobCenter: refreshJobCenter,
+    onRefreshJobCenter: jobCenter.refreshJobCenter,
     onSettingsChanged: setSettings,
     onStatusMessage: setStatusMessage,
     tauriRuntime,
@@ -286,12 +270,12 @@ export function App() {
   useAdaptivePolling(
     tauriRuntime && isDocumentVisible,
     async () => {
-      const payload = await refreshJobCenter();
+      const payload = await jobCenter.refreshJobCenter();
       const hasActiveJobs = (payload?.overview.running_count ?? 0) > 0;
       return hasActiveJobs ? 2000 : 12000;
     },
     12000,
-    [isDocumentVisible, refreshJobCenter, tauriRuntime],
+    [isDocumentVisible, jobCenter.refreshJobCenter, tauriRuntime],
   );
 
   useEventRefresh(
@@ -302,11 +286,13 @@ export function App() {
     [isDocumentVisible, refreshActivityCenter, tauriRuntime],
   );
 
-  useEventRefresh(tauriRuntime && isDocumentVisible, listenToJobEvents, refreshJobCenter, 150, [
-    isDocumentVisible,
-    refreshJobCenter,
-    tauriRuntime,
-  ]);
+  useEventRefresh(
+    tauriRuntime && isDocumentVisible,
+    listenToJobEvents,
+    jobCenter.refreshJobCenter,
+    150,
+    [isDocumentVisible, jobCenter.refreshJobCenter, tauriRuntime],
+  );
 
   useAdaptivePolling(
     tauriRuntime && isDocumentVisible,
@@ -330,7 +316,7 @@ export function App() {
   }
 
   function clearSignedInViewState() {
-    setJobCenterPayload(null);
+    jobCenter.clearJobCenter();
     repositoryBrowser.clearSignedInViewState();
   }
 
@@ -358,7 +344,10 @@ export function App() {
     setStatusMessage({ key: "app.openingGithubBrowser" });
     try {
       const result = await startGitHubLogin();
-      const [nextSettings] = await Promise.all([refreshLocalState(), refreshJobCenter()]);
+      const [nextSettings] = await Promise.all([
+        refreshLocalState(),
+        jobCenter.refreshJobCenter(),
+      ]);
       void refreshActivityCenter();
       setCurrentStage({ key: "app.githubConnected", values: { login: result.github_login } });
       if (nextSettings && (!nextSettings.chat_configured || !nextSettings.embedding_configured)) {
@@ -393,7 +382,7 @@ export function App() {
     setStatusMessage(null);
     try {
       const result = await requestGitHubStarSync();
-      await Promise.all([refreshLocalState(), refreshJobCenter()]);
+      await Promise.all([refreshLocalState(), jobCenter.refreshJobCenter()]);
       void refreshActivityCenter();
       setCurrentStage({ key: "app.syncingGithubStars" });
       setStatusMessage(result.message);
@@ -401,50 +390,6 @@ export function App() {
     } catch (error) {
       setStatusMessage(getErrorMessage(error));
       setCurrentStage({ key: "app.githubSyncFailed" });
-    }
-  }
-
-  async function handleRetryFailedJobs() {
-    if (!tauriRuntime || isRetryingFailedJobs) {
-      return;
-    }
-
-    setIsRetryingFailedJobs(true);
-    setStatusMessage(null);
-    try {
-      const result = await retryFailedJobs();
-      await Promise.all([refreshJobCenter(), refreshLocalState()]);
-      void refreshActivityCenter();
-      setStatusMessage({
-        key: "app.retryFailedJobsStatus",
-        values: { count: result.affected_count },
-      });
-    } catch (error) {
-      setStatusMessage(getErrorMessage(error));
-    } finally {
-      setIsRetryingFailedJobs(false);
-    }
-  }
-
-  async function handleRetrySelectedJobItems(itemIds: string[]) {
-    if (!tauriRuntime || isRetryingFailedJobs || itemIds.length === 0) {
-      return;
-    }
-
-    setIsRetryingFailedJobs(true);
-    setStatusMessage(null);
-    try {
-      const result = await retryJobItems({ item_ids: itemIds });
-      await Promise.all([refreshJobCenter(), refreshLocalState()]);
-      void refreshActivityCenter();
-      setStatusMessage({
-        key: "app.retrySelectedJobsStatus",
-        values: { count: result.affected_count },
-      });
-    } catch (error) {
-      setStatusMessage(getErrorMessage(error));
-    } finally {
-      setIsRetryingFailedJobs(false);
     }
   }
 
@@ -456,7 +401,7 @@ export function App() {
 
     try {
       const nextSettings = await signOutCurrentAccount();
-      await Promise.all([refreshLocalState(), refreshJobCenter()]);
+      await Promise.all([refreshLocalState(), jobCenter.refreshJobCenter()]);
       applySignedOutState(nextSettings, { key: "app.signedOut" });
     } catch (error) {
       setStatusMessage(getErrorMessage(error));
@@ -478,7 +423,7 @@ export function App() {
     setPurgeAccountStatusMessage(null);
     try {
       const nextSettings = await purgeCurrentAccountAndSignOut();
-      await Promise.all([refreshLocalState(), refreshJobCenter()]);
+      await Promise.all([refreshLocalState(), jobCenter.refreshJobCenter()]);
       applySignedOutState(nextSettings, { key: "app.purgedAndSignedOut" });
     } catch (error) {
       const message = getErrorMessage(error);
@@ -592,6 +537,12 @@ export function App() {
 
   const isSettingsOpen = activeView === "settings";
   const isJobCenterOpen = activeView === "jobs";
+  const isSyncing =
+    jobCenter.jobCenterPayload?.items.some(
+      (item) =>
+        item.kind === "sync_stars" &&
+        (item.status === "pending" || item.status === "running" || item.status === "waiting"),
+    ) ?? false;
   const workspaceTitle = isJobCenterOpen
     ? t("jobs.title")
     : isSettingsOpen
@@ -652,7 +603,7 @@ export function App() {
               icon={<ListTodo className="h-4 w-4" />}
               label={t("jobs.title")}
               onClick={() => {
-                setJobCenterFilter("all");
+                jobCenter.setJobCenterFilter("all");
                 setActiveView("jobs");
               }}
             />
@@ -680,7 +631,7 @@ export function App() {
               <div className="min-w-0">
                 <WorkspaceToolbarStatus
                   activityPayload={activityPayload}
-                  jobCenterPayload={jobCenterPayload}
+                  jobCenterPayload={jobCenter.jobCenterPayload}
                   currentLocale={currentLocale}
                   currentStage={toolbarCurrentStage}
                   failedRepositoriesCount={dashboard.failed_repositories_count}
@@ -691,12 +642,12 @@ export function App() {
                   lastSyncedAt={dashboard.last_synced_at_ts}
                   onConnectGitHub={handleGitHubLogin}
                   onOpenFailedJobs={() => {
-                    setJobCenterFilter("failed");
+                    jobCenter.setJobCenterFilter("failed");
                     setActiveView("jobs");
                     setIsBackgroundJobsDrawerOpen(false);
                   }}
                   onOpenJobCenter={() => {
-                    setJobCenterFilter("all");
+                    jobCenter.setJobCenterFilter("all");
                     setActiveView("jobs");
                     setIsBackgroundJobsDrawerOpen(false);
                   }}
@@ -770,12 +721,12 @@ export function App() {
                           ? t("jobs.empty.syncStarsTitle")
                           : undefined
                     }
-                    filter={jobCenterFilter}
-                    isRetryingFailedJobs={isRetryingFailedJobs}
-                    payload={jobCenterPayload}
-                    onFilterChange={setJobCenterFilter}
-                    onRetryFailedJobs={handleRetryFailedJobs}
-                    onRetrySelectedJobItems={handleRetrySelectedJobItems}
+                    filter={jobCenter.jobCenterFilter}
+                    isRetryingFailedJobs={jobCenter.isRetryingFailedJobs}
+                    payload={jobCenter.jobCenterPayload}
+                    onFilterChange={jobCenter.setJobCenterFilter}
+                    onRetryFailedJobs={jobCenter.handleRetryFailedJobs}
+                    onRetrySelectedJobItems={jobCenter.handleRetrySelectedJobItems}
                   />
                 </section>
               ) : (
@@ -825,17 +776,17 @@ export function App() {
       </section>
       <ActivityDrawer
         open={isActivityDrawerOpen}
-        jobPayload={jobCenterPayload}
+        jobPayload={jobCenter.jobCenterPayload}
         payload={activityPayload}
         onClose={() => setIsActivityDrawerOpen(false)}
       />
       <BackgroundJobsDrawer
         currentLocale={currentLocale}
         isOpen={isBackgroundJobsDrawerOpen}
-        payload={jobCenterPayload}
+        payload={jobCenter.jobCenterPayload}
         onClose={() => setIsBackgroundJobsDrawerOpen(false)}
         onOpenJobCenter={() => {
-          setJobCenterFilter("all");
+          jobCenter.setJobCenterFilter("all");
           setActiveView("jobs");
           setIsBackgroundJobsDrawerOpen(false);
         }}
