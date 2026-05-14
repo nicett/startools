@@ -14,6 +14,7 @@ import { WorkspaceToolbarStatus } from "./components/WorkspaceToolbarStatus";
 import { useAdaptivePolling } from "./hooks/useAdaptivePolling";
 import { useDocumentVisibility } from "./hooks/useDocumentVisibility";
 import { useEventRefresh } from "./hooks/useEventRefresh";
+import { useLocalEmbeddingModels } from "./hooks/useLocalEmbeddingModels";
 import { useRepositoryBrowser } from "./hooks/useRepositoryBrowser";
 import { normalizeLocale, persistLocale, type AppLocale } from "./i18n/locale";
 import {
@@ -21,8 +22,6 @@ import {
   getActivityCenter,
   getDashboard,
   getJobCenter,
-  getLocalEmbeddingModelInstallProgress,
-  getLocalEmbeddingModels,
   getSettings,
   hasTauriRuntime,
   openExternalUrl,
@@ -33,10 +32,8 @@ import {
   runAiFinder,
   saveSettings,
   signOutCurrentAccount,
-  startModelDownload,
   startGitHubLogin,
   testChatModel,
-  deleteLocalEmbeddingModel,
 } from "./lib/api";
 import { listenToActivityEvents } from "./lib/activityEvents";
 import { getErrorMessage } from "./lib/errors";
@@ -45,8 +42,6 @@ import type {
   ActivityCenterPayload,
   DashboardPayload,
   JobCenterPayload,
-  LocalEmbeddingModelInstallProgressPayload,
-  LocalEmbeddingModelsPayload,
   SaveSettingsInput,
   SettingsPayload,
 } from "./types";
@@ -168,21 +163,6 @@ export function App() {
   const [isSavingAiSettings, setIsSavingAiSettings] = useState(false);
   const [isTestingChat, setIsTestingChat] = useState(false);
   const [isAnalyzingRepository, setIsAnalyzingRepository] = useState(false);
-  const [localEmbeddingModels, setLocalEmbeddingModels] =
-    useState<LocalEmbeddingModelsPayload | null>(null);
-  const [isInstallingLocalEmbeddingModel, setIsInstallingLocalEmbeddingModel] = useState(false);
-  const [installingLocalEmbeddingModelId, setInstallingLocalEmbeddingModelId] = useState<
-    string | null
-  >(null);
-  const [deletingLocalEmbeddingModelId, setDeletingLocalEmbeddingModelId] = useState<
-    string | null
-  >(null);
-  const [localEmbeddingInstallProgress, setLocalEmbeddingInstallProgress] =
-    useState<LocalEmbeddingModelInstallProgressPayload | null>(null);
-  const [
-    localEmbeddingInstallSpeedBytesPerSecond,
-    setLocalEmbeddingInstallSpeedBytesPerSecond,
-  ] = useState<number | null>(null);
   const isDocumentVisible = useDocumentVisibility();
   const tauriRuntime = useMemo(() => hasTauriRuntime(), []);
   const repositoryBrowser = useRepositoryBrowser({
@@ -211,122 +191,6 @@ export function App() {
         item.kind === "sync_stars" &&
         (item.status === "pending" || item.status === "running" || item.status === "waiting"),
     ) ?? false;
-
-  useEffect(() => {
-    if (activeView !== "settings") {
-      return;
-    }
-
-    if (!tauriRuntime) {
-      setLocalEmbeddingModels(null);
-      setIsInstallingLocalEmbeddingModel(false);
-      setInstallingLocalEmbeddingModelId(null);
-      setLocalEmbeddingInstallProgress(null);
-      setLocalEmbeddingInstallSpeedBytesPerSecond(null);
-      return;
-    }
-
-    let cancelled = false;
-
-    void (async () => {
-      try {
-        const payload = await getLocalEmbeddingModels();
-        if (!cancelled) {
-          setLocalEmbeddingModels(payload);
-        }
-      } catch {
-        if (!cancelled) {
-          setLocalEmbeddingModels(null);
-        }
-      }
-    })();
-
-    return () => {
-      cancelled = true;
-    };
-  }, [activeView, tauriRuntime]);
-
-  useEffect(() => {
-    if (!tauriRuntime || !installingLocalEmbeddingModelId || !isDocumentVisible) {
-      return;
-    }
-
-    let cancelled = false;
-    const modelId = installingLocalEmbeddingModelId;
-    let lastSample: { bytes: number; timestamp: number } | null = null;
-
-    async function pollInstallProgress() {
-      try {
-        const progress = await getLocalEmbeddingModelInstallProgress(modelId);
-        if (cancelled) {
-          return;
-        }
-
-        const now = Date.now();
-        if (lastSample) {
-          const elapsedSeconds = Math.max((now - lastSample.timestamp) / 1000, 0.001);
-          setLocalEmbeddingInstallSpeedBytesPerSecond(
-            Math.max(0, (progress.downloaded_bytes - lastSample.bytes) / elapsedSeconds),
-          );
-        }
-        lastSample = {
-          bytes: progress.downloaded_bytes,
-          timestamp: now,
-        };
-
-        setLocalEmbeddingInstallProgress(progress);
-        setLocalEmbeddingModels((current) =>
-          current
-            ? {
-                ...current,
-                models: current.models.map((model) =>
-                  model.id === progress.model_id
-                    ? {
-                        ...model,
-                        downloaded_bytes: progress.downloaded_bytes,
-                        total_bytes: progress.total_bytes,
-                        installed: progress.installed,
-                      }
-                    : model,
-                ),
-              }
-            : current,
-        );
-
-        if (progress.installed) {
-          const modelsPayload = await getLocalEmbeddingModels();
-          await saveSettings({
-            embedding_provider: "local-fastembed",
-            embedding_model: progress.model_id,
-          });
-          const nextSettings = await getSettings();
-          if (cancelled) {
-            return;
-          }
-          setLocalEmbeddingModels(modelsPayload);
-          setSettings(nextSettings);
-          setIsInstallingLocalEmbeddingModel(false);
-          setInstallingLocalEmbeddingModelId(null);
-          setLocalEmbeddingInstallProgress(null);
-          setLocalEmbeddingInstallSpeedBytesPerSecond(null);
-        }
-      } catch {
-        if (!cancelled) {
-          setLocalEmbeddingInstallSpeedBytesPerSecond(null);
-        }
-      }
-    }
-
-    void pollInstallProgress();
-    const intervalId = window.setInterval(() => {
-      void pollInstallProgress();
-    }, 1000);
-
-    return () => {
-      cancelled = true;
-      window.clearInterval(intervalId);
-    };
-  }, [installingLocalEmbeddingModelId, isDocumentVisible, tauriRuntime]);
 
   useEffect(() => {
     if (!tauriRuntime) {
@@ -408,6 +272,16 @@ export function App() {
     setJobCenterPayload(payload);
     return payload;
   }, [tauriRuntime]);
+
+  const localEmbedding = useLocalEmbeddingModels({
+    isDocumentVisible,
+    isSettingsActive: activeView === "settings",
+    onRefreshActivityCenter: refreshActivityCenter,
+    onRefreshJobCenter: refreshJobCenter,
+    onSettingsChanged: setSettings,
+    onStatusMessage: setStatusMessage,
+    tauriRuntime,
+  });
 
   useAdaptivePolling(
     tauriRuntime && isDocumentVisible,
@@ -675,53 +549,6 @@ export function App() {
     }
   }
 
-  async function handleInstallLocalEmbeddingModel(modelId: string) {
-    if (!tauriRuntime) {
-      return;
-    }
-
-    setIsInstallingLocalEmbeddingModel(true);
-    setInstallingLocalEmbeddingModelId(modelId);
-    setLocalEmbeddingInstallProgress({
-      model_id: modelId,
-      installed: false,
-      total_bytes: localEmbeddingModels?.models.find((model) => model.id === modelId)?.total_bytes ?? null,
-      downloaded_bytes:
-        localEmbeddingModels?.models.find((model) => model.id === modelId)?.downloaded_bytes ?? 0,
-    });
-    setLocalEmbeddingInstallSpeedBytesPerSecond(null);
-    try {
-      await startModelDownload(modelId);
-      await Promise.all([refreshJobCenter(), refreshActivityCenter()]);
-    } catch (error) {
-      setStatusMessage(getErrorMessage(error));
-      setIsInstallingLocalEmbeddingModel(false);
-      setInstallingLocalEmbeddingModelId(null);
-      setLocalEmbeddingInstallProgress(null);
-      setLocalEmbeddingInstallSpeedBytesPerSecond(null);
-    }
-  }
-
-  async function handleDeleteLocalEmbeddingModel(modelId: string) {
-    if (!tauriRuntime) {
-      return;
-    }
-
-    setDeletingLocalEmbeddingModelId(modelId);
-    setLocalEmbeddingInstallProgress(null);
-    setLocalEmbeddingInstallSpeedBytesPerSecond(null);
-    try {
-      const modelsPayload = await deleteLocalEmbeddingModel(modelId);
-      const nextSettings = await getSettings();
-      setLocalEmbeddingModels(modelsPayload);
-      setSettings(nextSettings);
-    } catch (error) {
-      setStatusMessage(getErrorMessage(error));
-    } finally {
-      setDeletingLocalEmbeddingModelId(null);
-    }
-  }
-
   async function handleAnalyzeRepository() {
     if (!repositoryBrowser.detailRepository) {
       return;
@@ -894,19 +721,23 @@ export function App() {
                 <section className="grid min-w-0 gap-4" id="settings-panel">
                   <SettingsPageWithAccountActions
                     settings={settings}
-                    localEmbeddingModels={localEmbeddingModels}
+                    localEmbeddingModels={localEmbedding.localEmbeddingModels}
                     currentLocale={currentLocale}
                     isSigningIn={isSigningIn}
                     isSyncing={isSyncing}
                     isSavingAiSettings={isSavingAiSettings}
                     isTestingChat={isTestingChat}
                     isPurgingCurrentAccount={isPurgingCurrentAccount}
-                    isInstallingLocalEmbeddingModel={isInstallingLocalEmbeddingModel}
-                    installingLocalEmbeddingModelId={installingLocalEmbeddingModelId}
-                    deletingLocalEmbeddingModelId={deletingLocalEmbeddingModelId}
-                    localEmbeddingInstallProgress={localEmbeddingInstallProgress}
+                    isInstallingLocalEmbeddingModel={
+                      localEmbedding.isInstallingLocalEmbeddingModel
+                    }
+                    installingLocalEmbeddingModelId={
+                      localEmbedding.installingLocalEmbeddingModelId
+                    }
+                    deletingLocalEmbeddingModelId={localEmbedding.deletingLocalEmbeddingModelId}
+                    localEmbeddingInstallProgress={localEmbedding.localEmbeddingInstallProgress}
                     localEmbeddingInstallSpeedBytesPerSecond={
-                      localEmbeddingInstallSpeedBytesPerSecond
+                      localEmbedding.localEmbeddingInstallSpeedBytesPerSecond
                     }
                     statusMessage={formattedStatusMessage}
                     purgeStatusMessage={purgeAccountStatusMessage}
@@ -916,8 +747,8 @@ export function App() {
                     onSaveAiSettings={handleSaveAiSettings}
                     onSignOutCurrentAccount={handleDisconnectGitHub}
                     onPurgeCurrentAccountAndSignOut={handlePurgeCurrentAccountAndSignOut}
-                    onInstallLocalEmbeddingModel={handleInstallLocalEmbeddingModel}
-                    onDeleteLocalEmbeddingModel={handleDeleteLocalEmbeddingModel}
+                    onInstallLocalEmbeddingModel={localEmbedding.handleInstallLocalEmbeddingModel}
+                    onDeleteLocalEmbeddingModel={localEmbedding.handleDeleteLocalEmbeddingModel}
                     onOpenActivityCenter={() => setIsActivityDrawerOpen(true)}
                     onTestChatConnection={handleTestChatConnection}
                   />
