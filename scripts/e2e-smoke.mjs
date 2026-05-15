@@ -3,6 +3,7 @@ import { join } from "node:path";
 
 const required = [
   ".env.example",
+  ".github/workflows/release.yml",
   "docs/release/manual-validation.md",
   "docs/security/secret-storage.md",
   "frontend/src/App.tsx",
@@ -40,6 +41,13 @@ const tauriConfig = readJson("src-tauri/tauri.conf.json");
 const defaultCapability = readJson("src-tauri/capabilities/default.json");
 
 const failures = [];
+
+const releaseWorkflow = readFileSync(join(process.cwd(), ".github/workflows/release.yml"), "utf8");
+for (const phrase of ["windows-latest", "macos-latest", "ubuntu-latest", "npm run smoke"]) {
+  if (!releaseWorkflow.includes(phrase)) {
+    failures.push(`Release workflow must mention ${phrase}.`);
+  }
+}
 
 const appSource = readFileSync(join(process.cwd(), "frontend/src/App.tsx"), "utf8");
 for (const symbol of ["AppShell", "WorkspaceContent", "WorkspaceDrawers"]) {

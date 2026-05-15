@@ -62,6 +62,9 @@ jobs:
       - name: Install frontend dependencies
         run: npm --prefix frontend ci
 
+      - name: Run release smoke checks
+        run: npm run smoke
+
       - name: Build Tauri bundle
         env:
           STARTOOLS_GITHUB_CLIENT_ID: ${{ secrets.STARTOOLS_GITHUB_CLIENT_ID }}
