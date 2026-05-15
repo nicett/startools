@@ -4,19 +4,13 @@ use tauri::{AppHandle, State};
 use crate::activity::{
     load_activity_center_payload_for_state, ActivityCenterPayload, ActivityProgressPayload,
 };
-use crate::app_state::{AppState, MountedAccountState};
+use crate::app_state::AppState;
 use crate::error::{AppError, AppResult, CommandError};
 pub use crate::search::ai_finder::{
     AiFinderCandidatePayload, AiFinderInput, AiFinderPayload, AiFinderReasonGroupPayload,
 };
-use crate::search::{
-    embedding_index_job::{
-        start_or_resume_unified_embedding_index_job, unified_embedding_index_job_id,
-    },
-    embedding_index_readiness::promote_active_embedding_model_if_strictly_ready,
-};
 pub use crate::storage::repositories::RepositoryListInput;
-use crate::storage::{AppSettings, Db, JobKind, JobStage, JobStatus, SettingsInput};
+use crate::storage::{JobKind, JobStage};
 use crate::system::storage_usage::calculate_storage_usage_async;
 
 mod account_session;
@@ -33,6 +27,7 @@ mod oauth_callback;
 mod oauth_config;
 mod oauth_login;
 mod repository_payloads;
+mod settings_commands;
 mod settings_merge;
 mod settings_payload;
 mod state_access;
@@ -61,7 +56,6 @@ pub use local_embedding_commands::{
     install_local_embedding_model_payload_with_installer_for_test,
     start_model_download_payload_for_state, start_model_download_payload_with_installer_for_test,
 };
-use local_embedding_payload::validate_local_embedding_settings_for_persist;
 #[cfg(test)]
 use oauth_callback::{callback_locale, github_callback_html, github_callback_url_for_port};
 use oauth_login::github_login_payload;
@@ -72,20 +66,22 @@ use repository_payloads::{
     analyze_repository_payload_for_state, get_repository_detail_payload_for_state,
     list_repositories_payload_for_state,
 };
-use settings_merge::{
-    merge_settings, merge_settings_patch, non_empty, normalize_settings_for_persist,
+use settings_commands::persist_settings_patch;
+pub use settings_commands::{
+    save_settings_patch_payload_for_state, save_settings_payload_for_state,
+    save_settings_payload_with_storage_paths_and_local_embedding_data_dir,
+    start_embedding_index_build_job_payload_for_state,
 };
+use settings_merge::non_empty;
+#[cfg(test)]
+use settings_merge::{merge_settings, merge_settings_patch};
 use settings_payload::build_settings_payload;
 pub use settings_payload::{
     load_settings_payload, load_settings_payload_with_storage_paths,
     load_settings_payload_with_storage_paths_and_local_embedding_data_dir,
 };
-use state_access::{
-    current_account_required_from_controller, mounted_account, mounted_storage_paths,
-    sync_supervisor_required,
-};
+use state_access::{mounted_account, mounted_storage_paths, sync_supervisor_required};
 use sync_payload::request_sync_payload;
-use vector_index_payload::{embedding_key_from_input, embedding_key_from_settings};
 
 const JOB_WORKER_STALE_AFTER_SECONDS: i64 = 300;
 
@@ -498,156 +494,6 @@ async fn load_settings_payload_for_state(state: &AppState) -> AppResult<Settings
     .await
 }
 
-pub async fn start_embedding_index_build_job_payload_for_state(
-    state: &AppState,
-) -> AppResult<JobStartPayload> {
-    let _ = current_account_required_from_controller(state).await?;
-    let account = mounted_account(state)
-        .ok_or_else(|| AppError::Config("GitHub account is not configured".to_string()))?;
-    let settings = state
-        .controller_db
-        .get_settings_with_secrets(state.secret_store.as_ref())
-        .await?
-        .ok_or_else(|| AppError::Config("Embedding model is not configured".to_string()))?;
-    let Some((provider, model)) = embedding_key_from_settings(Some(&settings)) else {
-        return Err(AppError::Config(
-            "Embedding model is not configured".to_string(),
-        ));
-    };
-
-    let completed = start_or_resume_unified_embedding_index_job(
-        &account.db,
-        account.account_id,
-        &provider,
-        &model,
-        None,
-        Some(state.job_event_sink()),
-    )
-    .await?;
-    state.notify_task_workers();
-
-    if completed {
-        promote_active_embedding_model_if_strictly_ready(
-            &state.controller_db,
-            &account.db,
-            &provider,
-            &model,
-        )
-        .await?;
-    }
-
-    Ok(JobStartPayload {
-        job_id: unified_embedding_index_job_id(account.account_id, &provider, &model),
-        accepted: true,
-        status: if completed {
-            JobStatus::Succeeded.as_str().to_string()
-        } else {
-            JobStatus::Running.as_str().to_string()
-        },
-        message: if completed {
-            "Embedding index is ready.".to_string()
-        } else {
-            "Embedding index build started.".to_string()
-        },
-    })
-}
-
-pub async fn save_settings_payload_for_state(
-    state: &AppState,
-    input: SettingsInput,
-) -> AppResult<SettingsPayload> {
-    let previous = state
-        .controller_db
-        .get_settings_with_secrets(state.secret_store.as_ref())
-        .await?;
-    let merged = normalize_settings_for_persist(merge_settings(previous.clone(), input));
-    save_merged_settings_payload_for_state(state, previous, merged).await
-}
-
-pub async fn save_settings_patch_payload_for_state(
-    state: &AppState,
-    input: SettingsPatchInput,
-) -> AppResult<SettingsPayload> {
-    let previous = state
-        .controller_db
-        .get_settings_with_secrets(state.secret_store.as_ref())
-        .await?;
-    let merged = normalize_settings_for_persist(merge_settings_patch(previous.clone(), input));
-    save_merged_settings_payload_for_state(state, previous, merged).await
-}
-
-async fn save_merged_settings_payload_for_state(
-    state: &AppState,
-    previous: Option<AppSettings>,
-    merged: SettingsInput,
-) -> AppResult<SettingsPayload> {
-    let (sqlite_db_path, vector_db_path) = mounted_storage_paths(state);
-    let local_embedding_data_dir = state.local_embedding_data_dir();
-    validate_local_embedding_settings_for_persist(&merged, &local_embedding_data_dir).await?;
-
-    let embedding_changed =
-        embedding_key_from_settings(previous.as_ref()) != embedding_key_from_input(&merged);
-    let mounted = mounted_account(state);
-    let target_embedding = embedding_key_from_input(&merged);
-
-    state
-        .controller_db
-        .upsert_settings_with_secrets(merged, state.secret_store.as_ref())
-        .await?;
-
-    if embedding_changed {
-        if let (Some(account), Some((provider, model))) = (mounted.as_ref(), target_embedding) {
-            start_or_promote_embedding_index_job(state, account, &provider, &model).await?;
-        }
-    }
-
-    let _ = state.controller_db.current_account().await?;
-    let settings = state
-        .controller_db
-        .get_settings_with_secrets(state.secret_store.as_ref())
-        .await?;
-    let storage_usage = calculate_storage_usage_async(&sqlite_db_path, &vector_db_path)
-        .await
-        .map(StorageUsagePayload::from)
-        .unwrap_or_else(|_| StorageUsagePayload::empty());
-    build_settings_payload(
-        settings,
-        storage_usage,
-        Some(local_embedding_data_dir.as_path()),
-        mounted.as_ref().map(|account| &account.db),
-    )
-    .await
-}
-
-async fn start_or_promote_embedding_index_job(
-    state: &AppState,
-    account: &MountedAccountState,
-    embedding_provider: &str,
-    embedding_model: &str,
-) -> AppResult<()> {
-    let completed = start_or_resume_unified_embedding_index_job(
-        &account.db,
-        account.account_id,
-        embedding_provider,
-        embedding_model,
-        None,
-        Some(state.job_event_sink()),
-    )
-    .await?;
-    state.notify_task_workers();
-    if completed {
-        promote_active_embedding_model_if_strictly_ready(
-            &state.controller_db,
-            &account.db,
-            embedding_provider,
-            embedding_model,
-        )
-        .await?;
-    }
-
-    Ok(())
-}
-
 pub async fn clear_failed_jobs_payload_for_state(
     state: &AppState,
 ) -> AppResult<JobMaintenancePayload> {
@@ -734,45 +580,6 @@ pub async fn clear_failed_jobs(
     clear_failed_jobs_payload_for_state(&state)
         .await
         .map_err(|error| sanitize_command_error(error, "Failed to clear failed jobs"))
-}
-
-pub async fn save_settings_payload_with_storage_paths_and_local_embedding_data_dir(
-    db: &Db,
-    sqlite_db_path: &str,
-    vector_db_path: &str,
-    local_embedding_data_dir: &std::path::Path,
-    input: SettingsInput,
-) -> AppResult<SettingsPayload> {
-    let merged = normalize_settings_for_persist(merge_settings(db.get_settings().await?, input));
-    validate_local_embedding_settings_for_persist(&merged, local_embedding_data_dir).await?;
-    db.upsert_settings(merged).await?;
-    let _ = db.current_account().await?;
-    let settings = db.get_settings().await?;
-    let storage_usage = calculate_storage_usage_async(sqlite_db_path, vector_db_path)
-        .await
-        .map(StorageUsagePayload::from)
-        .unwrap_or_else(|_| StorageUsagePayload::empty());
-    build_settings_payload(
-        settings,
-        storage_usage,
-        Some(local_embedding_data_dir),
-        Some(db),
-    )
-    .await
-}
-
-async fn persist_settings_patch(state: &AppState, patch: SettingsInput) -> AppResult<()> {
-    let merged = normalize_settings_for_persist(merge_settings(
-        state
-            .controller_db
-            .get_settings_with_secrets(state.secret_store.as_ref())
-            .await?,
-        patch,
-    ));
-    state
-        .controller_db
-        .upsert_settings_with_secrets(merged, state.secret_store.as_ref())
-        .await
 }
 
 #[tauri::command]
