@@ -5,12 +5,11 @@ use crate::activity::{
     load_activity_center_payload_for_state, ActivityCenterPayload, ActivityProgressPayload,
 };
 use crate::app_state::AppState;
-use crate::error::{AppError, AppResult, CommandError};
+use crate::error::{AppResult, CommandError};
 pub use crate::search::ai_finder::{
     AiFinderCandidatePayload, AiFinderInput, AiFinderPayload, AiFinderReasonGroupPayload,
 };
 pub use crate::storage::repositories::RepositoryListInput;
-use crate::storage::{JobKind, JobStage};
 use crate::system::storage_usage::calculate_storage_usage_async;
 
 mod account_session;
@@ -20,6 +19,7 @@ mod command_errors;
 mod dashboard_payload;
 mod external_url;
 mod job_center_helpers;
+mod job_maintenance_commands;
 mod local_embedding_commands;
 mod local_embedding_events;
 mod local_embedding_payload;
@@ -49,6 +49,10 @@ pub use dashboard_payload::load_dashboard_payload;
 use dashboard_payload::load_dashboard_payload_from_account_db;
 use external_url::open_external_url_payload;
 pub use job_center_helpers::get_job_center_payload_for_state;
+pub use job_maintenance_commands::{
+    clear_failed_jobs_payload_for_state, retry_failed_jobs_payload_for_state,
+    retry_job_items_payload_for_state,
+};
 pub use local_embedding_commands::{
     delete_local_embedding_model_payload_for_state,
     get_local_embedding_model_install_progress_payload_for_state,
@@ -492,66 +496,6 @@ async fn load_settings_payload_for_state(state: &AppState) -> AppResult<Settings
         mounted.as_ref().map(|account| &account.db),
     )
     .await
-}
-
-pub async fn clear_failed_jobs_payload_for_state(
-    state: &AppState,
-) -> AppResult<JobMaintenancePayload> {
-    let account = mounted_account(state)
-        .ok_or_else(|| AppError::Config("GitHub account is not configured".to_string()))?;
-    let job_count = account
-        .db
-        .cancel_failed_jobs("cleared_failed", "Cleared failed background job")
-        .await?;
-    Ok(JobMaintenancePayload {
-        affected_count: job_count,
-    })
-}
-
-pub async fn retry_failed_jobs_payload_for_state(
-    state: &AppState,
-) -> AppResult<JobMaintenancePayload> {
-    let account = mounted_account(state)
-        .ok_or_else(|| AppError::Config("GitHub account is not configured".to_string()))?;
-    let analysis_job_count = account
-        .db
-        .retry_failed_job_items(
-            JobKind::RepositoryAnalysis,
-            "analysis_pending",
-            "analysis_running_llm",
-            "Retrying repository analysis",
-        )
-        .await?;
-    let embedding_job_count = account
-        .db
-        .retry_failed_job_items(
-            JobKind::EmbeddingIndex,
-            JobStage::EmbeddingPreparing.as_str(),
-            JobStage::EmbeddingGenerating.as_str(),
-            "Retrying vector index",
-        )
-        .await?;
-    Ok(JobMaintenancePayload {
-        affected_count: analysis_job_count + embedding_job_count,
-    })
-}
-
-pub async fn retry_job_items_payload_for_state(
-    state: &AppState,
-    input: RetryJobItemsInput,
-) -> AppResult<JobMaintenancePayload> {
-    let Some(account) = mounted_account(state) else {
-        return Ok(JobMaintenancePayload { affected_count: 0 });
-    };
-    let affected_count = account
-        .db
-        .retry_failed_job_items_by_ids(
-            Some(account.account_id),
-            &[JobKind::RepositoryAnalysis, JobKind::EmbeddingIndex],
-            &input.item_ids,
-        )
-        .await?;
-    Ok(JobMaintenancePayload { affected_count })
 }
 
 #[tauri::command]
