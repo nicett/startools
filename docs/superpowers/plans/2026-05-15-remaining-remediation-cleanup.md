@@ -167,7 +167,7 @@ Run:
 
 ```powershell
 npm --prefix frontend run test -- --run
-npm run e2e:smoke
+npm run smoke
 git diff --check
 git add frontend/src scripts/e2e-smoke.mjs
 git commit -m "refactor: remove dormant frontend components"
@@ -342,7 +342,7 @@ Run:
 ```powershell
 npm --prefix frontend run test -- --run
 npm --prefix frontend run build
-npm run e2e:smoke
+npm run smoke
 git diff --check
 git add frontend/src scripts/e2e-smoke.mjs
 git commit -m "refactor: split app shell"
@@ -402,7 +402,7 @@ for (const phrase of ["OS keyring", "migration compatibility", "Manual release v
 Run:
 
 ```powershell
-npm run e2e:smoke
+npm run smoke
 git diff --check
 git add docs/security/secret-storage.md scripts/e2e-smoke.mjs
 git commit -m "docs: document secret storage behavior"
@@ -422,7 +422,7 @@ Run:
 ```powershell
 npm --prefix frontend run test -- --run
 npm --prefix frontend run build
-npm run e2e:smoke
+npm run smoke
 ```
 
 Expected: all commands exit with code 0.

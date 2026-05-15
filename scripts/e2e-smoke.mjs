@@ -5,7 +5,6 @@ const required = [
   ".env.example",
   "frontend/src/App.tsx",
   "frontend/src/components/ErrorBoundary.tsx",
-  "frontend/src/components/ProgressPanel.tsx",
   "frontend/src/components/RepositoryBrowser.tsx",
   "frontend/src/components/SettingsPage.tsx",
   "frontend/src/hooks/useAppSessionState.ts",
