@@ -318,7 +318,7 @@ export function SettingsPage({
       String(settings.storage_usage.calculated_at),
     ),
   });
-  const purgeConfirmationText = currentLocale === "zh-CN" ? "确认" : "CONFIRM";
+  const purgeConfirmationText = t("settings.purgeConfirmWord");
   const purgeEnabled = settings.github_configured && purgeInput.trim() === purgeConfirmationText;
 
   function handleEmbeddingProviderChange(value: string) {

@@ -18,6 +18,7 @@ describe("i18n resources", () => {
       "Requeued 3 selected jobs.",
     );
     expect(i18n.t("app.signedOut", { lng: "en" })).toBe("Signed out");
+    expect(i18n.t("settings.purgeConfirmWord", { lng: "en" })).toBe("CONFIRM");
   });
 
   test("uses readable Chinese background job labels", () => {
