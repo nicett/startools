@@ -23,6 +23,29 @@ This plan covers the remaining work that is still worth doing in this branch:
 - Strengthen the smoke script so it checks active architecture instead of stale file existence.
 - Run the full verification set and record release-level manual validation gaps.
 
+## Execution Status
+
+Completed on `master` at `ea90f2e6`.
+
+Implemented commits:
+
+- `f14273ee` `docs: add remaining remediation cleanup plan`
+- `ae1b28a4` `refactor: move command tests`
+- `34c677ae` `refactor: remove dormant frontend components`
+- `24cc9086` `refactor: split app shell`
+- `ea90f2e6` `docs: document secret storage behavior`
+
+Fresh verification after merging to `master`:
+
+- `npm --prefix frontend run test`: 16 test files, 153 tests passed.
+- `npm --prefix frontend run build`: passed.
+- `npm run smoke`: passed.
+- `cargo test --manifest-path src-tauri/Cargo.toml`: passed.
+- `cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings`: passed.
+- `cargo audit --file src-tauri/Cargo.lock --ignore RUSTSEC-2023-0071`: exit code 0 with allowed transitive dependency warnings.
+
+Remaining release-level checks are documented in `docs/release/manual-validation.md`.
+
 ## File Structure
 
 - `src-tauri/src/commands.rs`: keep command registrations and command handlers only; replace the inline test module with `#[cfg(test)] mod tests;`.

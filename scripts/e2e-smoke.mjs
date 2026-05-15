@@ -3,6 +3,7 @@ import { join } from "node:path";
 
 const required = [
   ".env.example",
+  "docs/release/manual-validation.md",
   "docs/security/secret-storage.md",
   "frontend/src/App.tsx",
   "frontend/src/components/AppShell.tsx",
@@ -92,6 +93,21 @@ const secretStorageDoc = readFileSync(
 for (const phrase of ["OS keyring", "migration compatibility", "Manual release validation"]) {
   if (!secretStorageDoc.includes(phrase)) {
     failures.push(`Secret storage documentation must mention ${phrase}.`);
+  }
+}
+
+const manualValidationDoc = readFileSync(
+  join(process.cwd(), "docs/release/manual-validation.md"),
+  "utf8",
+);
+for (const phrase of [
+  "GitHub OAuth",
+  "Ollama Without API Key",
+  "OS Keyring Persistence",
+  "Release Installers",
+]) {
+  if (!manualValidationDoc.includes(phrase)) {
+    failures.push(`Manual validation documentation must mention ${phrase}.`);
   }
 }
 
