@@ -36,6 +36,23 @@ pub(super) fn callback_locale(accept_language: Option<&str>) -> &'static str {
     }
 }
 
+pub(super) fn github_callback_html(success: bool, accept_language: Option<&str>) -> &'static str {
+    match (success, callback_locale(accept_language)) {
+        (true, "zh-CN") => {
+            "<html><body><h1>GitHub 登录完成</h1><p>可以返回 StarTools 继续操作。</p></body></html>"
+        }
+        (false, "zh-CN") => {
+            "<html><body><h1>GitHub 登录失败</h1><p>请返回 StarTools 后重试。</p></body></html>"
+        }
+        (true, _) => {
+            "<html><body><h1>GitHub login complete</h1><p>You can return to StarTools.</p></body></html>"
+        }
+        (false, _) => {
+            "<html><body><h1>GitHub login failed</h1><p>Return to StarTools and try again.</p></body></html>"
+        }
+    }
+}
+
 pub(super) async fn accept_github_callback(
     listener: TcpListener,
 ) -> AppResult<(TcpStream, GitHubCallbackQuery)> {

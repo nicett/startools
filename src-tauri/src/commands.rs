@@ -76,9 +76,11 @@ use local_embedding_events::{
 use local_embedding_payload::{
     local_embedding_models_payload_from_settings, validate_local_embedding_settings_for_persist,
 };
+#[cfg(test)]
+use oauth_callback::callback_locale;
 use oauth_callback::{
-    accept_github_callback, callback_locale, github_callback_url_for_port, write_html_response,
-    GitHubCallbackQuery, GITHUB_CALLBACK_HOST,
+    accept_github_callback, github_callback_html, github_callback_url_for_port,
+    write_html_response, GitHubCallbackQuery, GITHUB_CALLBACK_HOST,
 };
 use oauth_config::{embedded_github_oauth_config, resolve_github_oauth_credentials};
 pub use repository_payloads::{
@@ -1255,23 +1257,6 @@ pub async fn run_ai_finder_command_payload_for_state(
         input,
     )
     .await
-}
-
-fn github_callback_html(success: bool, accept_language: Option<&str>) -> &'static str {
-    match (success, callback_locale(accept_language)) {
-        (true, "zh-CN") => {
-            "<html><body><h1>GitHub 登录完成</h1><p>可以返回 StarTools 继续操作。</p></body></html>"
-        }
-        (false, "zh-CN") => {
-            "<html><body><h1>GitHub 登录失败</h1><p>请返回 StarTools 后重试。</p></body></html>"
-        }
-        (true, _) => {
-            "<html><body><h1>GitHub login complete</h1><p>You can return to StarTools.</p></body></html>"
-        }
-        (false, _) => {
-            "<html><body><h1>GitHub login failed</h1><p>Return to StarTools and try again.</p></body></html>"
-        }
-    }
 }
 
 pub async fn semantic_search_payloads(query: &str) -> AppResult<Vec<SearchResultPayload>> {
