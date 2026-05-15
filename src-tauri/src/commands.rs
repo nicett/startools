@@ -5,12 +5,11 @@ use crate::activity::{
     load_activity_center_payload_for_state, ActivityCenterPayload, ActivityProgressPayload,
 };
 use crate::app_state::AppState;
-use crate::error::{AppResult, CommandError};
+use crate::error::CommandError;
 pub use crate::search::ai_finder::{
     AiFinderCandidatePayload, AiFinderInput, AiFinderPayload, AiFinderReasonGroupPayload,
 };
 pub use crate::storage::repositories::RepositoryListInput;
-use crate::system::storage_usage::calculate_storage_usage_async;
 
 mod account_session;
 mod account_storage;
@@ -46,7 +45,7 @@ pub use ai_commands::{
 };
 use command_errors::{sanitize_command_error, sanitize_purge_command_error};
 pub use dashboard_payload::load_dashboard_payload;
-use dashboard_payload::load_dashboard_payload_from_account_db;
+use dashboard_payload::load_dashboard_payload_for_state;
 use external_url::open_external_url_payload;
 pub use job_center_helpers::get_job_center_payload_for_state;
 pub use job_maintenance_commands::{
@@ -70,7 +69,7 @@ use repository_payloads::{
     analyze_repository_payload_for_state, get_repository_detail_payload_for_state,
     list_repositories_payload_for_state,
 };
-use settings_commands::persist_settings_patch;
+use settings_commands::{load_settings_payload_for_state, persist_settings_patch};
 pub use settings_commands::{
     save_settings_patch_payload_for_state, save_settings_payload_for_state,
     save_settings_payload_with_storage_paths_and_local_embedding_data_dir,
@@ -79,12 +78,11 @@ pub use settings_commands::{
 use settings_merge::non_empty;
 #[cfg(test)]
 use settings_merge::{merge_settings, merge_settings_patch};
-use settings_payload::build_settings_payload;
 pub use settings_payload::{
     load_settings_payload, load_settings_payload_with_storage_paths,
     load_settings_payload_with_storage_paths_and_local_embedding_data_dir,
 };
-use state_access::{mounted_account, mounted_storage_paths, sync_supervisor_required};
+use state_access::sync_supervisor_required;
 use sync_payload::request_sync_payload;
 
 const JOB_WORKER_STALE_AFTER_SECONDS: i64 = 300;
@@ -465,37 +463,6 @@ impl SettingsPayload {
             embedding_search: EmbeddingSearchPayload::empty(),
         }
     }
-}
-
-async fn load_dashboard_payload_for_state(state: &AppState) -> AppResult<DashboardPayload> {
-    let current_account = state.controller_db.current_account().await?;
-    let Some(account_db) = mounted_account(state).map(|account| account.db.clone()) else {
-        return load_dashboard_payload_from_account_db(None, current_account).await;
-    };
-
-    load_dashboard_payload_from_account_db(Some(&account_db), current_account).await
-}
-
-async fn load_settings_payload_for_state(state: &AppState) -> AppResult<SettingsPayload> {
-    let (sqlite_db_path, vector_db_path) = mounted_storage_paths(state);
-    let _ = state.controller_db.current_account().await?;
-    let settings = state
-        .controller_db
-        .get_settings_with_secrets(state.secret_store.as_ref())
-        .await?;
-    let storage_usage = calculate_storage_usage_async(&sqlite_db_path, &vector_db_path)
-        .await
-        .map(StorageUsagePayload::from)
-        .unwrap_or_else(|_| StorageUsagePayload::empty());
-    let local_embedding_data_dir = state.local_embedding_data_dir();
-    let mounted = mounted_account(state);
-    build_settings_payload(
-        settings,
-        storage_usage,
-        Some(local_embedding_data_dir.as_path()),
-        mounted.as_ref().map(|account| &account.db),
-    )
-    .await
 }
 
 #[tauri::command]

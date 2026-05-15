@@ -1,13 +1,25 @@
 use crate::{
+    app_state::AppState,
     error::{AppError, AppResult},
     storage::{repositories::AccountRow, Db},
 };
 
-use super::DashboardPayload;
+use super::{state_access::mounted_account, DashboardPayload};
 
 pub async fn load_dashboard_payload(db: &Db) -> AppResult<DashboardPayload> {
     let current_account = db.current_account().await?;
     load_dashboard_payload_from_account_db(Some(db), current_account).await
+}
+
+pub(super) async fn load_dashboard_payload_for_state(
+    state: &AppState,
+) -> AppResult<DashboardPayload> {
+    let current_account = state.controller_db.current_account().await?;
+    let Some(account_db) = mounted_account(state).map(|account| account.db.clone()) else {
+        return load_dashboard_payload_from_account_db(None, current_account).await;
+    };
+
+    load_dashboard_payload_from_account_db(Some(&account_db), current_account).await
 }
 
 pub(super) async fn load_dashboard_payload_from_account_db(

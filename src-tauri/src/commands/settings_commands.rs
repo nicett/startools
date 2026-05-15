@@ -12,15 +12,39 @@ use crate::{
 };
 
 use super::{
-    build_settings_payload,
     local_embedding_payload::validate_local_embedding_settings_for_persist,
     settings_merge::{merge_settings, merge_settings_patch, normalize_settings_for_persist},
+    settings_payload::build_settings_payload,
     state_access::{
         current_account_required_from_controller, mounted_account, mounted_storage_paths,
     },
     vector_index_payload::{embedding_key_from_input, embedding_key_from_settings},
     JobStartPayload, SettingsPatchInput, SettingsPayload, StorageUsagePayload,
 };
+
+pub(super) async fn load_settings_payload_for_state(
+    state: &AppState,
+) -> AppResult<SettingsPayload> {
+    let (sqlite_db_path, vector_db_path) = mounted_storage_paths(state);
+    let _ = state.controller_db.current_account().await?;
+    let settings = state
+        .controller_db
+        .get_settings_with_secrets(state.secret_store.as_ref())
+        .await?;
+    let storage_usage = calculate_storage_usage_async(&sqlite_db_path, &vector_db_path)
+        .await
+        .map(StorageUsagePayload::from)
+        .unwrap_or_else(|_| StorageUsagePayload::empty());
+    let local_embedding_data_dir = state.local_embedding_data_dir();
+    let mounted = mounted_account(state);
+    build_settings_payload(
+        settings,
+        storage_usage,
+        Some(local_embedding_data_dir.as_path()),
+        mounted.as_ref().map(|account| &account.db),
+    )
+    .await
+}
 
 pub async fn start_embedding_index_build_job_payload_for_state(
     state: &AppState,
