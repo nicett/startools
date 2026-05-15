@@ -22,7 +22,6 @@ use crate::github::{create_login_session, GitHubClient, GitHubOAuthClient};
 pub use crate::search::ai_finder::{
     AiFinderCandidatePayload, AiFinderInput, AiFinderPayload, AiFinderReasonGroupPayload,
 };
-use crate::search::fastembed_store::is_supported_fastembed_model;
 use crate::search::local_embedding_runtime::local_embedding_cache_dir_from_data_dir;
 use crate::search::local_model_manager::{
     delete_local_model_cache_for_app_data_dir, install_local_model,
@@ -59,6 +58,7 @@ mod oauth_callback;
 mod oauth_config;
 mod repository_payloads;
 mod settings_merge;
+mod settings_payload;
 mod state_access;
 mod storage_usage_payload;
 mod sync_payload;
@@ -80,8 +80,7 @@ use local_embedding_events::{
     ModelDownloadJobEventInput,
 };
 use local_embedding_payload::{
-    local_embedding_models_payload_from_settings, local_embedding_ready_for_catalog_model,
-    validate_local_embedding_settings_for_persist,
+    local_embedding_models_payload_from_settings, validate_local_embedding_settings_for_persist,
 };
 use oauth_callback::{
     accept_github_callback, callback_locale, github_callback_url_for_port, write_html_response,
@@ -91,6 +90,11 @@ use oauth_config::{embedded_github_oauth_config, resolve_github_oauth_credential
 use repository_payloads::repository_detail_payload;
 use settings_merge::{
     merge_settings, merge_settings_patch, non_empty, normalize_settings_for_persist,
+};
+use settings_payload::build_settings_payload;
+pub use settings_payload::{
+    load_settings_payload, load_settings_payload_with_storage_paths,
+    load_settings_payload_with_storage_paths_and_local_embedding_data_dir,
 };
 use state_access::{
     account_db_required, current_account_required, current_account_required_from_controller,
@@ -480,152 +484,6 @@ impl SettingsPayload {
             embedding_search: EmbeddingSearchPayload::empty(),
         }
     }
-}
-
-pub async fn load_settings_payload(db: &Db) -> AppResult<SettingsPayload> {
-    let _ = db.current_account().await?;
-    build_settings_payload(
-        db.get_settings().await?,
-        StorageUsagePayload::empty(),
-        None,
-        Some(db),
-    )
-    .await
-}
-
-pub async fn load_settings_payload_with_storage_paths(
-    db: &Db,
-    sqlite_db_path: &str,
-    vector_db_path: &str,
-) -> AppResult<SettingsPayload> {
-    let _ = db.current_account().await?;
-    let settings = db.get_settings().await?;
-    let storage_usage = calculate_storage_usage_async(sqlite_db_path, vector_db_path)
-        .await
-        .map(StorageUsagePayload::from)
-        .unwrap_or_else(|_| StorageUsagePayload::empty());
-    build_settings_payload(settings, storage_usage, None, Some(db)).await
-}
-
-pub async fn load_settings_payload_with_storage_paths_and_local_embedding_data_dir(
-    db: &Db,
-    sqlite_db_path: &str,
-    vector_db_path: &str,
-    local_embedding_data_dir: &std::path::Path,
-) -> AppResult<SettingsPayload> {
-    let _ = db.current_account().await?;
-    let settings = db.get_settings().await?;
-    let storage_usage = calculate_storage_usage_async(sqlite_db_path, vector_db_path)
-        .await
-        .map(StorageUsagePayload::from)
-        .unwrap_or_else(|_| StorageUsagePayload::empty());
-    build_settings_payload(
-        settings,
-        storage_usage,
-        Some(local_embedding_data_dir),
-        Some(db),
-    )
-    .await
-}
-
-async fn build_settings_payload(
-    settings: Option<AppSettings>,
-    storage_usage: StorageUsagePayload,
-    local_embedding_data_dir_override: Option<&std::path::Path>,
-    account_db: Option<&Db>,
-) -> AppResult<SettingsPayload> {
-    Ok(match settings {
-        Some(settings) => {
-            let github_configured = settings
-                .github_token
-                .as_deref()
-                .map(str::trim)
-                .is_some_and(|token| !token.is_empty())
-                && settings.active_account_id.is_some();
-            let chat_provider = settings
-                .chat_provider
-                .as_deref()
-                .map(str::trim)
-                .filter(|provider| !provider.is_empty());
-            let chat_model = settings
-                .chat_model
-                .as_deref()
-                .map(str::trim)
-                .filter(|model| !model.is_empty());
-            let chat_api_key_set = settings
-                .chat_api_key
-                .as_deref()
-                .map(str::trim)
-                .is_some_and(|key| !key.is_empty());
-            let chat_configured = chat_provider.is_some()
-                && chat_model.is_some()
-                && (chat_provider == Some("ollama") || chat_api_key_set);
-            let embedding_provider = settings
-                .embedding_provider
-                .as_deref()
-                .map(str::trim)
-                .filter(|provider| !provider.is_empty());
-            let embedding_model = settings
-                .embedding_model
-                .as_deref()
-                .map(str::trim)
-                .filter(|model| !model.is_empty());
-            let embedding_api_key_set = settings
-                .embedding_api_key
-                .as_deref()
-                .map(str::trim)
-                .is_some_and(|key| !key.is_empty());
-            let embedding_configured = match embedding_provider {
-                Some("local-fastembed") | Some("local_fastembed") => {
-                    embedding_model.is_some_and(is_supported_fastembed_model)
-                }
-                Some("openai" | "openai-compatible" | "openai_compatible") => {
-                    embedding_model.is_some() && embedding_api_key_set
-                }
-                Some(_) => false,
-                None => false,
-            };
-            let local_embedding_ready = local_embedding_ready_for_catalog_model(
-                embedding_provider,
-                embedding_model,
-                local_embedding_data_dir_override,
-            )
-            .await;
-            let embedding_search = embedding_search_payload_for_settings(
-                account_db,
-                &settings,
-                local_embedding_data_dir_override,
-            )
-            .await?;
-            let vector_index = embedding_search.desired_index.clone();
-            SettingsPayload {
-                github_configured,
-                chat_provider: settings.chat_provider,
-                chat_model: settings.chat_model,
-                chat_api_key_set,
-                embedding_api_key_set,
-                chat_configured,
-                chat_base_url: settings.chat_base_url,
-                embedding_provider: settings.embedding_provider,
-                embedding_model: settings.embedding_model,
-                embedding_configured,
-                local_embedding_ready,
-                embedding_base_url: settings.embedding_base_url,
-                active_embedding_provider: settings.active_embedding_provider,
-                active_embedding_model: settings.active_embedding_model,
-                input_price_per_million: settings.input_price_per_million,
-                output_price_per_million: settings.output_price_per_million,
-                local_credentials_notice: SettingsPayload::empty().local_credentials_notice,
-                storage_usage,
-                vector_index,
-                embedding_search,
-            }
-        }
-        None => SettingsPayload {
-            storage_usage,
-            ..SettingsPayload::empty()
-        },
-    })
 }
 
 async fn mount_active_account_into_state(
