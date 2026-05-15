@@ -27,7 +27,7 @@ use startools_lib::storage::{
     Db, JobEventInput, JobInput, JobItemInput, JobKind, JobStage, JobStatus, RepositoryInput,
     SettingsInput, UsageInput,
 };
-use std::{fs, path::PathBuf};
+use std::{fs, path::Path, path::PathBuf, thread, time::Duration};
 use uuid::Uuid;
 
 fn sample_repository_input(
@@ -76,6 +76,23 @@ fn unique_temp_path(label: &str) -> PathBuf {
         "startools-task4-contract-{label}-{}",
         Uuid::new_v4()
     ))
+}
+
+fn remove_dir_all_with_retries(path: impl AsRef<Path>) -> std::io::Result<()> {
+    let path = path.as_ref();
+    let mut last_error = None;
+    for _ in 0..10 {
+        match fs::remove_dir_all(path) {
+            Ok(()) => return Ok(()),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(err) => {
+                last_error = Some(err);
+                thread::sleep(Duration::from_millis(25));
+            }
+        }
+    }
+
+    Err(last_error.expect("retry loop stores the last remove_dir_all error"))
 }
 
 fn write_runtime_catalog(app_data_dir: &std::path::Path, catalog_fixture: &str) {
@@ -3201,7 +3218,7 @@ async fn settings_helper_marks_local_embedding_ready_when_model_cache_exists() {
     assert!(payload.embedding_configured);
     assert!(payload.local_embedding_ready);
 
-    fs::remove_dir_all(app_data_dir).unwrap();
+    remove_dir_all_with_retries(app_data_dir).unwrap();
 }
 
 #[tokio::test]
@@ -3255,7 +3272,7 @@ async fn settings_helper_marks_removed_runtime_model_as_not_ready() {
     assert!(payload.embedding_configured);
     assert!(!payload.local_embedding_ready);
 
-    fs::remove_dir_all(app_data_dir).unwrap();
+    remove_dir_all_with_retries(app_data_dir).unwrap();
 }
 
 #[tokio::test]
