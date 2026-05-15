@@ -43,9 +43,6 @@ use crate::storage::{
     SettingsInput,
 };
 use crate::system::storage_usage::calculate_storage_usage_async;
-use crate::tasks::repository_analysis_job::{
-    ensure_repository_analysis_job_item, has_unfinished_repository_analysis_job_item,
-};
 
 mod account_storage;
 mod command_errors;
@@ -87,7 +84,13 @@ use oauth_callback::{
     GitHubCallbackQuery, GITHUB_CALLBACK_HOST,
 };
 use oauth_config::{embedded_github_oauth_config, resolve_github_oauth_credentials};
-use repository_payloads::repository_detail_payload;
+pub use repository_payloads::{
+    analyze_repository_payload, get_repository_detail_payload, list_repositories_payload,
+};
+use repository_payloads::{
+    analyze_repository_payload_for_state, get_repository_detail_payload_for_state,
+    list_repositories_payload_for_state,
+};
 use settings_merge::{
     merge_settings, merge_settings_patch, non_empty, normalize_settings_for_persist,
 };
@@ -97,8 +100,8 @@ pub use settings_payload::{
     load_settings_payload_with_storage_paths_and_local_embedding_data_dir,
 };
 use state_access::{
-    account_db_required, current_account_required, current_account_required_from_controller,
-    mounted_account, mounted_storage_paths, sync_supervisor_required,
+    current_account_required_from_controller, mounted_account, mounted_storage_paths,
+    sync_supervisor_required,
 };
 use sync_payload::request_sync_payload;
 use vector_index_payload::{
@@ -1129,84 +1132,6 @@ async fn start_or_promote_embedding_index_job(
     Ok(())
 }
 
-async fn list_repositories_payload_for_state(
-    state: &AppState,
-    input: RepositoryListInput,
-) -> AppResult<RepositoryListPayload> {
-    let Some(account_db) = mounted_account(state).map(|account| account.db.clone()) else {
-        return Ok(RepositoryListPayload {
-            total: 0,
-            repositories: vec![],
-        });
-    };
-    let Some(account) = state.controller_db.current_account().await? else {
-        return Ok(RepositoryListPayload {
-            total: 0,
-            repositories: vec![],
-        });
-    };
-    let repositories = account_db
-        .list_repositories(account.id, &input)
-        .await?
-        .into_iter()
-        .map(RepositoryListItemPayload::from)
-        .collect::<Vec<_>>();
-
-    Ok(RepositoryListPayload {
-        total: repositories.len() as i64,
-        repositories,
-    })
-}
-
-async fn get_repository_detail_payload_for_state(
-    state: &AppState,
-    repository_id: i64,
-) -> AppResult<RepositoryDetailPayload> {
-    let account = current_account_required_from_controller(state).await?;
-    let repository_db = account_db_required(state)?;
-    let repository = repository_db
-        .get_repository_for_account(account.id, repository_id)
-        .await?
-        .ok_or_else(|| AppError::Storage(format!("repository {repository_id} not found")))?;
-    let analysis = repository_db.get_repo_analysis(repository_id).await?;
-
-    Ok(repository_detail_payload(repository, analysis))
-}
-
-async fn analyze_repository_payload_for_state(
-    state: &AppState,
-    repository_id: i64,
-) -> AppResult<AnalyzeRepositoryPayload> {
-    let account = current_account_required_from_controller(state).await?;
-    let repository_db = account_db_required(state)?;
-    let repository = repository_db
-        .get_repository_for_account(account.id, repository_id)
-        .await?
-        .ok_or_else(|| AppError::Storage(format!("repository {repository_id} not found")))?;
-    let already_queued =
-        has_unfinished_repository_analysis_job_item(&repository_db, account.id, repository.id)
-            .await?;
-
-    let message = if already_queued {
-        "Repository analysis already queued."
-    } else {
-        ensure_repository_analysis_job_item(&repository_db, account.id, repository.id).await?;
-        state.notify_task_workers();
-        "Repository analysis queued."
-    };
-
-    Ok(AnalyzeRepositoryPayload {
-        analyzed: false,
-        repository_id: Some(repository.id),
-        repository_full_name: Some(repository.full_name),
-        summary: None,
-        quality_score: None,
-        risk_level: None,
-        dashboard: load_dashboard_payload_for_state(state).await?,
-        message: message.to_string(),
-    })
-}
-
 pub async fn get_job_center_payload_for_state(
     state: &AppState,
     input: JobCenterInput,
@@ -1665,75 +1590,6 @@ async fn test_chat_model_payload(state: &AppState) -> AppResult<ChatTestPayload>
         provider: config.provider,
         model: config.model,
         message,
-    })
-}
-
-pub async fn list_repositories_payload(
-    db: &Db,
-    input: RepositoryListInput,
-) -> AppResult<RepositoryListPayload> {
-    let Some(account) = db.current_account().await? else {
-        return Ok(RepositoryListPayload {
-            total: 0,
-            repositories: vec![],
-        });
-    };
-    let repositories = db
-        .list_repositories(account.id, &input)
-        .await?
-        .into_iter()
-        .map(RepositoryListItemPayload::from)
-        .collect::<Vec<_>>();
-
-    Ok(RepositoryListPayload {
-        total: repositories.len() as i64,
-        repositories,
-    })
-}
-
-pub async fn get_repository_detail_payload(
-    db: &Db,
-    repository_id: i64,
-) -> AppResult<RepositoryDetailPayload> {
-    let account = current_account_required(db).await?;
-    let repository = db
-        .get_repository_for_account(account.id, repository_id)
-        .await?
-        .ok_or_else(|| AppError::Storage(format!("repository {repository_id} not found")))?;
-    let analysis = db.get_repo_analysis(repository_id).await?;
-
-    Ok(repository_detail_payload(repository, analysis))
-}
-
-pub async fn analyze_repository_payload(
-    db: &Db,
-    repository_id: i64,
-) -> AppResult<AnalyzeRepositoryPayload> {
-    let account = current_account_required(db).await?;
-    let repository = db
-        .get_repository_for_account(account.id, repository_id)
-        .await?
-        .ok_or_else(|| AppError::Storage(format!("repository {repository_id} not found")))?;
-    let already_queued =
-        has_unfinished_repository_analysis_job_item(db, repository.account_id, repository.id)
-            .await?;
-
-    let message = if already_queued {
-        "Repository analysis already queued."
-    } else {
-        ensure_repository_analysis_job_item(db, repository.account_id, repository.id).await?;
-        "Repository analysis queued."
-    };
-
-    Ok(AnalyzeRepositoryPayload {
-        analyzed: false,
-        repository_id: Some(repository.id),
-        repository_full_name: Some(repository.full_name),
-        summary: None,
-        quality_score: None,
-        risk_level: None,
-        dashboard: load_dashboard_payload(db).await?,
-        message: message.to_string(),
     })
 }
 
