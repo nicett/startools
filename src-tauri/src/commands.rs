@@ -15,11 +15,11 @@ use crate::search::{
     },
     embedding_index_readiness::promote_active_embedding_model_if_strictly_ready,
 };
-use crate::storage::repositories::ensure_account_storage_initialized;
 pub use crate::storage::repositories::RepositoryListInput;
 use crate::storage::{AppSettings, Db, JobKind, JobStage, JobStatus, SettingsInput};
 use crate::system::storage_usage::calculate_storage_usage_async;
 
+mod account_session;
 mod account_storage;
 mod ai_commands;
 mod command_errors;
@@ -40,16 +40,16 @@ mod storage_usage_payload;
 mod sync_payload;
 mod vector_index_payload;
 
-use account_storage::delete_account_storage_root;
+use account_session::mount_active_account_into_state;
+pub use account_session::{
+    purge_current_account_and_sign_out_payload, sign_out_current_account_payload,
+};
 use ai_commands::test_chat_model_payload;
 pub use ai_commands::{
     run_ai_finder_command_payload_for_state, semantic_search_payloads,
     semantic_search_payloads_for_state,
 };
-use command_errors::{
-    sanitize_command_error, sanitize_purge_command_error, PURGE_REPOSITORY_JOBS_RUNNING_MESSAGE,
-    PURGE_SYNC_RUNNING_MESSAGE,
-};
+use command_errors::{sanitize_command_error, sanitize_purge_command_error};
 pub use dashboard_payload::load_dashboard_payload;
 use dashboard_payload::load_dashboard_payload_from_account_db;
 use external_url::open_external_url_payload;
@@ -467,25 +467,6 @@ impl SettingsPayload {
     }
 }
 
-async fn mount_active_account_into_state(
-    state: &AppState,
-    app_data_dir: &std::path::Path,
-) -> AppResult<()> {
-    let account = current_account_required_from_controller(state).await?;
-    let storage_paths =
-        ensure_account_storage_initialized(app_data_dir, &account.github_user_id.to_string())
-            .await?;
-    let db = Db::connect(&storage_paths.sqlite_path).await?;
-    state.replace_mounted_account(Some(MountedAccountState::new(
-        state.controller_db.clone(),
-        account.id,
-        db,
-        storage_paths.sqlite_path.to_string_lossy().into_owned(),
-        storage_paths.vector_path.to_string_lossy().into_owned(),
-    )));
-    Ok(())
-}
-
 async fn load_dashboard_payload_for_state(state: &AppState) -> AppResult<DashboardPayload> {
     let current_account = state.controller_db.current_account().await?;
     let Some(account_db) = mounted_account(state).map(|account| account.db.clone()) else {
@@ -515,59 +496,6 @@ async fn load_settings_payload_for_state(state: &AppState) -> AppResult<Settings
         mounted.as_ref().map(|account| &account.db),
     )
     .await
-}
-
-pub async fn sign_out_current_account_payload(state: &AppState) -> AppResult<SettingsPayload> {
-    state.controller_db.clear_github_session().await?;
-    state
-        .secret_store
-        .delete_secret(&crate::storage::secrets::secret_key_for(
-            None,
-            "github_token",
-        ))?;
-    state.replace_mounted_account(None);
-    load_settings_payload_for_state(state).await
-}
-
-pub async fn purge_current_account_and_sign_out_payload(
-    state: &AppState,
-) -> AppResult<SettingsPayload> {
-    let current_account = current_account_required_from_controller(state).await?;
-    let mounted = mounted_account(state)
-        .ok_or_else(|| AppError::Config("GitHub account is not configured".to_string()))?;
-    if mounted.db.has_running_sync(current_account.id).await? {
-        return Err(AppError::Config(PURGE_SYNC_RUNNING_MESSAGE.to_string()));
-    }
-    if mounted
-        .db
-        .has_running_repository_jobs(current_account.id)
-        .await?
-    {
-        return Err(AppError::Config(
-            PURGE_REPOSITORY_JOBS_RUNNING_MESSAGE.to_string(),
-        ));
-    }
-
-    let account_root = std::path::Path::new(&mounted.sqlite_db_path)
-        .parent()
-        .ok_or_else(|| AppError::Storage("resolve account root".to_string()))?
-        .to_path_buf();
-
-    // Release the mounted runtime handles before deleting the account directory on disk.
-    state.replace_mounted_account(None);
-    mounted.db.pool().close().await;
-    drop(mounted);
-
-    delete_account_storage_root(&account_root).await?;
-    state
-        .controller_db
-        .delete_account_by_id(current_account.id)
-        .await?;
-    state
-        .controller_db
-        .clear_user_profile_settings_with_secrets(state.secret_store.as_ref())
-        .await?;
-    load_settings_payload_for_state(state).await
 }
 
 pub async fn start_embedding_index_build_job_payload_for_state(
