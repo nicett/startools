@@ -3,6 +3,7 @@ import { join } from "node:path";
 
 const required = [
   ".env.example",
+  "docs/security/secret-storage.md",
   "frontend/src/App.tsx",
   "frontend/src/components/AppShell.tsx",
   "frontend/src/components/ErrorBoundary.tsx",
@@ -81,6 +82,16 @@ for (const key of [
 ]) {
   if (!envExample.includes(key)) {
     failures.push(`.env.example is missing ${key}.`);
+  }
+}
+
+const secretStorageDoc = readFileSync(
+  join(process.cwd(), "docs/security/secret-storage.md"),
+  "utf8",
+);
+for (const phrase of ["OS keyring", "migration compatibility", "Manual release validation"]) {
+  if (!secretStorageDoc.includes(phrase)) {
+    failures.push(`Secret storage documentation must mention ${phrase}.`);
   }
 }
 
