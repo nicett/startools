@@ -1,12 +1,13 @@
 use crate::{
+    activity::ActivityProgressPayload,
     app_state::AppState,
     error::AppResult,
     storage::{Db, JobCenterFilter, JobStatus},
 };
 
 use super::{
-    ActivityProgressPayload, JobCenterDetailPayload, JobCenterEventPayload, JobCenterInput,
-    JobCenterItemPayload, JobCenterOverviewPayload, JobCenterPayload, JobWorkerSummaryPayload,
+    JobCenterDetailPayload, JobCenterEventPayload, JobCenterInput, JobCenterItemPayload,
+    JobCenterOverviewPayload, JobCenterPayload, JobWorkerSummaryPayload,
     JOB_WORKER_STALE_AFTER_SECONDS,
 };
 
