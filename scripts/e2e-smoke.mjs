@@ -4,9 +4,12 @@ import { join } from "node:path";
 const required = [
   ".env.example",
   "frontend/src/App.tsx",
+  "frontend/src/components/AppShell.tsx",
   "frontend/src/components/ErrorBoundary.tsx",
   "frontend/src/components/RepositoryBrowser.tsx",
   "frontend/src/components/SettingsPage.tsx",
+  "frontend/src/components/WorkspaceContent.tsx",
+  "frontend/src/components/WorkspaceDrawers.tsx",
   "frontend/src/hooks/useAppSessionState.ts",
   "src-tauri/src/commands.rs",
   "src-tauri/src/commands/oauth_callback.rs",
@@ -35,6 +38,13 @@ const tauriConfig = readJson("src-tauri/tauri.conf.json");
 const defaultCapability = readJson("src-tauri/capabilities/default.json");
 
 const failures = [];
+
+const appSource = readFileSync(join(process.cwd(), "frontend/src/App.tsx"), "utf8");
+for (const symbol of ["AppShell", "WorkspaceContent", "WorkspaceDrawers"]) {
+  if (!appSource.includes(symbol)) {
+    failures.push(`frontend/src/App.tsx must use ${symbol}.`);
+  }
+}
 
 if (rootPackage.version !== frontendPackage.version) {
   failures.push(

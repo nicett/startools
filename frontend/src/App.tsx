@@ -1,15 +1,15 @@
 import { type ComponentProps, type ReactNode, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { FolderKanban, ListTodo, Settings2, Sparkles } from "lucide-react";
 
 import { AiFinderPanel } from "./components/AiFinderPanel";
-import { ActivityDrawer } from "./components/ActivityDrawer";
-import { BackgroundJobsDrawer } from "./components/BackgroundJobsDrawer";
+import { AppShell } from "./components/AppShell";
 import { RepositoryBrowser } from "./components/RepositoryBrowser";
 import { RepositoryDetailPage } from "./components/RepositoryDetailPage";
 import { JobCenterPage } from "./components/JobCenterPage";
 import { LoginPage } from "./components/LoginPage";
 import { SettingsPage } from "./components/SettingsPage";
+import { WorkspaceContent } from "./components/WorkspaceContent";
+import { WorkspaceDrawers } from "./components/WorkspaceDrawers";
 import { WorkspaceToolbarStatus } from "./components/WorkspaceToolbarStatus";
 import { useActivityCenterState } from "./hooks/useActivityCenterState";
 import { useAdaptivePolling } from "./hooks/useAdaptivePolling";
@@ -244,263 +244,179 @@ export function App() {
     );
   }
 
-  return (
-    <main className="h-dvh overflow-hidden bg-background text-foreground">
-      <section className="grid h-full min-h-0 grid-rows-[auto_minmax(0,1fr)] md:grid-cols-[220px_minmax(0,1fr)] md:grid-rows-1">
-        <aside className="flex min-h-0 flex-col border-b bg-muted/20 md:border-b-0 md:border-r">
-          <div className="flex items-center justify-between gap-3 border-b px-4 py-3 md:block md:px-5 md:py-5">
-            <div className="min-w-0">
-              <p className="truncate text-xs text-muted-foreground">{t("app.subtitle")}</p>
-              <h1 className="truncate text-xl font-semibold tracking-normal">{t("app.title")}</h1>
-            </div>
-          </div>
-
-          <nav
-            aria-label="Primary"
-            className="flex gap-2 overflow-x-auto p-3 md:flex-1 md:flex-col md:overflow-x-visible md:overflow-y-auto md:p-4"
-          >
-            <ShellNavButton
-              active={activeView === "home" && homeMode === "ai"}
-              icon={<Sparkles className="h-4 w-4" />}
-              label={t("home.mode.ai")}
-              onClick={() => switchToHomeMode("ai")}
-            />
-            <ShellNavButton
-              active={activeView === "home" && homeMode === "browse"}
-              icon={<FolderKanban className="h-4 w-4" />}
-              label={t("home.mode.browse")}
-              onClick={() => switchToHomeMode("browse")}
-            />
-            <ShellNavButton
-              active={isJobCenterOpen}
-              icon={<ListTodo className="h-4 w-4" />}
-              label={t("jobs.title")}
-              onClick={() => {
-                jobCenter.setJobCenterFilter("all");
-                setActiveView("jobs");
-              }}
-            />
-            <ShellNavButton
-              active={isSettingsOpen}
-              ariaControls="settings-panel"
-              ariaExpanded={isSettingsOpen}
-              icon={<Settings2 className="h-4 w-4" />}
-              label={t("home.topBar.settings")}
-              onClick={() => setActiveView("settings")}
-            />
-          </nav>
-        </aside>
-
-        <section className="flex min-h-0 min-w-0 flex-col">
-          <header
-            aria-label="Workspace toolbar"
-            className="border-b bg-background"
-          >
-            <div className="grid w-full gap-3 px-4 py-3 lg:px-6">
-              <div className="min-w-0">
-                <p className="truncate text-lg font-semibold">{workspaceTitle}</p>
-              </div>
-
-              <div className="min-w-0">
-                <WorkspaceToolbarStatus
-                  activityPayload={activityCenter.activityPayload}
-                  jobCenterPayload={jobCenter.jobCenterPayload}
-                  currentLocale={currentLocale}
-                  currentStage={toolbarCurrentStage}
-                  failedRepositoriesCount={dashboard.failed_repositories_count}
-                  githubConfigured={settings.github_configured}
-                  githubLogin={dashboard.github_login}
-                  isSigningIn={githubAccount.isSigningIn}
-                  isSyncing={isSyncing}
-                  lastSyncedAt={dashboard.last_synced_at_ts}
-                  onConnectGitHub={githubAccount.handleGitHubLogin}
-                  onOpenFailedJobs={() => {
-                    jobCenter.setJobCenterFilter("failed");
-                    setActiveView("jobs");
-                    setIsBackgroundJobsDrawerOpen(false);
-                  }}
-                  onOpenJobCenter={() => {
-                    jobCenter.setJobCenterFilter("all");
-                    setActiveView("jobs");
-                    setIsBackgroundJobsDrawerOpen(false);
-                  }}
-                  onOpenActivityCenter={() => setIsActivityDrawerOpen(true)}
-                  onOpenBackgroundJobsDrawer={() => setIsBackgroundJobsDrawerOpen(true)}
-                  onSyncStars={githubAccount.handleSyncStars}
-                  pendingRepositoriesCount={dashboard.pending_repositories_count}
-                  repositoriesCount={dashboard.repositories_count}
-                  runningRepositoriesCount={dashboard.running_repositories_count}
-                  statusMessage={toolbarStatusMessage}
-                />
-              </div>
-            </div>
-          </header>
-
-          <section
-            aria-label="Workspace content"
-            className="min-h-0 flex-1 overflow-y-auto px-4 py-4 lg:px-6"
-          >
-            <div className="grid w-full gap-6">
-              {isSettingsOpen ? (
-                <section className="grid min-w-0 gap-4" id="settings-panel">
-                  <SettingsPageWithAccountActions
-                    settings={settings}
-                    localEmbeddingModels={localEmbedding.localEmbeddingModels}
-                    currentLocale={currentLocale}
-                    isSigningIn={githubAccount.isSigningIn}
-                    isSyncing={isSyncing}
-                    isSavingAiSettings={aiSettingsActions.isSavingAiSettings}
-                    isTestingChat={aiSettingsActions.isTestingChat}
-                    isPurgingCurrentAccount={githubAccount.isPurgingCurrentAccount}
-                    isInstallingLocalEmbeddingModel={
-                      localEmbedding.isInstallingLocalEmbeddingModel
-                    }
-                    installingLocalEmbeddingModelId={
-                      localEmbedding.installingLocalEmbeddingModelId
-                    }
-                    deletingLocalEmbeddingModelId={localEmbedding.deletingLocalEmbeddingModelId}
-                    localEmbeddingInstallProgress={localEmbedding.localEmbeddingInstallProgress}
-                    localEmbeddingInstallSpeedBytesPerSecond={
-                      localEmbedding.localEmbeddingInstallSpeedBytesPerSecond
-                    }
-                    statusMessage={formattedStatusMessage}
-                    purgeStatusMessage={githubAccount.purgeAccountStatusMessage}
-                    onLocaleChange={handleLocaleChange}
-                    onSignInWithGitHub={githubAccount.handleGitHubLogin}
-                    onSyncStars={githubAccount.handleSyncStars}
-                    onSaveAiSettings={aiSettingsActions.handleSaveAiSettings}
-                    onSignOutCurrentAccount={githubAccount.handleDisconnectGitHub}
-                    onPurgeCurrentAccountAndSignOut={
-                      githubAccount.handlePurgeCurrentAccountAndSignOut
-                    }
-                    onInstallLocalEmbeddingModel={localEmbedding.handleInstallLocalEmbeddingModel}
-                    onDeleteLocalEmbeddingModel={localEmbedding.handleDeleteLocalEmbeddingModel}
-                    onOpenActivityCenter={() => setIsActivityDrawerOpen(true)}
-                    onTestChatConnection={aiSettingsActions.handleTestChatConnection}
-                  />
-                </section>
-              ) : isJobCenterOpen ? (
-                <section className="min-h-[520px]">
-                  <JobCenterPage
-                    emptyDescription={
-                      !settings.chat_configured || !settings.embedding_configured
-                        ? t("jobs.empty.configureAiDescription")
-                        : dashboard.repositories_count === 0
-                          ? t("jobs.empty.syncStarsDescription")
-                          : undefined
-                    }
-                    emptyTitle={
-                      !settings.chat_configured || !settings.embedding_configured
-                        ? t("jobs.empty.configureAiTitle")
-                        : dashboard.repositories_count === 0
-                          ? t("jobs.empty.syncStarsTitle")
-                          : undefined
-                    }
-                    filter={jobCenter.jobCenterFilter}
-                    isRetryingFailedJobs={jobCenter.isRetryingFailedJobs}
-                    payload={jobCenter.jobCenterPayload}
-                    onFilterChange={jobCenter.setJobCenterFilter}
-                    onRetryFailedJobs={jobCenter.handleRetryFailedJobs}
-                    onRetrySelectedJobItems={jobCenter.handleRetrySelectedJobItems}
-                  />
-                </section>
-              ) : (
-                <section className="min-h-[520px]">
-                  {repositoryBrowser.isDetailOpen ? (
-                    <RepositoryDetailPage
-                      errorMessage={repositoryBrowser.detailErrorMessage}
-                      isAnalyzing={repositoryAnalysis.isAnalyzingRepository}
-                      isLoading={repositoryBrowser.isDetailLoading}
-                      repository={repositoryBrowser.detailRepository}
-                      onAnalyze={repositoryAnalysis.handleAnalyzeRepository}
-                      onBack={repositoryBrowser.handleBackToResults}
-                      onOpenExternalUrl={handleOpenExternalUrl}
-                    />
-                  ) : homeMode === "browse" ? (
-                    <RepositoryBrowser
-                      errorMessage={repositoryBrowser.browseErrorMessage}
-                      isLoading={repositoryBrowser.isBrowseLoading}
-                      repositories={repositoryBrowser.browseRepositories}
-                      total={repositoryBrowser.browseTotal}
-                      onInputChange={repositoryBrowser.handleBrowseInputChange}
-                      onOpenRepository={repositoryBrowser.handleOpenRepository}
-                    />
-                  ) : (
-                    <AiFinderPanel
-                      embeddingConfigured={settings.embedding_configured}
-                      localEmbeddingReady={settings.local_embedding_ready}
-                      localEmbeddingSelected={
-                        settings.embedding_provider === "local-fastembed" ||
-                        settings.embedding_provider === "local_fastembed"
-                      }
-                      activeEmbeddingModel={settings.active_embedding_model}
-                      embeddingSearch={settings.embedding_search}
-                      vectorIndexStatus={settings.vector_index.status}
-                      vectorIndexLabel={`${settings.vector_index.indexed_repositories} / ${settings.vector_index.total_repositories}`}
-                      isRuntimeAvailable={tauriRuntime}
-                      onRunFinder={runAiFinder}
-                      onSelectCandidate={repositoryBrowser.handleOpenRepository}
-                      repositoryCount={dashboard.repositories_count}
-                    />
-                  )}
-                </section>
-              )}
-            </div>
-          </section>
-        </section>
-      </section>
-      <ActivityDrawer
-        open={isActivityDrawerOpen}
-        jobPayload={jobCenter.jobCenterPayload}
-        payload={activityCenter.activityPayload}
-        onClose={() => setIsActivityDrawerOpen(false)}
-      />
-      <BackgroundJobsDrawer
-        currentLocale={currentLocale}
-        isOpen={isBackgroundJobsDrawerOpen}
-        payload={jobCenter.jobCenterPayload}
-        onClose={() => setIsBackgroundJobsDrawerOpen(false)}
-        onOpenJobCenter={() => {
-          jobCenter.setJobCenterFilter("all");
-          setActiveView("jobs");
-          setIsBackgroundJobsDrawerOpen(false);
-        }}
-      />
-    </main>
+  const workspaceToolbar = (
+    <WorkspaceToolbarStatus
+      activityPayload={activityCenter.activityPayload}
+      jobCenterPayload={jobCenter.jobCenterPayload}
+      currentLocale={currentLocale}
+      currentStage={toolbarCurrentStage}
+      failedRepositoriesCount={dashboard.failed_repositories_count}
+      githubConfigured={settings.github_configured}
+      githubLogin={dashboard.github_login}
+      isSigningIn={githubAccount.isSigningIn}
+      isSyncing={isSyncing}
+      lastSyncedAt={dashboard.last_synced_at_ts}
+      onConnectGitHub={githubAccount.handleGitHubLogin}
+      onOpenFailedJobs={() => {
+        jobCenter.setJobCenterFilter("failed");
+        setActiveView("jobs");
+        setIsBackgroundJobsDrawerOpen(false);
+      }}
+      onOpenJobCenter={() => {
+        jobCenter.setJobCenterFilter("all");
+        setActiveView("jobs");
+        setIsBackgroundJobsDrawerOpen(false);
+      }}
+      onOpenActivityCenter={() => setIsActivityDrawerOpen(true)}
+      onOpenBackgroundJobsDrawer={() => setIsBackgroundJobsDrawerOpen(true)}
+      onSyncStars={githubAccount.handleSyncStars}
+      pendingRepositoriesCount={dashboard.pending_repositories_count}
+      repositoriesCount={dashboard.repositories_count}
+      runningRepositoriesCount={dashboard.running_repositories_count}
+      statusMessage={toolbarStatusMessage}
+    />
   );
-}
 
-interface ShellNavButtonProps {
-  active: boolean;
-  icon: ReactNode;
-  label: string;
-  onClick: () => void;
-  ariaControls?: string;
-  ariaExpanded?: boolean;
-}
+  const settingsView = (
+    <section className="grid min-w-0 gap-4" id="settings-panel">
+      <SettingsPageWithAccountActions
+        settings={settings}
+        localEmbeddingModels={localEmbedding.localEmbeddingModels}
+        currentLocale={currentLocale}
+        isSigningIn={githubAccount.isSigningIn}
+        isSyncing={isSyncing}
+        isSavingAiSettings={aiSettingsActions.isSavingAiSettings}
+        isTestingChat={aiSettingsActions.isTestingChat}
+        isPurgingCurrentAccount={githubAccount.isPurgingCurrentAccount}
+        isInstallingLocalEmbeddingModel={localEmbedding.isInstallingLocalEmbeddingModel}
+        installingLocalEmbeddingModelId={localEmbedding.installingLocalEmbeddingModelId}
+        deletingLocalEmbeddingModelId={localEmbedding.deletingLocalEmbeddingModelId}
+        localEmbeddingInstallProgress={localEmbedding.localEmbeddingInstallProgress}
+        localEmbeddingInstallSpeedBytesPerSecond={
+          localEmbedding.localEmbeddingInstallSpeedBytesPerSecond
+        }
+        statusMessage={formattedStatusMessage}
+        purgeStatusMessage={githubAccount.purgeAccountStatusMessage}
+        onLocaleChange={handleLocaleChange}
+        onSignInWithGitHub={githubAccount.handleGitHubLogin}
+        onSyncStars={githubAccount.handleSyncStars}
+        onSaveAiSettings={aiSettingsActions.handleSaveAiSettings}
+        onSignOutCurrentAccount={githubAccount.handleDisconnectGitHub}
+        onPurgeCurrentAccountAndSignOut={githubAccount.handlePurgeCurrentAccountAndSignOut}
+        onInstallLocalEmbeddingModel={localEmbedding.handleInstallLocalEmbeddingModel}
+        onDeleteLocalEmbeddingModel={localEmbedding.handleDeleteLocalEmbeddingModel}
+        onOpenActivityCenter={() => setIsActivityDrawerOpen(true)}
+        onTestChatConnection={aiSettingsActions.handleTestChatConnection}
+      />
+    </section>
+  );
 
-function ShellNavButton({
-  active,
-  icon,
-  label,
-  onClick,
-  ariaControls,
-  ariaExpanded,
-}: ShellNavButtonProps) {
+  const jobCenterView = (
+    <section className="min-h-[520px]">
+      <JobCenterPage
+        emptyDescription={
+          !settings.chat_configured || !settings.embedding_configured
+            ? t("jobs.empty.configureAiDescription")
+            : dashboard.repositories_count === 0
+              ? t("jobs.empty.syncStarsDescription")
+              : undefined
+        }
+        emptyTitle={
+          !settings.chat_configured || !settings.embedding_configured
+            ? t("jobs.empty.configureAiTitle")
+            : dashboard.repositories_count === 0
+              ? t("jobs.empty.syncStarsTitle")
+              : undefined
+        }
+        filter={jobCenter.jobCenterFilter}
+        isRetryingFailedJobs={jobCenter.isRetryingFailedJobs}
+        payload={jobCenter.jobCenterPayload}
+        onFilterChange={jobCenter.setJobCenterFilter}
+        onRetryFailedJobs={jobCenter.handleRetryFailedJobs}
+        onRetrySelectedJobItems={jobCenter.handleRetrySelectedJobItems}
+      />
+    </section>
+  );
+
+  const homeView = (
+    <WorkspaceContent
+      homeMode={homeMode}
+      isDetailOpen={repositoryBrowser.isDetailOpen}
+      detailView={
+        <RepositoryDetailPage
+          errorMessage={repositoryBrowser.detailErrorMessage}
+          isAnalyzing={repositoryAnalysis.isAnalyzingRepository}
+          isLoading={repositoryBrowser.isDetailLoading}
+          repository={repositoryBrowser.detailRepository}
+          onAnalyze={repositoryAnalysis.handleAnalyzeRepository}
+          onBack={repositoryBrowser.handleBackToResults}
+          onOpenExternalUrl={handleOpenExternalUrl}
+        />
+      }
+      browseView={
+        <RepositoryBrowser
+          errorMessage={repositoryBrowser.browseErrorMessage}
+          isLoading={repositoryBrowser.isBrowseLoading}
+          repositories={repositoryBrowser.browseRepositories}
+          total={repositoryBrowser.browseTotal}
+          onInputChange={repositoryBrowser.handleBrowseInputChange}
+          onOpenRepository={repositoryBrowser.handleOpenRepository}
+        />
+      }
+      finderView={
+        <AiFinderPanel
+          embeddingConfigured={settings.embedding_configured}
+          localEmbeddingReady={settings.local_embedding_ready}
+          localEmbeddingSelected={
+            settings.embedding_provider === "local-fastembed" ||
+            settings.embedding_provider === "local_fastembed"
+          }
+          activeEmbeddingModel={settings.active_embedding_model}
+          embeddingSearch={settings.embedding_search}
+          vectorIndexStatus={settings.vector_index.status}
+          vectorIndexLabel={`${settings.vector_index.indexed_repositories} / ${settings.vector_index.total_repositories}`}
+          isRuntimeAvailable={tauriRuntime}
+          onRunFinder={runAiFinder}
+          onSelectCandidate={repositoryBrowser.handleOpenRepository}
+          repositoryCount={dashboard.repositories_count}
+        />
+      }
+    />
+  );
+
+  const workspaceDrawers = (
+    <WorkspaceDrawers
+      currentLocale={currentLocale}
+      isActivityDrawerOpen={isActivityDrawerOpen}
+      isBackgroundJobsDrawerOpen={isBackgroundJobsDrawerOpen}
+      activityPayload={activityCenter.activityPayload}
+      jobCenterPayload={jobCenter.jobCenterPayload}
+      onCloseActivityDrawer={() => setIsActivityDrawerOpen(false)}
+      onCloseBackgroundJobsDrawer={() => setIsBackgroundJobsDrawerOpen(false)}
+      onOpenJobCenter={() => {
+        jobCenter.setJobCenterFilter("all");
+        setActiveView("jobs");
+        setIsBackgroundJobsDrawerOpen(false);
+      }}
+    />
+  );
+
   return (
-    <button
-      aria-controls={ariaControls}
-      aria-expanded={ariaExpanded}
-      aria-pressed={active}
-      className={`inline-flex min-h-10 shrink-0 items-center gap-2 rounded-md px-3 text-sm font-medium transition-colors md:w-full ${
-        active ? "bg-background shadow-sm" : "text-muted-foreground hover:bg-muted/60"
-      }`}
-      onClick={onClick}
-      type="button"
+    <AppShell
+      activeView={activeView}
+      homeMode={homeMode}
+      workspaceTitle={workspaceTitle}
+      toolbar={workspaceToolbar}
+      drawers={workspaceDrawers}
+      onSwitchHomeMode={switchToHomeMode}
+      onOpenJobs={() => {
+        jobCenter.setJobCenterFilter("all");
+        setActiveView("jobs");
+      }}
+      onOpenSettings={() => setActiveView("settings")}
     >
-      {icon}
-      <span>{label}</span>
-    </button>
+      {isSettingsOpen ? settingsView : isJobCenterOpen ? jobCenterView : homeView}
+    </AppShell>
   );
 }
 
