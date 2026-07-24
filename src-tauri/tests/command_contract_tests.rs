@@ -3200,6 +3200,68 @@ async fn settings_payload_reports_github_authorization_state_from_both_persisted
     );
 }
 
+#[tokio::test]
+async fn settings_payload_requires_exactly_matching_github_session_tokens() {
+    let db = Db::in_memory().await.unwrap();
+    let account_id = db.upsert_account("alpha", "account-token").await.unwrap();
+    let repository_id = db
+        .upsert_repository(sample_repository_input(
+            account_id,
+            901,
+            "alpha",
+            "preserved-repository",
+        ))
+        .await
+        .unwrap();
+    db.upsert_settings(SettingsInput {
+        github_client_id: None,
+        github_client_secret: None,
+        github_token: Some("controller-token".to_string()),
+        active_account_id: Some(account_id),
+        chat_provider: None,
+        chat_base_url: None,
+        chat_api_key: None,
+        chat_model: None,
+        embedding_provider: None,
+        embedding_base_url: None,
+        embedding_api_key: None,
+        embedding_model: None,
+        active_embedding_provider: None,
+        active_embedding_model: None,
+        input_price_per_million: None,
+        output_price_per_million: None,
+    })
+    .await
+    .unwrap();
+
+    for controller_token in ["controller-token", " account-token "] {
+        db.secret_store()
+            .set_secret(&secret_key_for(None, "github_token"), controller_token)
+            .unwrap();
+
+        let payload = load_settings_payload(&db).await.unwrap();
+
+        assert_eq!(
+            payload.github_authorization_state,
+            GitHubAuthorizationState::ReauthorizationRequired
+        );
+        assert!(!payload.github_configured);
+        assert_eq!(db.current_account().await.unwrap().unwrap().id, account_id);
+        assert_eq!(
+            db.get_settings().await.unwrap().unwrap().active_account_id,
+            Some(account_id)
+        );
+        assert_eq!(
+            db.get_repository(repository_id)
+                .await
+                .unwrap()
+                .unwrap()
+                .full_name,
+            "alpha/preserved-repository"
+        );
+    }
+}
+
 impl SecretStore for AccountTokenReadFailSecretStore {
     fn set_secret(&self, key: &str, value: &str) -> AppResult<()> {
         self.inner.set_secret(key, value)

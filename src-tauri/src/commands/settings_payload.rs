@@ -175,19 +175,22 @@ async fn github_authorization_state(controller_db: &Db) -> AppResult<GitHubAutho
         .map_err(|_| {
             crate::error::AppError::Storage("load account GitHub session secret failed".to_string())
         })?;
-    let has_controller_token = snapshot
+    let controller_token = snapshot
         .controller_token
         .as_deref()
-        .map(str::trim)
-        .is_some_and(|token| !token.is_empty());
-    let has_account_token = account_token
+        .filter(|token| !token.trim().is_empty());
+    let account_token = account_token
         .as_deref()
-        .map(str::trim)
-        .is_some_and(|token| !token.is_empty());
+        .filter(|token| !token.trim().is_empty());
 
-    Ok(if has_controller_token && has_account_token {
-        GitHubAuthorizationState::Connected
-    } else {
-        GitHubAuthorizationState::ReauthorizationRequired
-    })
+    Ok(
+        if matches!(
+            (controller_token, account_token),
+            (Some(controller_token), Some(account_token)) if controller_token == account_token
+        ) {
+            GitHubAuthorizationState::Connected
+        } else {
+            GitHubAuthorizationState::ReauthorizationRequired
+        },
+    )
 }
