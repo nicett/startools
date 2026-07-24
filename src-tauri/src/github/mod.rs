@@ -6,6 +6,8 @@ mod supervisor;
 mod sync;
 
 pub use client::GitHubClient;
+#[allow(unused_imports)]
+pub(crate) use device_login::GitHubPollWaitOutcome;
 pub use device_login::{GitHubDeviceLoginStore, PendingGitHubLogin};
 pub use models::{
     GitHubAccessToken, GitHubAuthenticatedUser, GitHubDeviceCode, GitHubDeviceFlowError,
