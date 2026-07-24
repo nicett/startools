@@ -12,7 +12,7 @@ use tokio::{
 use crate::{
     activity_events::{ActivityEventPayload, ActivityEventSink, NoopActivityEventSink},
     error::AppResult,
-    github::SyncSupervisor,
+    github::{GitHubDeviceLoginStore, SyncSupervisor},
     job_events::{JobEventPayload, JobEventSink, NoopJobEventSink},
     search::local_embedding_runtime::local_embedding_data_dir,
     storage::{Db, InMemorySecretStore, SecretStore},
@@ -88,6 +88,7 @@ pub struct AppState {
     activity_event_sink: Arc<RwLock<Arc<dyn ActivityEventSink>>>,
     job_event_sink: Arc<RwLock<Arc<dyn JobEventSink>>>,
     task_worker_notify: Arc<Notify>,
+    github_device_logins: GitHubDeviceLoginStore,
 }
 
 impl AppState {
@@ -109,6 +110,7 @@ impl AppState {
             activity_event_sink: Arc::new(RwLock::new(Arc::new(NoopActivityEventSink))),
             job_event_sink: Arc::new(RwLock::new(Arc::new(NoopJobEventSink))),
             task_worker_notify: Arc::new(Notify::new()),
+            github_device_logins: GitHubDeviceLoginStore::default(),
         })
     }
 
@@ -138,6 +140,7 @@ impl AppState {
             activity_event_sink: Arc::new(RwLock::new(Arc::new(NoopActivityEventSink))),
             job_event_sink: Arc::new(RwLock::new(Arc::new(NoopJobEventSink))),
             task_worker_notify: Arc::new(Notify::new()),
+            github_device_logins: GitHubDeviceLoginStore::default(),
         })
     }
 
@@ -219,6 +222,10 @@ impl AppState {
     pub async fn wait_for_task_worker_signal(&self, max_wait: Duration) {
         let _ = timeout(max_wait, self.task_worker_notify.notified()).await;
     }
+
+    pub fn github_device_logins(&self) -> &GitHubDeviceLoginStore {
+        &self.github_device_logins
+    }
 }
 
 fn default_local_embedding_data_dir() -> AppResult<PathBuf> {
@@ -230,7 +237,9 @@ mod tests {
     use std::sync::Arc;
 
     use super::{AppState, MountedAccountState};
+    use crate::github::{GitHubDeviceCode, PendingGitHubLogin};
     use crate::storage::Db;
+    use url::Url;
 
     #[test]
     fn app_state_uses_non_poisoning_locks() {
@@ -283,5 +292,37 @@ mod tests {
         let source = include_str!("app_state.rs");
         let relative_fallback = format!("PathBuf::from({:?})", "startools-data");
         assert!(!source.contains(&relative_fallback));
+    }
+
+    #[tokio::test]
+    async fn github_device_login_app_state_clones_and_builders_share_store() {
+        let controller_db = Db::in_memory().await.unwrap();
+        let state = AppState::controller_only(controller_db, ":memory:");
+        let cloned = state.clone();
+        let built = state
+            .clone()
+            .with_local_embedding_data_dir("embedding-data");
+        let pending = PendingGitHubLogin::from_device_code(
+            GitHubDeviceCode {
+                device_code: "memory-only-device-code".to_owned(),
+                user_code: "ABCD-1234".to_owned(),
+                verification_uri: "https://github.com/login/device".to_owned(),
+                expires_in: 300,
+                interval: 5,
+            },
+            Url::parse("https://github.com/login/device").unwrap(),
+        )
+        .unwrap();
+
+        state.github_device_logins().install(pending.clone());
+
+        assert!(Arc::ptr_eq(
+            &cloned.github_device_logins().active().unwrap(),
+            &pending
+        ));
+        assert!(Arc::ptr_eq(
+            &built.github_device_logins().active().unwrap(),
+            &pending
+        ));
     }
 }
