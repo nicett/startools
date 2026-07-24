@@ -36,18 +36,6 @@ struct GitHubDeviceCodeWireResponse {
     interval: u64,
 }
 
-#[derive(Deserialize)]
-struct GitHubDeviceTokenWireResponse {
-    #[serde(default)]
-    error: Option<String>,
-    #[serde(default)]
-    access_token: Option<String>,
-    #[serde(default)]
-    token_type: Option<String>,
-    #[serde(default)]
-    scope: Option<String>,
-}
-
 impl GitHubOAuthClient {
     pub fn new(client_id: String) -> Self {
         Self::with_endpoint_urls(
@@ -136,22 +124,31 @@ impl GitHubOAuthClient {
             .await
             .map_err(|_| transport_error())?;
         let body = read_success_response(response).await?;
-        let wire_response = serde_json::from_slice::<GitHubDeviceTokenWireResponse>(&body)
+        let wire_response = serde_json::from_slice::<serde_json::Value>(&body)
             .map_err(|_| malformed_response_error())?;
+        let serde_json::Value::Object(mut fields) = wire_response else {
+            return Err(malformed_response_error());
+        };
 
-        if let Some(error) = wire_response.error {
-            if wire_response.access_token.is_some()
-                || wire_response.token_type.is_some()
-                || wire_response.scope.is_some()
+        if fields.contains_key("error") {
+            if ["access_token", "token_type", "scope"]
+                .iter()
+                .any(|field| fields.contains_key(*field))
             {
+                return Err(malformed_response_error());
+            }
+            let Some(serde_json::Value::String(error)) = fields.remove("error") else {
+                return Err(malformed_response_error());
+            };
+            if error.is_empty() {
                 return Err(malformed_response_error());
             }
             return map_oauth_error(&error);
         }
 
-        let access_token = validated_required_wire_string(wire_response.access_token)?;
-        let token_type = validated_required_wire_string(wire_response.token_type)?;
-        let scope = validated_required_wire_string(wire_response.scope)?;
+        let access_token = validated_required_wire_field(&mut fields, "access_token")?;
+        let token_type = validated_required_wire_field(&mut fields, "token_type")?;
+        let scope = validated_required_wire_field(&mut fields, "scope")?;
         if !token_type.eq_ignore_ascii_case("bearer") {
             return Err(malformed_response_error());
         }
@@ -252,8 +249,13 @@ fn is_valid_wire_string(value: &str) -> bool {
     !value.is_empty() && value == value.trim()
 }
 
-fn validated_required_wire_string(value: Option<String>) -> Result<String, GitHubDeviceFlowError> {
-    let value = value.ok_or_else(malformed_response_error)?;
+fn validated_required_wire_field(
+    fields: &mut serde_json::Map<String, serde_json::Value>,
+    field: &str,
+) -> Result<String, GitHubDeviceFlowError> {
+    let Some(serde_json::Value::String(value)) = fields.remove(field) else {
+        return Err(malformed_response_error());
+    };
     if !is_valid_wire_string(&value) {
         return Err(malformed_response_error());
     }

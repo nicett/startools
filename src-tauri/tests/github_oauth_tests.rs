@@ -303,6 +303,28 @@ async fn mixed_success_error_and_non_string_error_fields_are_rejected() {
 }
 
 #[tokio::test]
+async fn null_and_present_token_poll_fields_are_rejected() {
+    let malformed = [
+        r#"{"error":null,"access_token":"token","token_type":"bearer","scope":"read:user"}"#,
+        r#"{"error":"authorization_pending","access_token":null}"#,
+        r#"{"access_token":null,"token_type":"bearer","scope":"read:user"}"#,
+        r#"{"access_token":"token","token_type":null,"scope":"read:user"}"#,
+        r#"{"access_token":"token","token_type":"bearer","scope":null}"#,
+    ];
+
+    for body in malformed {
+        let (client, server) = client_with_response("200 OK", body.to_string()).await;
+        let result = client.poll_access_token(DEVICE_CODE).await;
+        server.await.unwrap();
+        assert_safe_error(
+            result.unwrap_err(),
+            GitHubDeviceFlowErrorKind::MalformedResponse,
+            &[body, DEVICE_CODE, ACCESS_TOKEN],
+        );
+    }
+}
+
+#[tokio::test]
 async fn whitespace_and_invalid_token_metadata_are_rejected() {
     let malformed = [
         r#"{"access_token":"   ","token_type":"bearer","scope":"read:user"}"#,
