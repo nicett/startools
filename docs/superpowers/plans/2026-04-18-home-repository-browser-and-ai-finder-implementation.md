@@ -1422,7 +1422,7 @@ git commit -m "feat: add ai finder and repository detail page"
 Run:
 
 ```powershell
-$env:PROTOC='C:\Users\developer\AppData\Local\Microsoft\WinGet\Packages\Google.Protobuf_Microsoft.Winget.Source_8wekyb3d8bbwe\bin\protoc.exe'
+$env:PROTOC='C:\Users\example\AppData\Local\Microsoft\WinGet\Packages\Google.Protobuf_Microsoft.Winget.Source_8wekyb3d8bbwe\bin\protoc.exe'
 npm run tauri:test
 ```
 

@@ -102,6 +102,7 @@ fn local_model_statuses_for_supported_models(
             let model_dir = fastembed_model_cache_dir(cache_dir, &model.id);
             let blob_bytes = cache_dir_size_bytes(&blobs_dir)?;
             let snapshot_bytes = model_snapshot_size_bytes(&model_dir)?;
+            let installed = model_snapshot_contains_artifact(&model_dir)?;
             let downloaded_bytes = if blob_bytes > 0 {
                 blob_bytes
             } else {
@@ -109,12 +110,60 @@ fn local_model_statuses_for_supported_models(
             };
             Ok(LocalModelInstallStatus {
                 id: model.id.clone(),
-                installed: downloaded_bytes > 0 && snapshot_bytes > 0,
+                installed,
                 downloaded_bytes,
                 total_bytes: model.total_bytes,
             })
         })
         .collect()
+}
+
+fn model_snapshot_contains_artifact(model_dir: &Path) -> AppResult<bool> {
+    let snapshots_dir = model_dir.join("snapshots");
+    contains_model_artifact(&snapshots_dir)
+}
+
+fn contains_model_artifact(path: &Path) -> AppResult<bool> {
+    if !path.exists() {
+        return Ok(false);
+    }
+
+    let metadata = fs::metadata(path).map_err(|err| {
+        AppError::Search(format!(
+            "read model artifact metadata '{}': {err}",
+            path.display()
+        ))
+    })?;
+    if metadata.is_file() {
+        let file_name = path
+            .file_name()
+            .and_then(|value| value.to_str())
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        let supported_artifact = file_name == "model.onnx"
+            || file_name == "pytorch_model.bin"
+            || file_name.ends_with(".safetensors");
+        return Ok(supported_artifact && metadata.len() > 0);
+    }
+
+    for entry in fs::read_dir(path).map_err(|err| {
+        AppError::Search(format!(
+            "read model artifact directory '{}': {err}",
+            path.display()
+        ))
+    })? {
+        let entry = entry.map_err(|err| {
+            AppError::Search(format!(
+                "read model artifact entry '{}': {err}",
+                path.display()
+            ))
+        })?;
+        if contains_model_artifact(&entry.path())? {
+            return Ok(true);
+        }
+    }
+
+    Ok(false)
 }
 
 fn model_snapshot_size_bytes(model_dir: &Path) -> AppResult<u64> {
@@ -259,7 +308,7 @@ mod tests {
                 snapshot_dir.display()
             ))
         })?;
-        fs::write(snapshot_dir.join("config.json"), br#"{"test":true}"#).map_err(|err| {
+        fs::write(snapshot_dir.join("model.safetensors"), [1_u8, 2, 3, 4]).map_err(|err| {
             AppError::Search(format!(
                 "seed model snapshot file '{}': {err}",
                 snapshot_dir.display()

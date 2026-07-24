@@ -4,10 +4,12 @@ use startools_lib::commands::{
     get_job_center_payload_for_state, get_repository_detail_payload, list_repositories_payload,
     load_dashboard_payload, load_settings_payload, load_settings_payload_with_storage_paths,
     load_settings_payload_with_storage_paths_and_local_embedding_data_dir,
-    retry_failed_jobs_payload_for_state, retry_job_items_payload_for_state,
-    run_ai_finder_command_payload_for_state, save_settings_payload_for_state,
+    recover_interrupted_model_download_jobs, retry_failed_jobs_payload_for_state,
+    retry_job_items_payload_for_state, run_ai_finder_command_payload_for_state,
+    save_settings_payload_for_state,
     save_settings_payload_with_storage_paths_and_local_embedding_data_dir,
     semantic_search_payloads_for_state, start_embedding_index_build_job_payload_for_state,
+    start_model_download_payload_with_installer_and_renew_interval_for_test,
     start_model_download_payload_with_installer_for_test, AiFinderCandidatePayload, AiFinderInput,
     AiFinderPayload, AiFinderReasonGroupPayload, AnalyzeRepositoryPayload, ChatTestPayload,
     DashboardPayload, JobCenterInput, LocalEmbeddingModelInstallProgressPayload,
@@ -15,6 +17,7 @@ use startools_lib::commands::{
     RepositoryListInput, RepositoryListItemPayload, RepositoryListPayload, RetryJobItemsInput,
     SettingsPayload, SyncRequestPayload,
 };
+use startools_lib::error::{AppError, AppResult};
 use startools_lib::search::ai_finder::run_ai_finder_payload;
 use startools_lib::search::local_embedding_runtime::local_embedding_cache_dir_from_data_dir;
 use startools_lib::storage::repositories::ensure_account_storage_initialized;
@@ -24,10 +27,20 @@ use startools_lib::storage::search::{
 };
 use startools_lib::storage::{
     sync_runs::{NewSyncRun, SyncTriggerSource},
-    Db, JobEventInput, JobInput, JobItemInput, JobKind, JobStage, JobStatus, RepositoryInput,
-    SettingsInput, UsageInput,
+    Db, InMemorySecretStore, JobEventInput, JobInput, JobItemInput, JobKind, JobStage, JobStatus,
+    RepositoryInput, SecretStore, SettingsInput, UsageInput,
 };
-use std::{fs, path::Path, path::PathBuf, thread, time::Duration};
+use std::{
+    fs,
+    path::Path,
+    path::PathBuf,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    },
+    thread,
+    time::Duration,
+};
 use uuid::Uuid;
 
 fn sample_repository_input(
@@ -68,6 +81,31 @@ fn sample_repository_input(
         has_pages: Some(false),
         html_url: format!("https://github.com/{owner_login}/{name}"),
         is_starred: true,
+    }
+}
+
+#[derive(Default)]
+struct DeleteFailSecretStore {
+    inner: InMemorySecretStore,
+    fail_delete: AtomicBool,
+}
+
+impl SecretStore for DeleteFailSecretStore {
+    fn set_secret(&self, key: &str, value: &str) -> AppResult<()> {
+        self.inner.set_secret(key, value)
+    }
+
+    fn get_secret(&self, key: &str) -> AppResult<Option<String>> {
+        self.inner.get_secret(key)
+    }
+
+    fn delete_secret(&self, key: &str) -> AppResult<()> {
+        if self.fail_delete.load(Ordering::SeqCst) {
+            return Err(AppError::Storage(
+                "injected secret delete failure".to_string(),
+            ));
+        }
+        self.inner.delete_secret(key)
     }
 }
 
@@ -1097,6 +1135,144 @@ async fn start_model_download_returns_job_before_installer_finishes() {
         .unwrap();
     assert_eq!(job.status, JobStatus::Running);
 
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[tokio::test]
+async fn locked_model_download_does_not_overwrite_existing_job_state() {
+    let root = unique_temp_path("locked-model-download-job");
+    let state = AppState::controller_only(
+        Db::controller_in_memory().await.unwrap(),
+        root.join("controller.sqlite")
+            .to_string_lossy()
+            .into_owned(),
+    )
+    .with_local_embedding_data_dir(root.join("startools-data"));
+    write_runtime_catalog(
+        &root.join("startools-data"),
+        r#"{"models":[{"id":"intfloat/multilingual-e5-small","label":"Small","recommended":true}]}"#,
+    );
+    let job_id = "model-download:intfloat__multilingual-e5-small";
+    state
+        .controller_db
+        .upsert_job(JobInput {
+            id: job_id.to_string(),
+            account_id: None,
+            kind: JobKind::ModelDownload,
+            status: JobStatus::Failed,
+            stage: JobStage::ModelDownloadDownloading.as_str().to_string(),
+            title: "Model download".to_string(),
+            message: Some("Previous failure".to_string()),
+            current_count: 0,
+            total_count: 0,
+            failed_count: 1,
+            payload_json: serde_json::json!({}),
+            result_json: None,
+            error_message: Some("failed".to_string()),
+        })
+        .await
+        .unwrap();
+    assert!(state
+        .controller_db
+        .try_acquire_job_lock("model_download:intfloat__multilingual-e5-small", job_id)
+        .await
+        .unwrap());
+
+    let payload = start_model_download_payload_with_installer_for_test(
+        &state,
+        "intfloat/multilingual-e5-small",
+        |_model_id, _data_dir, _cache_dir| async move { Ok(()) },
+    )
+    .await
+    .unwrap();
+
+    assert!(!payload.accepted);
+    let job = state
+        .controller_db
+        .job_by_id(job_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(job.status, JobStatus::Failed);
+    assert_eq!(job.message.as_deref(), Some("Previous failure"));
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[tokio::test]
+async fn startup_recovery_cancels_interrupted_model_download_jobs() {
+    let db = Db::controller_in_memory().await.unwrap();
+    db.upsert_job(JobInput {
+        id: "model-download:interrupted".to_string(),
+        account_id: None,
+        kind: JobKind::ModelDownload,
+        status: JobStatus::Running,
+        stage: JobStage::ModelDownloadDownloading.as_str().to_string(),
+        title: "Model download".to_string(),
+        message: None,
+        current_count: 5,
+        total_count: 10,
+        failed_count: 0,
+        payload_json: serde_json::json!({}),
+        result_json: None,
+        error_message: None,
+    })
+    .await
+    .unwrap();
+
+    assert_eq!(
+        recover_interrupted_model_download_jobs(&db).await.unwrap(),
+        1
+    );
+    let job = db
+        .job_by_id("model-download:interrupted")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(job.status, JobStatus::Cancelled);
+}
+
+#[tokio::test]
+async fn model_download_heartbeat_renews_the_owned_lock() {
+    let root = unique_temp_path("model-download-heartbeat");
+    let state = AppState::controller_only(
+        Db::controller_in_memory().await.unwrap(),
+        root.join("controller.sqlite")
+            .to_string_lossy()
+            .into_owned(),
+    )
+    .with_local_embedding_data_dir(root.join("startools-data"));
+    write_runtime_catalog(
+        &root.join("startools-data"),
+        r#"{"models":[{"id":"intfloat/multilingual-e5-small","label":"Small","recommended":true}]}"#,
+    );
+
+    let payload = start_model_download_payload_with_installer_and_renew_interval_for_test(
+        &state,
+        "intfloat/multilingual-e5-small",
+        std::time::Duration::from_millis(10),
+        |_model_id, _data_dir, _cache_dir| async move {
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            Ok(())
+        },
+    )
+    .await
+    .unwrap();
+    sqlx::query("UPDATE job_locks SET expires_at_ts = unixepoch() + 1 WHERE job_id = ?1")
+        .bind(&payload.job_id)
+        .execute(state.controller_db.pool())
+        .await
+        .unwrap();
+
+    tokio::time::sleep(std::time::Duration::from_millis(35)).await;
+    let remaining_seconds: i64 =
+        sqlx::query_scalar("SELECT expires_at_ts - unixepoch() FROM job_locks WHERE job_id = ?1")
+            .bind(&payload.job_id)
+            .fetch_one(state.controller_db.pool())
+            .await
+            .unwrap();
+    assert!(remaining_seconds > 60);
+
+    tokio::time::sleep(std::time::Duration::from_millis(90)).await;
     let _ = std::fs::remove_dir_all(root);
 }
 
@@ -5262,6 +5438,73 @@ async fn purge_deletes_active_account_storage_and_controller_row() {
     assert_eq!(settings.output_price_per_million, None);
     assert!(!payload.chat_configured);
     assert!(!payload.embedding_configured);
+}
+
+#[tokio::test]
+async fn purge_restores_account_storage_when_controller_cleanup_fails() {
+    let secret_store = Arc::new(DeleteFailSecretStore::default());
+    let controller_db = Db::controller_in_memory()
+        .await
+        .unwrap()
+        .with_secret_store(secret_store.clone());
+    let app_data_dir = unique_temp_path("purge-rollback");
+    let account_paths = ensure_account_storage_initialized(&app_data_dir, "1000001")
+        .await
+        .unwrap();
+    let account_root = account_paths.vector_path.parent().unwrap().to_path_buf();
+    fs::write(account_root.join("marker.txt"), b"keep-me").unwrap();
+    let account_id = controller_db
+        .upsert_account_identity(1000001, "nicett", "token")
+        .await
+        .unwrap();
+    controller_db
+        .upsert_settings(SettingsInput {
+            github_client_id: Some("Iv1.local".to_string()),
+            github_client_secret: Some("client-secret".to_string()),
+            github_token: Some("token".to_string()),
+            active_account_id: Some(account_id),
+            chat_provider: None,
+            chat_base_url: None,
+            chat_api_key: None,
+            chat_model: None,
+            embedding_provider: None,
+            embedding_base_url: None,
+            embedding_api_key: None,
+            embedding_model: None,
+            active_embedding_provider: None,
+            active_embedding_model: None,
+            input_price_per_million: None,
+            output_price_per_million: None,
+        })
+        .await
+        .unwrap();
+    let state = AppState::with_mounted_account(
+        controller_db.clone(),
+        app_data_dir.join("controller.sqlite").to_string_lossy(),
+        MountedAccountState::new(
+            controller_db.clone(),
+            account_id,
+            Db::connect(&account_paths.sqlite_path).await.unwrap(),
+            account_paths.sqlite_path.to_string_lossy().into_owned(),
+            account_paths.vector_path.to_string_lossy().into_owned(),
+        ),
+    );
+    secret_store.fail_delete.store(true, Ordering::SeqCst);
+
+    assert!(
+        startools_lib::commands::purge_current_account_and_sign_out_payload(&state)
+            .await
+            .is_err()
+    );
+
+    assert!(account_root.join("marker.txt").exists());
+    assert!(controller_db
+        .account_by_github_user_id(1000001)
+        .await
+        .unwrap()
+        .is_some());
+    assert!(state.mounted_account().is_some());
+    let _ = fs::remove_dir_all(app_data_dir);
 }
 
 #[tokio::test]

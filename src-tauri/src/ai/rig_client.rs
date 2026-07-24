@@ -11,6 +11,7 @@ use serde_json::json;
 use crate::{
     domain::UsageRecord,
     error::{AppError, AppResult},
+    http_client::{build_bounded_http_client, AI_REQUEST_TIMEOUT, DEFAULT_CONNECT_TIMEOUT},
     storage::AppSettings,
 };
 
@@ -553,8 +554,10 @@ fn anthropic_client(config: &RigChatConfig) -> AppResult<anthropic::Client> {
 }
 
 fn rig_http_client() -> AppResult<reqwest::Client> {
-    reqwest::Client::builder()
-        .user_agent(STARTOOLS_USER_AGENT)
-        .build()
-        .map_err(|err| AppError::Ai(format!("build HTTP client for Rig provider: {err}")))
+    build_bounded_http_client(
+        Some(STARTOOLS_USER_AGENT),
+        DEFAULT_CONNECT_TIMEOUT,
+        AI_REQUEST_TIMEOUT,
+    )
+    .map_err(|err| AppError::Ai(format!("build HTTP client for Rig provider: {err}")))
 }

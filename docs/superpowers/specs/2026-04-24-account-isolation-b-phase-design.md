@@ -65,8 +65,8 @@ This phase does not implement:
 
 The application currently stores data at:
 
-- SQLite: `C:\Users\developer\AppData\Local\com.startools.desktop\startools.sqlite`
-- vectors: `C:\Users\developer\AppData\Local\com.startools.desktop\startools-search.lancedb`
+- SQLite: `C:\Users\example\AppData\Local\com.startools.desktop\startools.sqlite`
+- vectors: `C:\Users\example\AppData\Local\com.startools.desktop\startools-search.lancedb`
 
 That shared storage already contains the user's working repository library, AI analyses, sync history, and vector index.
 
@@ -127,7 +127,7 @@ This avoids an unnecessary second stable identifier and keeps recovery/debugging
 
 Base app-data directory remains:
 
-- `C:\Users\developer\AppData\Local\com.startools.desktop\`
+- `C:\Users\example\AppData\Local\com.startools.desktop\`
 
 New per-account layout:
 
@@ -136,8 +136,8 @@ New per-account layout:
 
 Examples:
 
-- `C:\Users\developer\AppData\Local\com.startools.desktop\accounts\1000001\app.sqlite`
-- `C:\Users\developer\AppData\Local\com.startools.desktop\accounts\1000001\vectors\`
+- `C:\Users\example\AppData\Local\com.startools.desktop\accounts\1000001\app.sqlite`
+- `C:\Users\example\AppData\Local\com.startools.desktop\accounts\1000001\vectors\`
 
 Legacy shared paths:
 
@@ -173,7 +173,7 @@ This controller database should stay small and global.
 
 Recommended path:
 
-- `C:\Users\developer\AppData\Local\com.startools.desktop\controller.sqlite`
+- `C:\Users\example\AppData\Local\com.startools.desktop\controller.sqlite`
 
 ### Per-Account Application Storage
 

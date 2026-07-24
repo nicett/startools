@@ -4,7 +4,10 @@ use sha2::{Digest, Sha256};
 use url::Url;
 use uuid::Uuid;
 
-use crate::error::{AppError, AppResult};
+use crate::{
+    error::{AppError, AppResult},
+    http_client::{build_bounded_http_client, DEFAULT_CONNECT_TIMEOUT, OAUTH_REQUEST_TIMEOUT},
+};
 
 use super::GitHubAccessToken;
 
@@ -38,7 +41,7 @@ impl GitHubOAuthClient {
                 .expect("default GitHub authorize URL is valid"),
             access_token_url: Url::parse(DEFAULT_ACCESS_TOKEN_URL)
                 .expect("default GitHub access token URL is valid"),
-            http: reqwest::Client::new(),
+            http: oauth_http_client(),
         }
     }
 
@@ -56,7 +59,7 @@ impl GitHubOAuthClient {
             redirect_uri,
             authorize_url,
             access_token_url,
-            http: reqwest::Client::new(),
+            http: oauth_http_client(),
         }
     }
 
@@ -120,6 +123,11 @@ impl GitHubOAuthClient {
     pub fn redirect_uri(&self) -> &str {
         &self.redirect_uri
     }
+}
+
+fn oauth_http_client() -> reqwest::Client {
+    build_bounded_http_client(None, DEFAULT_CONNECT_TIMEOUT, OAUTH_REQUEST_TIMEOUT)
+        .expect("bounded GitHub OAuth HTTP client configuration is valid")
 }
 
 pub fn create_login_session() -> GitHubLoginSession {

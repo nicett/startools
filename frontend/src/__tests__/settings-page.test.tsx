@@ -909,7 +909,7 @@ test("sends null when edited base url and price fields are cleared", async () =>
   });
 });
 
-test("omits invalid nonblank price fields so existing prices are preserved", async () => {
+test("shows price validation errors and blocks saving invalid values", async () => {
   await i18n.changeLanguage("en");
   const onSaveAiSettings = vi.fn();
   const user = userEvent.setup();
@@ -921,11 +921,13 @@ test("omits invalid nonblank price fields so existing prices are preserved", asy
   await user.clear(inputPrice);
   await user.type(inputPrice, "not-a-number");
   await user.clear(outputPrice);
-  await user.type(outputPrice, "12abc");
+  await user.type(outputPrice, "-1");
   await user.click(screen.getByRole("button", { name: /Save AI Settings/i }));
 
-  expect(onSaveAiSettings.mock.calls[0][0]).not.toHaveProperty("input_price_per_million");
-  expect(onSaveAiSettings.mock.calls[0][0]).not.toHaveProperty("output_price_per_million");
+  expect(screen.getAllByText("Enter a non-negative number.")).toHaveLength(2);
+  expect(inputPrice).toHaveAttribute("aria-invalid", "true");
+  expect(outputPrice).toHaveAttribute("aria-invalid", "true");
+  expect(onSaveAiSettings).not.toHaveBeenCalled();
 });
 
 test("renders a storage usage section with sqlite, vector, and total sizes", async () => {

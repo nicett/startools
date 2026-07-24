@@ -461,6 +461,35 @@ impl Db {
         Ok(())
     }
 
+    pub async fn renew_job_lock(&self, lock_key: &str, job_id: &str) -> AppResult<bool> {
+        let result = sqlx::query(
+            r#"UPDATE job_locks
+            SET expires_at_ts = unixepoch() + ?3
+            WHERE lock_key = ?1 AND job_id = ?2"#,
+        )
+        .bind(lock_key)
+        .bind(job_id)
+        .bind(JOB_LOCK_TTL_SECONDS)
+        .execute(self.pool())
+        .await
+        .map_err(|err| AppError::Storage(format!("renew job lock {lock_key}: {err}")))?;
+
+        Ok(result.rows_affected() > 0)
+    }
+
+    pub async fn release_job_locks_for_kind(&self, kind: JobKind) -> AppResult<u64> {
+        let result = sqlx::query(
+            r#"DELETE FROM job_locks
+            WHERE job_id IN (SELECT id FROM jobs WHERE kind = ?1)"#,
+        )
+        .bind(kind.as_str())
+        .execute(self.pool())
+        .await
+        .map_err(|err| AppError::Storage(format!("release {} job locks: {err}", kind.as_str())))?;
+
+        Ok(result.rows_affected())
+    }
+
     pub async fn upsert_job_item(&self, input: JobItemInput) -> AppResult<JobItemRow> {
         let payload_json = serde_json::to_string(&input.payload_json)
             .map_err(|err| AppError::Storage(format!("serialize job item payload: {err}")))?;

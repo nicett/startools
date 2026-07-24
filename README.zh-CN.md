@@ -18,7 +18,7 @@ StarTools 是一个基于 Tauri 的桌面应用，用于把 GitHub Stars 变成�
 - 后台作业中心，支持进度、重试和失败详情。
 - 按账号隔离的本地 SQLite 和向量数据。
 - 支持 OpenAI、Anthropic、OpenAI-compatible、Ollama 和本地 FastEmbed。
-- 基于 Tauri 的 Windows 安装包构建。
+- 基于 Tauri 的跨平台打包：Windows NSIS、macOS DMG、Linux DEB 和 AppImage。
 
 ## 环境要求
 
@@ -83,7 +83,11 @@ StarTools 默认请求 GitHub 的 `read:user user:email` 权限。
 ```powershell
 npm --prefix frontend run test
 npm --prefix frontend run build
+npm --prefix frontend run e2e
 ```
+
+Chromium 工作流测试需要本地浏览器。首次运行 E2E 前执行一次
+`npm --prefix frontend exec playwright install chromium`。
 
 运行 Rust 检查：
 
@@ -94,19 +98,22 @@ cargo test --manifest-path src-tauri/Cargo.toml
 
 完整本地验证流程见 [CONTRIBUTING.md](CONTRIBUTING.md)。
 
-## 构建
+## 打包
 
-构建 Windows 安装包：
+构建当前操作系统对应的安装包：
 
 ```powershell
 npm run build
 ```
 
-NSIS 安装包输出目录：
+发布自动化会生成以下平台产物：
 
-```text
-src-tauri/target/release/bundle/nsis/
-```
+- Windows：NSIS 安装包
+- macOS：DMG 磁盘映像
+- Linux：DEB 软件包和 AppImage
+
+构建产物位于 `src-tauri/target/release/bundle/` 下。正式发布的 Windows 和 macOS
+产物必须签名，详见[发布签名指南](docs/release/signing.md)。
 
 ## 贡献
 

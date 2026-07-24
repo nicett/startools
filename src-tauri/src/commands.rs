@@ -56,7 +56,9 @@ pub use local_embedding_commands::{
     get_local_embedding_model_install_progress_payload_for_state,
     get_local_embedding_models_payload_for_state, install_local_embedding_model_payload_for_state,
     install_local_embedding_model_payload_with_installer_for_test,
-    start_model_download_payload_for_state, start_model_download_payload_with_installer_for_test,
+    recover_interrupted_model_download_jobs, start_model_download_payload_for_state,
+    start_model_download_payload_with_installer_and_renew_interval_for_test,
+    start_model_download_payload_with_installer_for_test,
 };
 use oauth_login::github_login_payload;
 pub use repository_payloads::{

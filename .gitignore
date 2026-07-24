@@ -1,5 +1,7 @@
 .superpowers/
 .playwright-mcp/
+frontend/playwright-report/
+frontend/test-results/
 .worktrees/
 .logs/
 

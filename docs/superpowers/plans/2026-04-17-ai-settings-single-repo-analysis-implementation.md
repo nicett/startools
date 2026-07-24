@@ -96,7 +96,7 @@ fn settings_payload_serializes_ai_status_without_secrets() {
 Run:
 
 ```powershell
-$env:PROTOC='C:\Users\developer\AppData\Local\Microsoft\WinGet\Packages\Google.Protobuf_Microsoft.Winget.Source_8wekyb3d8bbwe\bin\protoc.exe'
+$env:PROTOC='C:\Users\example\AppData\Local\Microsoft\WinGet\Packages\Google.Protobuf_Microsoft.Winget.Source_8wekyb3d8bbwe\bin\protoc.exe'
 cargo test --manifest-path src-tauri/Cargo.toml settings_payload_serializes_ai_status_without_secrets --test command_contract_tests
 ```
 
@@ -278,7 +278,7 @@ export interface SaveSettingsInput {
 Run:
 
 ```powershell
-$env:PROTOC='C:\Users\developer\AppData\Local\Microsoft\WinGet\Packages\Google.Protobuf_Microsoft.Winget.Source_8wekyb3d8bbwe\bin\protoc.exe'
+$env:PROTOC='C:\Users\example\AppData\Local\Microsoft\WinGet\Packages\Google.Protobuf_Microsoft.Winget.Source_8wekyb3d8bbwe\bin\protoc.exe'
 cargo test --manifest-path src-tauri/Cargo.toml command_contract --test command_contract_tests
 npm run frontend:test
 ```
@@ -384,7 +384,7 @@ fn anthropic_usage_mapping_includes_cache_tokens() {
 Run:
 
 ```powershell
-$env:PROTOC='C:\Users\developer\AppData\Local\Microsoft\WinGet\Packages\Google.Protobuf_Microsoft.Winget.Source_8wekyb3d8bbwe\bin\protoc.exe'
+$env:PROTOC='C:\Users\example\AppData\Local\Microsoft\WinGet\Packages\Google.Protobuf_Microsoft.Winget.Source_8wekyb3d8bbwe\bin\protoc.exe'
 cargo test --manifest-path src-tauri/Cargo.toml rig_chat_config_accepts_supported_providers --test ai_parser_tests
 cargo test --manifest-path src-tauri/Cargo.toml openai_usage_mapping_derives_output_tokens --test ai_parser_tests
 ```
@@ -522,7 +522,7 @@ pub use rig_client::{
 Run:
 
 ```powershell
-$env:PROTOC='C:\Users\developer\AppData\Local\Microsoft\WinGet\Packages\Google.Protobuf_Microsoft.Winget.Source_8wekyb3d8bbwe\bin\protoc.exe'
+$env:PROTOC='C:\Users\example\AppData\Local\Microsoft\WinGet\Packages\Google.Protobuf_Microsoft.Winget.Source_8wekyb3d8bbwe\bin\protoc.exe'
 cargo test --manifest-path src-tauri/Cargo.toml --test ai_parser_tests
 ```
 
@@ -597,7 +597,7 @@ async fn repository_analysis_records_provider_and_model_from_analyzer() {
 Run:
 
 ```powershell
-$env:PROTOC='C:\Users\developer\AppData\Local\Microsoft\WinGet\Packages\Google.Protobuf_Microsoft.Winget.Source_8wekyb3d8bbwe\bin\protoc.exe'
+$env:PROTOC='C:\Users\example\AppData\Local\Microsoft\WinGet\Packages\Google.Protobuf_Microsoft.Winget.Source_8wekyb3d8bbwe\bin\protoc.exe'
 cargo test --manifest-path src-tauri/Cargo.toml repository_analysis_records_provider_and_model_from_analyzer --test analysis_pipeline_tests
 ```
 
@@ -888,7 +888,7 @@ pub use rig_client::{
 Run:
 
 ```powershell
-$env:PROTOC='C:\Users\developer\AppData\Local\Microsoft\WinGet\Packages\Google.Protobuf_Microsoft.Winget.Source_8wekyb3d8bbwe\bin\protoc.exe'
+$env:PROTOC='C:\Users\example\AppData\Local\Microsoft\WinGet\Packages\Google.Protobuf_Microsoft.Winget.Source_8wekyb3d8bbwe\bin\protoc.exe'
 cargo test --manifest-path src-tauri/Cargo.toml --test ai_parser_tests
 cargo test --manifest-path src-tauri/Cargo.toml --test analysis_pipeline_tests
 ```
@@ -1008,7 +1008,7 @@ fn sample_output(summary: &str, quality_score: i64) -> startools_lib::ai::RepoAn
 Run:
 
 ```powershell
-$env:PROTOC='C:\Users\developer\AppData\Local\Microsoft\WinGet\Packages\Google.Protobuf_Microsoft.Winget.Source_8wekyb3d8bbwe\bin\protoc.exe'
+$env:PROTOC='C:\Users\example\AppData\Local\Microsoft\WinGet\Packages\Google.Protobuf_Microsoft.Winget.Source_8wekyb3d8bbwe\bin\protoc.exe'
 cargo test --manifest-path src-tauri/Cargo.toml first_unanalyzed_starred_repository_skips_existing_analysis_and_unstarred --test storage_tests
 ```
 
@@ -1266,7 +1266,7 @@ commands::analyze_first_star,
 Run:
 
 ```powershell
-$env:PROTOC='C:\Users\developer\AppData\Local\Microsoft\WinGet\Packages\Google.Protobuf_Microsoft.Winget.Source_8wekyb3d8bbwe\bin\protoc.exe'
+$env:PROTOC='C:\Users\example\AppData\Local\Microsoft\WinGet\Packages\Google.Protobuf_Microsoft.Winget.Source_8wekyb3d8bbwe\bin\protoc.exe'
 cargo test --manifest-path src-tauri/Cargo.toml first_unanalyzed_starred_repository --test storage_tests
 cargo test --manifest-path src-tauri/Cargo.toml chat_test_payload_serializes_expected_keys --test command_contract_tests
 cargo test --manifest-path src-tauri/Cargo.toml analyze_repository_payload_serializes_no_work_state --test command_contract_tests
@@ -1862,7 +1862,7 @@ Run:
 ```powershell
 npm run frontend:test
 npm run frontend:build
-$env:PROTOC='C:\Users\developer\AppData\Local\Microsoft\WinGet\Packages\Google.Protobuf_Microsoft.Winget.Source_8wekyb3d8bbwe\bin\protoc.exe'
+$env:PROTOC='C:\Users\example\AppData\Local\Microsoft\WinGet\Packages\Google.Protobuf_Microsoft.Winget.Source_8wekyb3d8bbwe\bin\protoc.exe'
 npm run tauri:test
 npm run smoke
 ```

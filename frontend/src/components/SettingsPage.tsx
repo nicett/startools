@@ -52,7 +52,16 @@ function numberPatchValue(value: string): number | null | undefined {
   }
 
   const parsed = Number(trimmed);
-  return Number.isFinite(parsed) ? parsed : undefined;
+  return Number.isFinite(parsed) && parsed >= 0 ? parsed : undefined;
+}
+
+function isValidPrice(value: string) {
+  const trimmed = value.trim();
+  if (!trimmed) {
+    return true;
+  }
+  const parsed = Number(trimmed);
+  return Number.isFinite(parsed) && parsed >= 0;
 }
 
 function providerLabel(provider: string, t: (key: string) => string) {
@@ -291,8 +300,14 @@ export function SettingsPage({
     settings.embedding_search.active_model ??
     settings.active_embedding_model ??
     t("settings.notConfigured");
+  const inputPriceError =
+    isInputPriceDirty && !isValidPrice(inputPrice) ? t("settings.priceValidationError") : null;
+  const outputPriceError =
+    isOutputPriceDirty && !isValidPrice(outputPrice) ? t("settings.priceValidationError") : null;
   const canSaveAiSettings =
     !isSavingAiSettings &&
+    !inputPriceError &&
+    !outputPriceError &&
     (!embeddingIsLocal || !localEmbeddingSelectionRequiresInstall);
   const storageUsageItems = useMemo(
     () => [
@@ -336,7 +351,11 @@ export function SettingsPage({
   }
 
   function handleSaveAiSettings() {
-    if (embeddingIsLocal && localEmbeddingSelectionRequiresInstall) {
+    if (
+      inputPriceError ||
+      outputPriceError ||
+      (embeddingIsLocal && localEmbeddingSelectionRequiresInstall)
+    ) {
       return;
     }
 
@@ -512,6 +531,8 @@ export function SettingsPage({
             <label className="grid gap-1 text-sm">
               <span className="text-muted-foreground">{t("settings.inputPrice")}</span>
               <input
+                aria-describedby={inputPriceError ? "input-price-error" : undefined}
+                aria-invalid={Boolean(inputPriceError)}
                 className={fieldClassName}
                 inputMode="decimal"
                 onChange={(event) => {
@@ -521,11 +542,18 @@ export function SettingsPage({
                 type="text"
                 value={inputPrice}
               />
+              {inputPriceError ? (
+                <span className="text-xs text-destructive" id="input-price-error" role="alert">
+                  {inputPriceError}
+                </span>
+              ) : null}
             </label>
 
             <label className="grid gap-1 text-sm">
               <span className="text-muted-foreground">{t("settings.outputPrice")}</span>
               <input
+                aria-describedby={outputPriceError ? "output-price-error" : undefined}
+                aria-invalid={Boolean(outputPriceError)}
                 className={fieldClassName}
                 inputMode="decimal"
                 onChange={(event) => {
@@ -535,6 +563,11 @@ export function SettingsPage({
                 type="text"
                 value={outputPrice}
               />
+              {outputPriceError ? (
+                <span className="text-xs text-destructive" id="output-price-error" role="alert">
+                  {outputPriceError}
+                </span>
+              ) : null}
             </label>
           </div>
 

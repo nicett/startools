@@ -12,7 +12,10 @@ use rig::{
 };
 use rig_lancedb::{LanceDbVectorIndex, SearchParams};
 
-use crate::error::{AppError, AppResult};
+use crate::{
+    error::{AppError, AppResult},
+    http_client::{build_bounded_http_client, DEFAULT_CONNECT_TIMEOUT, EMBEDDING_REQUEST_TIMEOUT},
+};
 
 pub(crate) const DOCUMENTS_TABLE: &str = "documents";
 pub(crate) const VECTOR_DOC_ID_COLUMN: &str = "vector_doc_id";
@@ -115,10 +118,12 @@ impl LanceDbVectorStore {
             builder = builder.base_url(base_url);
         }
 
-        let http_client = reqwest::Client::builder()
-            .user_agent(STARTOOLS_USER_AGENT)
-            .build()
-            .map_err(|err| AppError::Search(format!("build embedding HTTP client: {err}")))?;
+        let http_client = build_bounded_http_client(
+            Some(STARTOOLS_USER_AGENT),
+            DEFAULT_CONNECT_TIMEOUT,
+            EMBEDDING_REQUEST_TIMEOUT,
+        )
+        .map_err(|err| AppError::Search(format!("build embedding HTTP client: {err}")))?;
 
         builder
             .http_client(http_client)

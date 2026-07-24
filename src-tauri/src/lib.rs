@@ -7,6 +7,7 @@ pub mod commands;
 pub mod domain;
 pub mod error;
 pub mod github;
+pub mod http_client;
 pub mod job_events;
 pub mod search;
 pub mod storage;
@@ -136,6 +137,12 @@ pub fn run() {
             )));
             let startup_state = state.clone();
             tauri::async_runtime::spawn(async move {
+                if let Err(error) =
+                    commands::recover_interrupted_model_download_jobs(&startup_state.controller_db)
+                        .await
+                {
+                    eprintln!("recover model download jobs failed: {error}");
+                }
                 if let Some(account) = startup_state.mounted_account() {
                     if let Err(error) = account.sync_supervisor.recover_interrupted_runs().await {
                         eprintln!("recover sync runs failed: {error}");

@@ -92,8 +92,10 @@ export function useLocalEmbeddingModels({
     let cancelled = false;
     const modelId = installingLocalEmbeddingModelId;
     let lastSample: { bytes: number; timestamp: number } | null = null;
+    let timeoutId: number | null = null;
 
     async function pollInstallProgress() {
+      let completed = false;
       try {
         const progress = await getLocalEmbeddingModelInstallProgress(modelId);
         if (cancelled) {
@@ -141,6 +143,7 @@ export function useLocalEmbeddingModels({
           if (cancelled) {
             return;
           }
+          completed = true;
           setLocalEmbeddingModels(modelsPayload);
           onSettingsChanged(nextSettings);
           setIsInstallingLocalEmbeddingModel(false);
@@ -152,17 +155,22 @@ export function useLocalEmbeddingModels({
         if (!cancelled) {
           setLocalEmbeddingInstallSpeedBytesPerSecond(null);
         }
+      } finally {
+        if (!cancelled && !completed) {
+          timeoutId = window.setTimeout(() => {
+            void pollInstallProgress();
+          }, 1000);
+        }
       }
     }
 
     void pollInstallProgress();
-    const intervalId = window.setInterval(() => {
-      void pollInstallProgress();
-    }, 1000);
 
     return () => {
       cancelled = true;
-      window.clearInterval(intervalId);
+      if (timeoutId !== null) {
+        window.clearTimeout(timeoutId);
+      }
     };
   }, [installingLocalEmbeddingModelId, isDocumentVisible, onSettingsChanged, tauriRuntime]);
 

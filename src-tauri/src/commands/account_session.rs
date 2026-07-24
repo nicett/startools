@@ -7,7 +7,10 @@ use crate::{
 };
 
 use super::{
-    account_storage::delete_account_storage_root,
+    account_storage::{
+        delete_account_storage_root, quarantine_account_storage_root,
+        restore_quarantined_account_storage,
+    },
     command_errors::{PURGE_REPOSITORY_JOBS_RUNNING_MESSAGE, PURGE_SYNC_RUNNING_MESSAGE},
     load_settings_payload_for_state,
     state_access::{current_account_required_from_controller, mounted_account},
@@ -68,20 +71,50 @@ pub async fn purge_current_account_and_sign_out_payload(
         .parent()
         .ok_or_else(|| AppError::Storage("resolve account root".to_string()))?
         .to_path_buf();
+    let sqlite_db_path = mounted.sqlite_db_path.clone();
+    let vector_db_path = mounted.vector_db_path.clone();
+    let account_id = current_account.id;
 
-    // Release the mounted runtime handles before deleting the account directory on disk.
+    // Windows cannot rename an account directory while SQLite still has open handles.
     state.replace_mounted_account(None);
     mounted.db.pool().close().await;
     drop(mounted);
 
-    delete_account_storage_root(&account_root).await?;
-    state
+    let quarantine_path = match quarantine_account_storage_root(&account_root).await {
+        Ok(path) => path,
+        Err(error) => {
+            remount_restored_account(state, account_id, &sqlite_db_path, &vector_db_path).await?;
+            return Err(error);
+        }
+    };
+
+    if let Err(error) = state
         .controller_db
-        .delete_account_by_id(current_account.id)
-        .await?;
-    state
-        .controller_db
-        .clear_user_profile_settings_with_secrets(state.secret_store.as_ref())
-        .await?;
+        .purge_account_and_user_profile(account_id, state.secret_store.as_ref())
+        .await
+    {
+        restore_quarantined_account_storage(&quarantine_path, &account_root).await?;
+        remount_restored_account(state, account_id, &sqlite_db_path, &vector_db_path).await?;
+        return Err(error);
+    }
+
+    delete_account_storage_root(&quarantine_path).await?;
     load_settings_payload_for_state(state).await
+}
+
+async fn remount_restored_account(
+    state: &AppState,
+    account_id: i64,
+    sqlite_db_path: &str,
+    vector_db_path: &str,
+) -> AppResult<()> {
+    let db = Db::connect(sqlite_db_path).await?;
+    state.replace_mounted_account(Some(MountedAccountState::new(
+        state.controller_db.clone(),
+        account_id,
+        db,
+        sqlite_db_path.to_string(),
+        vector_db_path.to_string(),
+    )));
+    Ok(())
 }

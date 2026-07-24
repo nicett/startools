@@ -121,28 +121,30 @@ impl Db {
         secret_store: &dyn SecretStore,
         secret_key: fn(&str) -> String,
     ) -> AppResult<()> {
-        persist_input_secret(
-            secret_store,
-            &secret_key("github_client_secret"),
-            input.github_client_secret.as_deref(),
-        )?;
-        persist_input_secret(
-            secret_store,
-            &secret_key("github_token"),
-            input.github_token.as_deref(),
-        )?;
-        persist_input_secret(
-            secret_store,
-            &secret_key("chat_api_key"),
-            input.chat_api_key.as_deref(),
-        )?;
-        persist_input_secret(
-            secret_store,
-            &secret_key("embedding_api_key"),
-            input.embedding_api_key.as_deref(),
-        )?;
+        let secret_updates = [
+            (
+                secret_key("github_client_secret"),
+                input.github_client_secret.as_deref(),
+            ),
+            (secret_key("github_token"), input.github_token.as_deref()),
+            (secret_key("chat_api_key"), input.chat_api_key.as_deref()),
+            (
+                secret_key("embedding_api_key"),
+                input.embedding_api_key.as_deref(),
+            ),
+        ];
+        let secret_snapshots = snapshot_secrets(secret_store, &secret_updates)?;
+        for (key, value) in &secret_updates {
+            if let Err(error) = persist_input_secret(secret_store, key, *value) {
+                return Err(rollback_secrets_after_error(
+                    secret_store,
+                    &secret_snapshots,
+                    error,
+                ));
+            }
+        }
 
-        sqlx::query(
+        let write_result = sqlx::query(
             r#"INSERT INTO app_settings (
                 id, github_client_id, github_client_secret, github_token, active_account_id, chat_provider, chat_base_url, chat_api_key, chat_model,
                 embedding_provider, embedding_base_url, embedding_api_key, embedding_model,
@@ -184,8 +186,15 @@ impl Db {
         .bind(input.input_price_per_million)
         .bind(input.output_price_per_million)
         .execute(self.pool())
-        .await
-        .map_err(|err| AppError::Storage(err.to_string()))?;
+        .await;
+
+        if let Err(error) = write_result {
+            return Err(rollback_secrets_after_error(
+                secret_store,
+                &secret_snapshots,
+                AppError::Storage(error.to_string()),
+            ));
+        }
 
         Ok(())
     }
@@ -407,6 +416,49 @@ fn persist_input_secret(
     match value.map(str::trim).filter(|value| !value.is_empty()) {
         Some(value) => secret_store.set_secret(key, value),
         None => secret_store.delete_secret(key),
+    }
+}
+
+fn snapshot_secrets(
+    secret_store: &dyn SecretStore,
+    updates: &[(String, Option<&str>)],
+) -> AppResult<Vec<(String, Option<String>)>> {
+    updates
+        .iter()
+        .map(|(key, _)| Ok((key.clone(), secret_store.get_secret(key)?)))
+        .collect()
+}
+
+fn rollback_secrets_after_error(
+    secret_store: &dyn SecretStore,
+    snapshots: &[(String, Option<String>)],
+    error: AppError,
+) -> AppError {
+    match restore_secrets(secret_store, snapshots) {
+        Ok(()) => error,
+        Err(rollback_error) => AppError::Storage(format!(
+            "{error}; restoring previous secrets also failed: {rollback_error}"
+        )),
+    }
+}
+
+fn restore_secrets(
+    secret_store: &dyn SecretStore,
+    snapshots: &[(String, Option<String>)],
+) -> AppResult<()> {
+    let mut first_error = None;
+    for (key, value) in snapshots {
+        let result = match value {
+            Some(value) => secret_store.set_secret(key, value),
+            None => secret_store.delete_secret(key),
+        };
+        if first_error.is_none() {
+            first_error = result.err();
+        }
+    }
+    match first_error {
+        Some(error) => Err(error),
+        None => Ok(()),
     }
 }
 

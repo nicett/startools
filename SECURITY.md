@@ -8,7 +8,14 @@ StarTools is currently pre-1.0. Security fixes are made on the `master` branch u
 
 Do not open a public issue for a suspected credential leak, remote code execution issue, OAuth vulnerability, or data deletion bug.
 
-Report security issues privately to the repository owner. If GitHub private vulnerability reporting is enabled for the repository, use that channel first.
+Report security issues through [GitHub private vulnerability reporting](https://github.com/nicett/startools/security/advisories/new).
+Include affected versions, reproduction steps, impact, and any suggested mitigation. If private
+reporting is temporarily unavailable, contact the repository owner privately instead of opening a
+public issue.
+
+The maintainer aims to acknowledge a new report within seven days. Investigation and remediation
+timelines depend on severity and reproducibility; updates will be provided through the private
+advisory until coordinated disclosure is appropriate.
 
 ## Credentials and Local Data
 

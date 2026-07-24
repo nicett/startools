@@ -90,7 +90,7 @@ async fn cache_probe_detects_hf_repo_layout_for_runtime_models_and_counts_blob_b
         .find(|status| status.id == "intfloat/multilingual-e5-small")
         .unwrap();
 
-    assert!(target.installed);
+    assert!(!target.installed);
     assert_eq!(target.downloaded_bytes, 7);
 
     let _ = std::fs::remove_dir_all(app_data_dir);
@@ -128,6 +128,28 @@ async fn cache_probe_detects_snapshot_only_windows_cache_layout() {
     assert!(target.installed);
     assert_eq!(target.downloaded_bytes, 192);
 
+    let _ = std::fs::remove_dir_all(app_data_dir);
+}
+
+#[tokio::test]
+async fn cache_probe_rejects_zero_byte_model_artifacts() {
+    let app_data_dir = unique_app_data_dir("status-empty-artifact");
+    write_runtime_catalog(
+        &app_data_dir,
+        r#"{"models":[{"id":"intfloat/multilingual-e5-small","label":"Multilingual E5 Small","recommended":true}]}"#,
+    );
+    let cache_dir = app_data_dir.join("fastembed-cache");
+    let snapshot_dir = cache_dir
+        .join("models--intfloat--multilingual-e5-small")
+        .join("snapshots")
+        .join("revision-123");
+    std::fs::create_dir_all(&snapshot_dir).unwrap();
+    std::fs::write(snapshot_dir.join("model.onnx"), []).unwrap();
+
+    let statuses = local_model_statuses_for_app_data_dir(&app_data_dir, &cache_dir)
+        .await
+        .unwrap();
+    assert!(!statuses[0].installed);
     let _ = std::fs::remove_dir_all(app_data_dir);
 }
 

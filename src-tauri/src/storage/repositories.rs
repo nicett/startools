@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use sqlx::QueryBuilder;
 
 use super::{
-    secrets::{account_secret_key, SecretKind},
+    secrets::{account_secret_key, secret_key_for, SecretKind},
     usage::insert_usage_with_connection,
     Db, UsageInput,
 };
@@ -268,7 +268,8 @@ impl Db {
     }
 
     pub async fn upsert_account(&self, github_login: &str, github_token: &str) -> AppResult<i64> {
-        let account_id = if accounts_use_stable_identity(self.pool()).await? {
+        let stable_identity = accounts_use_stable_identity(self.pool()).await?;
+        let existing_github_user_id = if stable_identity {
             let existing = sqlx::query_as::<_, (Option<i64>, String)>(
                 r#"SELECT github_user_id, github_login
                 FROM accounts
@@ -279,18 +280,18 @@ impl Db {
             .await
             .map_err(|err| AppError::Storage(format!("load account identity by login: {err}")))?;
 
-            if let Some((Some(github_user_id), _)) = existing {
-                upsert_account_identity_stable(self.pool(), github_user_id, github_login, None)
-                    .await?
-            } else {
-                upsert_account_legacy(self.pool(), github_login).await?
-            }
+            existing.and_then(|(github_user_id, _)| github_user_id)
         } else {
-            upsert_account_legacy(self.pool(), github_login).await?
+            None
         };
-
-        self.store_account_github_token(account_id, github_token)?;
-        Ok(account_id)
+        self.upsert_account_identity_transactional(
+            existing_github_user_id,
+            github_login,
+            github_token,
+            None,
+            stable_identity && existing_github_user_id.is_some(),
+        )
+        .await
     }
 
     pub async fn upsert_account_identity(
@@ -310,19 +311,55 @@ impl Db {
         github_token: &str,
         adopt_account_id: Option<i64>,
     ) -> AppResult<i64> {
-        let account_id = if accounts_use_stable_identity(self.pool()).await? {
-            upsert_account_identity_stable(
-                self.pool(),
-                github_user_id,
-                github_login,
-                adopt_account_id,
-            )
-            .await?
-        } else {
-            upsert_account_legacy(self.pool(), github_login).await?
-        };
+        let stable_identity = accounts_use_stable_identity(self.pool()).await?;
+        self.upsert_account_identity_transactional(
+            Some(github_user_id),
+            github_login,
+            github_token,
+            adopt_account_id,
+            stable_identity,
+        )
+        .await
+    }
 
+    async fn upsert_account_identity_transactional(
+        &self,
+        github_user_id: Option<i64>,
+        github_login: &str,
+        github_token: &str,
+        adopt_account_id: Option<i64>,
+        use_stable_identity: bool,
+    ) -> AppResult<i64> {
+        let mut transaction = self.pool().begin().await.map_err(|err| {
+            AppError::Storage(format!("begin account identity transaction: {err}"))
+        })?;
+        let account_id = match (use_stable_identity, github_user_id) {
+            (true, Some(github_user_id)) => {
+                upsert_account_identity_stable(
+                    transaction.as_mut(),
+                    github_user_id,
+                    github_login,
+                    adopt_account_id,
+                )
+                .await?
+            }
+            _ => upsert_account_legacy(transaction.as_mut(), github_login).await?,
+        };
+        let secret_key = account_token_secret_key(account_id);
+        let previous_secret = self.secret_store().get_secret(&secret_key)?;
         self.store_account_github_token(account_id, github_token)?;
+
+        if let Err(error) = transaction.commit().await {
+            let commit_error =
+                AppError::Storage(format!("commit account identity transaction: {error}"));
+            return match restore_account_secret(self.secret_store().as_ref(), &secret_key, previous_secret) {
+                Ok(()) => Err(commit_error),
+                Err(rollback_error) => Err(AppError::Storage(format!(
+                    "{commit_error}; restoring previous account secret also failed: {rollback_error}"
+                ))),
+            };
+        }
+
         Ok(account_id)
     }
 
@@ -431,14 +468,97 @@ impl Db {
     }
 
     pub async fn delete_account_by_id(&self, account_id: i64) -> AppResult<()> {
+        let secret_key = account_token_secret_key(account_id);
+        let previous_secret = self.secret_store().get_secret(&secret_key)?;
+        self.secret_store().delete_secret(&secret_key)?;
         sqlx::query("DELETE FROM accounts WHERE id = ?1")
             .bind(account_id)
             .execute(self.pool())
             .await
-            .map_err(|err| AppError::Storage(format!("delete account {account_id}: {err}")))?;
-        self.secret_store()
-            .delete_secret(&account_token_secret_key(account_id))?;
+            .map_err(|err| {
+                let delete_error = AppError::Storage(format!("delete account {account_id}: {err}"));
+                match restore_account_secret(
+                    self.secret_store().as_ref(),
+                    &secret_key,
+                    previous_secret,
+                ) {
+                    Ok(()) => delete_error,
+                    Err(rollback_error) => AppError::Storage(format!(
+                        "{delete_error}; restoring account secret also failed: {rollback_error}"
+                    )),
+                }
+            })?;
 
+        Ok(())
+    }
+
+    pub async fn purge_account_and_user_profile(
+        &self,
+        account_id: i64,
+        secret_store: &dyn super::SecretStore,
+    ) -> AppResult<()> {
+        let secret_keys = [
+            account_token_secret_key(account_id),
+            secret_key_for(None, "github_token"),
+            secret_key_for(None, "chat_api_key"),
+            secret_key_for(None, "embedding_api_key"),
+        ];
+        let secret_snapshots = secret_keys
+            .iter()
+            .map(|key| Ok((key.clone(), secret_store.get_secret(key)?)))
+            .collect::<AppResult<Vec<_>>>()?;
+        let mut transaction =
+            self.pool().begin().await.map_err(|err| {
+                AppError::Storage(format!("begin account purge transaction: {err}"))
+            })?;
+        sqlx::query("DELETE FROM accounts WHERE id = ?1")
+            .bind(account_id)
+            .execute(transaction.as_mut())
+            .await
+            .map_err(|err| AppError::Storage(format!("delete account {account_id}: {err}")))?;
+        sqlx::query(
+            r#"UPDATE app_settings
+            SET github_token = NULL,
+                active_account_id = NULL,
+                chat_provider = NULL,
+                chat_base_url = NULL,
+                chat_api_key = NULL,
+                chat_model = NULL,
+                embedding_provider = NULL,
+                embedding_base_url = NULL,
+                embedding_api_key = NULL,
+                embedding_model = NULL,
+                active_embedding_provider = NULL,
+                active_embedding_model = NULL,
+                input_price_per_million = NULL,
+                output_price_per_million = NULL
+            WHERE id = 1"#,
+        )
+        .execute(transaction.as_mut())
+        .await
+        .map_err(|err| AppError::Storage(format!("clear user profile settings: {err}")))?;
+
+        for key in &secret_keys {
+            if let Err(error) = secret_store.delete_secret(key) {
+                let rollback_error = transaction.rollback().await.err();
+                let restore_error =
+                    restore_account_secrets_after_error(secret_store, &secret_snapshots, error);
+                return match rollback_error {
+                    Some(rollback_error) => Err(AppError::Storage(format!(
+                        "{restore_error}; rolling back account purge transaction also failed: {rollback_error}"
+                    ))),
+                    None => Err(restore_error),
+                };
+            }
+        }
+
+        if let Err(error) = transaction.commit().await {
+            return Err(restore_account_secrets_after_error(
+                secret_store,
+                &secret_snapshots,
+                AppError::Storage(format!("commit account purge transaction: {error}")),
+            ));
+        }
         Ok(())
     }
 
@@ -1705,7 +1825,8 @@ pub async fn ensure_account_storage_initialized(
 
     create_dir_all_blocking(account_dir.clone(), "create account storage directory").await?;
     if !path_exists_blocking(sqlite_path.clone()).await? {
-        let _db = Db::connect(&sqlite_path).await?;
+        let db = Db::connect(&sqlite_path).await?;
+        db.pool().close().await;
     }
     create_dir_all_blocking(vector_path.clone(), "create account vector directory").await?;
 
@@ -1746,7 +1867,10 @@ async fn accounts_use_stable_identity(pool: &sqlx::SqlitePool) -> AppResult<bool
     Ok(has_github_user_id && has_storage_key)
 }
 
-async fn upsert_account_legacy(pool: &sqlx::SqlitePool, github_login: &str) -> AppResult<i64> {
+async fn upsert_account_legacy(
+    connection: &mut sqlx::SqliteConnection,
+    github_login: &str,
+) -> AppResult<i64> {
     sqlx::query(
         r#"INSERT INTO accounts (github_login, github_token)
         VALUES (?1, ?2)
@@ -1756,13 +1880,13 @@ async fn upsert_account_legacy(pool: &sqlx::SqlitePool, github_login: &str) -> A
     )
     .bind(github_login)
     .bind("")
-    .execute(pool)
+    .execute(&mut *connection)
     .await
     .map_err(|err| AppError::Storage(err.to_string()))?;
 
     let (id,) = sqlx::query_as::<_, (i64,)>("SELECT id FROM accounts WHERE github_login = ?1")
         .bind(github_login)
-        .fetch_one(pool)
+        .fetch_one(&mut *connection)
         .await
         .map_err(|err| AppError::Storage(err.to_string()))?;
 
@@ -1770,7 +1894,7 @@ async fn upsert_account_legacy(pool: &sqlx::SqlitePool, github_login: &str) -> A
 }
 
 async fn upsert_account_identity_stable(
-    pool: &sqlx::SqlitePool,
+    connection: &mut sqlx::SqliteConnection,
     github_user_id: i64,
     github_login: &str,
     adopt_account_id: Option<i64>,
@@ -1793,7 +1917,7 @@ async fn upsert_account_identity_stable(
         .bind(github_login)
         .bind("")
         .bind(adopt_account_id)
-        .execute(pool)
+        .execute(&mut *connection)
         .await
         .map_err(|err| AppError::Storage(format!("adopt active legacy account row: {err}")))?;
 
@@ -1801,7 +1925,7 @@ async fn upsert_account_identity_stable(
             let (id,) =
                 sqlx::query_as::<_, (i64,)>("SELECT id FROM accounts WHERE github_user_id = ?1")
                     .bind(github_user_id)
-                    .fetch_one(pool)
+                    .fetch_one(&mut *connection)
                     .await
                     .map_err(|err| AppError::Storage(err.to_string()))?;
 
@@ -1823,7 +1947,7 @@ async fn upsert_account_identity_stable(
     .bind(&storage_key)
     .bind(github_login)
     .bind("")
-    .execute(pool)
+    .execute(&mut *connection)
     .await
     .map_err(|err| AppError::Storage(format!("adopt legacy account identity row: {err}")))?;
 
@@ -1831,7 +1955,7 @@ async fn upsert_account_identity_stable(
         let (id,) =
             sqlx::query_as::<_, (i64,)>("SELECT id FROM accounts WHERE github_user_id = ?1")
                 .bind(github_user_id)
-                .fetch_one(pool)
+                .fetch_one(&mut *connection)
                 .await
                 .map_err(|err| AppError::Storage(err.to_string()))?;
 
@@ -1851,13 +1975,13 @@ async fn upsert_account_identity_stable(
     .bind(&storage_key)
     .bind(github_login)
     .bind("")
-    .execute(pool)
+    .execute(&mut *connection)
     .await
     .map_err(|err| AppError::Storage(err.to_string()))?;
 
     let (id,) = sqlx::query_as::<_, (i64,)>("SELECT id FROM accounts WHERE github_user_id = ?1")
         .bind(github_user_id)
-        .fetch_one(pool)
+        .fetch_one(&mut *connection)
         .await
         .map_err(|err| AppError::Storage(err.to_string()))?;
 
@@ -1866,6 +1990,40 @@ async fn upsert_account_identity_stable(
 
 fn account_token_secret_key(account_id: i64) -> String {
     account_secret_key(account_id, SecretKind::GithubToken)
+}
+
+fn restore_account_secret(
+    secret_store: &dyn super::SecretStore,
+    key: &str,
+    previous_secret: Option<String>,
+) -> AppResult<()> {
+    match previous_secret {
+        Some(value) => secret_store.set_secret(key, &value),
+        None => secret_store.delete_secret(key),
+    }
+}
+
+fn restore_account_secrets_after_error(
+    secret_store: &dyn super::SecretStore,
+    snapshots: &[(String, Option<String>)],
+    error: AppError,
+) -> AppError {
+    let mut rollback_error = None;
+    for (key, value) in snapshots {
+        let result = match value {
+            Some(value) => secret_store.set_secret(key, value),
+            None => secret_store.delete_secret(key),
+        };
+        if rollback_error.is_none() {
+            rollback_error = result.err();
+        }
+    }
+    match rollback_error {
+        Some(rollback_error) => AppError::Storage(format!(
+            "{error}; restoring account secrets also failed: {rollback_error}"
+        )),
+        None => error,
+    }
 }
 
 fn non_empty_secret(value: &str) -> Option<&str> {

@@ -1,0 +1,48 @@
+name: Feature request
+description: Propose a focused improvement to StarTools.
+title: "[Feature]: "
+labels:
+  - enhancement
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem
+      description: Describe the workflow or limitation this request addresses.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed behavior
+      description: Describe the smallest useful outcome, not only an implementation detail.
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered
+      description: List current workarounds or other approaches.
+  - type: dropdown
+    id: area
+    attributes:
+      label: Primary area
+      options:
+        - GitHub synchronization
+        - Repository analysis
+        - Search and embeddings
+        - Local models
+        - Jobs and activity
+        - Settings and account data
+        - Packaging and maintenance
+    validations:
+      required: true
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Submission checks
+      options:
+        - label: I searched existing issues and discussions for this request.
+          required: true
+        - label: This request does not contain credentials or private repository data.
+          required: true

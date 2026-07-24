@@ -446,6 +446,20 @@ async fn delete_local_embedding_model_command_rejects_ids_not_in_runtime_catalog
 }
 
 #[tokio::test]
+async fn delete_local_embedding_model_rejects_the_configured_model() {
+    let fixture = r#"{"models":[{"id":"BAAI/bge-m3","label":"BGE M3","recommended":true}]}"#;
+    let (state, app_data_dir) =
+        seeded_state_with_runtime_catalog("delete-configured", fixture, Some("BAAI/bge-m3")).await;
+
+    let error = delete_local_embedding_model_payload_for_state(&state, "BAAI/bge-m3")
+        .await
+        .unwrap_err();
+
+    assert!(error.to_string().contains("currently configured"));
+    let _ = fs::remove_dir_all(&app_data_dir);
+}
+
+#[tokio::test]
 async fn malformed_runtime_catalog_id_does_not_become_advertised_or_installable() {
     let fixture =
         r#"{"models":[{"id":"../BAAI/bge-m3","label":"Traversal Attempt","recommended":true}]}"#;

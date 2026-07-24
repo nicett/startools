@@ -1,7 +1,10 @@
 use reqwest::header::{ACCEPT, USER_AGENT};
 use url::Url;
 
-use crate::error::{AppError, AppResult};
+use crate::{
+    error::{AppError, AppResult},
+    http_client::{build_bounded_http_client, DEFAULT_CONNECT_TIMEOUT, GITHUB_REQUEST_TIMEOUT},
+};
 
 use super::{GitHubAuthenticatedUser, GitHubRepository, GitHubStarredRepository};
 
@@ -28,7 +31,8 @@ impl GitHubClient {
 
         Self {
             token,
-            http: reqwest::Client::new(),
+            http: build_bounded_http_client(None, DEFAULT_CONNECT_TIMEOUT, GITHUB_REQUEST_TIMEOUT)
+                .expect("bounded GitHub HTTP client configuration is valid"),
             api_base,
         }
     }

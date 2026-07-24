@@ -200,6 +200,55 @@ async fn try_acquire_job_lock_replaces_expired_lock() {
 }
 
 #[tokio::test]
+async fn renew_job_lock_extends_only_the_owned_lock() {
+    let db = Db::in_memory().await.unwrap();
+    db.upsert_job(JobInput {
+        id: "job-a".to_string(),
+        account_id: None,
+        kind: JobKind::ModelDownload,
+        status: JobStatus::Running,
+        stage: JobStage::ModelDownloadDownloading.as_str().to_string(),
+        title: "Model download".to_string(),
+        message: None,
+        current_count: 0,
+        total_count: 0,
+        failed_count: 0,
+        payload_json: serde_json::json!({}),
+        result_json: None,
+        error_message: None,
+    })
+    .await
+    .unwrap();
+
+    assert!(db
+        .try_acquire_job_lock("model_download:test", "job-a")
+        .await
+        .unwrap());
+    sqlx::query("UPDATE job_locks SET expires_at_ts = unixepoch() + 1 WHERE lock_key = ?1")
+        .bind("model_download:test")
+        .execute(db.pool())
+        .await
+        .unwrap();
+
+    assert!(!db
+        .renew_job_lock("model_download:test", "another-job")
+        .await
+        .unwrap());
+    assert!(db
+        .renew_job_lock("model_download:test", "job-a")
+        .await
+        .unwrap());
+
+    let remaining_seconds: i64 =
+        sqlx::query_scalar("SELECT expires_at_ts - unixepoch() FROM job_locks WHERE lock_key = ?1")
+            .bind("model_download:test")
+            .fetch_one(db.pool())
+            .await
+            .unwrap();
+    assert!(remaining_seconds > 60);
+}
+
+#[tokio::test]
 async fn job_events_round_trip_in_created_order() {
     let db = Db::in_memory().await.unwrap();
     let job_id = "repository-analysis:1";

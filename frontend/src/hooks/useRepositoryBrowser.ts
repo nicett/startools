@@ -29,6 +29,7 @@ export function useRepositoryBrowser({
   tauriRuntime,
 }: UseRepositoryBrowserInput) {
   const [browseInput, setBrowseInput] = useState<RepositoryListInput>(defaultBrowseInput);
+  const [debouncedQuery, setDebouncedQuery] = useState(defaultBrowseInput.query);
   const [browseRepositories, setBrowseRepositories] = useState<RepositoryListItem[]>([]);
   const [browseTotal, setBrowseTotal] = useState(0);
   const [browseReloadVersion, setBrowseReloadVersion] = useState(0);
@@ -38,6 +39,15 @@ export function useRepositoryBrowser({
   const [isDetailOpen, setIsDetailOpen] = useState(false);
   const [isDetailLoading, setIsDetailLoading] = useState(false);
   const [detailErrorMessage, setDetailErrorMessage] = useState<string | null>(null);
+  const languageFilterKey = browseInput.languages.join("\u0000");
+  const topicFilterKey = browseInput.topics.join("\u0000");
+
+  useEffect(() => {
+    const timeoutId = window.setTimeout(() => {
+      setDebouncedQuery(browseInput.query);
+    }, 250);
+    return () => window.clearTimeout(timeoutId);
+  }, [browseInput.query]);
 
   useEffect(() => {
     if (!tauriRuntime) {
@@ -57,7 +67,10 @@ export function useRepositoryBrowser({
 
     void (async () => {
       try {
-        const payload = await listRepositories(browseInput);
+        const payload = await listRepositories({
+          ...browseInput,
+          query: debouncedQuery,
+        });
         if (cancelled) {
           return;
         }
@@ -80,7 +93,20 @@ export function useRepositoryBrowser({
     return () => {
       cancelled = true;
     };
-  }, [browseInput, browseReloadVersion, isBrowseActive, tauriRuntime]);
+  }, [
+    browseInput.analysis_status,
+    browseInput.archived,
+    browseInput.pushed_after,
+    browseInput.sort,
+    browseInput.starred_from,
+    browseInput.starred_to,
+    browseReloadVersion,
+    debouncedQuery,
+    isBrowseActive,
+    languageFilterKey,
+    tauriRuntime,
+    topicFilterKey,
+  ]);
 
   const clearSignedInViewState = useCallback(() => {
     setBrowseRepositories([]);

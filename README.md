@@ -18,7 +18,7 @@ For Chinese documentation, see [README.zh-CN.md](README.zh-CN.md).
 - Background job center with progress, retry, and failure details.
 - Account-scoped local SQLite and vector data.
 - OpenAI, Anthropic, OpenAI-compatible, Ollama, and local FastEmbed support.
-- Windows installer packaging through Tauri.
+- Cross-platform packaging through Tauri: Windows NSIS, macOS DMG, Linux DEB and AppImage.
 
 ## Requirements
 
@@ -83,7 +83,11 @@ Run frontend checks:
 ```powershell
 npm --prefix frontend run test
 npm --prefix frontend run build
+npm --prefix frontend run e2e
 ```
+
+The Chromium workflow test requires a local browser installation. Run
+`npm --prefix frontend exec playwright install chromium` once before the first E2E run.
 
 Run Rust checks:
 
@@ -94,19 +98,22 @@ cargo test --manifest-path src-tauri/Cargo.toml
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for the full local verification workflow.
 
-## Build
+## Packaging
 
-Build the Windows installer:
+Build the package for the current operating system:
 
 ```powershell
 npm run build
 ```
 
-The NSIS installer is generated under:
+Release automation produces these platform artifacts:
 
-```text
-src-tauri/target/release/bundle/nsis/
-```
+- Windows: NSIS installer
+- macOS: DMG disk image
+- Linux: DEB package and AppImage
+
+Packages are written below `src-tauri/target/release/bundle/`. Official Windows and macOS
+artifacts must be signed; see the [release signing guide](docs/release/signing.md).
 
 ## Contributing
 

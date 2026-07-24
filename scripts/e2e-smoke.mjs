@@ -3,8 +3,18 @@ import { join } from "node:path";
 
 const required = [
   ".env.example",
+  ".github/ISSUE_TEMPLATE/bug_report.yml",
+  ".github/ISSUE_TEMPLATE/config.yml",
+  ".github/ISSUE_TEMPLATE/feature_request.yml",
+  ".github/PULL_REQUEST_TEMPLATE.md",
+  ".github/dependabot.yml",
   ".github/workflows/release.yml",
+  "CHANGELOG.md",
+  "CODE_OF_CONDUCT.md",
+  "THIRD_PARTY_NOTICES.md",
+  "deny.toml",
   "docs/release/manual-validation.md",
+  "docs/release/signing.md",
   "docs/security/secret-storage.md",
   "frontend/src/App.tsx",
   "frontend/src/components/AppShell.tsx",
@@ -43,10 +53,47 @@ const defaultCapability = readJson("src-tauri/capabilities/default.json");
 const failures = [];
 
 const releaseWorkflow = readFileSync(join(process.cwd(), ".github/workflows/release.yml"), "utf8");
+const ciWorkflow = readFileSync(join(process.cwd(), ".github/workflows/ci.yml"), "utf8");
+for (const phrase of [
+  "gitleaks/gitleaks-action",
+  "EmbarkStudios/cargo-deny-action",
+  "npm run smoke",
+  "cargo fmt --manifest-path src-tauri/Cargo.toml --check",
+]) {
+  if (!ciWorkflow.includes(phrase)) {
+    failures.push(`CI workflow must include ${phrase}.`);
+  }
+}
 for (const phrase of ["windows-latest", "macos-latest", "ubuntu-latest", "npm run smoke"]) {
   if (!releaseWorkflow.includes(phrase)) {
     failures.push(`Release workflow must mention ${phrase}.`);
   }
+}
+
+for (const phrase of [
+  "verify:",
+  "needs: verify",
+  "publish:",
+  "needs: bundle",
+  "Audit frontend dependencies",
+  "Audit Rust dependencies",
+  "WINDOWS_CERTIFICATE_THUMBPRINT",
+  "APPLE_SIGNING_IDENTITY",
+]) {
+  if (!releaseWorkflow.includes(phrase)) {
+    failures.push(`Release workflow must include the verification gate phrase ${phrase}.`);
+  }
+}
+
+const releasePublisherCount = releaseWorkflow.split("softprops/action-gh-release@v2").length - 1;
+if (releasePublisherCount !== 1) {
+  failures.push("Release workflow must publish GitHub Release assets from exactly one job.");
+}
+
+const publishJobIndex = releaseWorkflow.indexOf("\n  publish:");
+const releasePublisherIndex = releaseWorkflow.indexOf("softprops/action-gh-release@v2");
+if (publishJobIndex === -1 || releasePublisherIndex < publishJobIndex) {
+  failures.push("GitHub Release publishing must run in the dedicated publish job.");
 }
 
 const appSource = readFileSync(join(process.cwd(), "frontend/src/App.tsx"), "utf8");
@@ -119,9 +166,26 @@ for (const phrase of [
   }
 }
 
+const securityPolicy = readFileSync(join(process.cwd(), "SECURITY.md"), "utf8");
+for (const phrase of [
+  "https://github.com/nicett/startools/security/advisories/new",
+  "seven days",
+]) {
+  if (!securityPolicy.includes(phrase)) {
+    failures.push(`Security policy must mention ${phrase}.`);
+  }
+}
+
+const signingDoc = readFileSync(join(process.cwd(), "docs/release/signing.md"), "utf8");
+for (const phrase of ["WINDOWS_CERTIFICATE", "APPLE_CERTIFICATE", "APPLE_API_KEY_P8"]) {
+  if (!signingDoc.includes(phrase)) {
+    failures.push(`Release signing documentation must mention ${phrase}.`);
+  }
+}
+
 if (failures.length > 0) {
-  console.error(`E2E smoke checks failed:\n${failures.join("\n")}`);
+  console.error(`Repository smoke checks failed:\n${failures.join("\n")}`);
   process.exit(1);
 }
 
-console.log("E2E smoke checks passed");
+console.log("Repository smoke checks passed");
