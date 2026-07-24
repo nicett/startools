@@ -325,39 +325,52 @@ async fn whitespace_and_invalid_token_metadata_are_rejected() {
 
 #[tokio::test]
 async fn bearer_token_type_is_accepted_case_insensitively() {
-    let body = r#"{"access_token":"token","token_type":"BeArEr","scope":"read:user"}"#;
+    let body = r#"{"access_token":"token","token_type":"BeArEr","scope":"read:user, user:email"}"#;
     let (client, server) = client_with_response("200 OK", body.to_string()).await;
 
     let result = client.poll_access_token(DEVICE_CODE).await;
     server.await.unwrap();
 
-    assert!(matches!(result, Ok(GitHubDeviceTokenPoll::Authorized(_))));
+    let GitHubDeviceTokenPoll::Authorized(token) = result.unwrap() else {
+        panic!("expected an authorized token response");
+    };
+    assert_eq!(token.token_type, "BeArEr");
+    assert_eq!(token.scope, "read:user, user:email");
 }
 
 #[tokio::test]
-async fn required_success_strings_are_trimmed() {
-    let device_body = r#"{"device_code":" device ","user_code":" ABCD-EFGH ","verification_uri":" https://github.com/login/device ","expires_in":900,"interval":5}"#;
-    let (device_client, device_server) =
-        client_with_response("200 OK", device_body.to_string()).await;
-    let device_result = device_client.request_device_code().await;
-    device_server.await.unwrap();
+async fn surrounding_whitespace_in_required_success_strings_is_rejected() {
+    let malformed_device_codes = [
+        r#"{"device_code":" device ","user_code":"ABCD-EFGH","verification_uri":"https://github.com/login/device","expires_in":900,"interval":5}"#,
+        r#"{"device_code":"device","user_code":" ABCD-EFGH ","verification_uri":"https://github.com/login/device","expires_in":900,"interval":5}"#,
+        r#"{"device_code":"device","user_code":"ABCD-EFGH","verification_uri":" https://github.com/login/device ","expires_in":900,"interval":5}"#,
+    ];
+    for body in malformed_device_codes {
+        let (client, server) = client_with_response("200 OK", body.to_string()).await;
+        let result = client.request_device_code().await;
+        server.await.unwrap();
+        assert_safe_error(
+            result.unwrap_err(),
+            GitHubDeviceFlowErrorKind::MalformedResponse,
+            &[body, DEVICE_CODE, ACCESS_TOKEN],
+        );
+    }
 
-    let device = device_result.unwrap();
-    assert_eq!(device.device_code, "device");
-    assert_eq!(device.user_code, "ABCD-EFGH");
-    assert_eq!(device.verification_uri, "https://github.com/login/device");
-
-    let token_body = r#"{"access_token":" token ","token_type":" BeArEr ","scope":" read:user "}"#;
-    let (token_client, token_server) = client_with_response("200 OK", token_body.to_string()).await;
-    let token_result = token_client.poll_access_token(DEVICE_CODE).await;
-    token_server.await.unwrap();
-
-    let GitHubDeviceTokenPoll::Authorized(token) = token_result.unwrap() else {
-        panic!("expected an authorized token response");
-    };
-    assert_eq!(token.access_token, "token");
-    assert_eq!(token.token_type, "BeArEr");
-    assert_eq!(token.scope, "read:user");
+    let malformed_tokens = [
+        r#"{"access_token":" token ","token_type":"bearer","scope":"read:user"}"#,
+        r#"{"access_token":"token","token_type":" BeArEr ","scope":"read:user"}"#,
+        r#"{"access_token":"token","token_type":"bearer","scope":" read:user "}"#,
+    ];
+    for body in malformed_tokens {
+        let (client, server) = client_with_response("200 OK", body.to_string()).await;
+        let result = client.poll_access_token(DEVICE_CODE).await;
+        server.await.unwrap();
+        assert_safe_error(
+            result.unwrap_err(),
+            GitHubDeviceFlowErrorKind::MalformedResponse,
+            &[body, DEVICE_CODE, ACCESS_TOKEN],
+        );
+    }
 }
 
 #[tokio::test]

@@ -108,23 +108,19 @@ impl GitHubOAuthClient {
         let body = read_success_response(response).await?;
         let wire_response = serde_json::from_slice::<GitHubDeviceCodeWireResponse>(&body)
             .map_err(|_| malformed_response_error())?;
-        let Some(device_code) = trimmed_nonempty(&wire_response.device_code) else {
-            return Err(malformed_response_error());
-        };
-        let Some(user_code) = trimmed_nonempty(&wire_response.user_code) else {
-            return Err(malformed_response_error());
-        };
-        let Some(verification_uri) = trimmed_nonempty(&wire_response.verification_uri) else {
-            return Err(malformed_response_error());
-        };
-        if wire_response.expires_in == 0 || wire_response.interval == 0 {
+        if !is_valid_wire_string(&wire_response.device_code)
+            || !is_valid_wire_string(&wire_response.user_code)
+            || !is_valid_wire_string(&wire_response.verification_uri)
+            || wire_response.expires_in == 0
+            || wire_response.interval == 0
+        {
             return Err(malformed_response_error());
         }
 
         Ok(GitHubDeviceCode {
-            device_code: device_code.to_string(),
-            user_code: user_code.to_string(),
-            verification_uri: verification_uri.to_string(),
+            device_code: wire_response.device_code,
+            user_code: wire_response.user_code,
+            verification_uri: wire_response.verification_uri,
             expires_in: wire_response.expires_in,
             interval: wire_response.interval,
         })
@@ -153,9 +149,9 @@ impl GitHubOAuthClient {
             return map_oauth_error(&error);
         }
 
-        let access_token = trimmed_required(wire_response.access_token)?;
-        let token_type = trimmed_required(wire_response.token_type)?;
-        let scope = trimmed_required(wire_response.scope)?;
+        let access_token = validated_required_wire_string(wire_response.access_token)?;
+        let token_type = validated_required_wire_string(wire_response.token_type)?;
+        let scope = validated_required_wire_string(wire_response.scope)?;
         if !token_type.eq_ignore_ascii_case("bearer") {
             return Err(malformed_response_error());
         }
@@ -252,14 +248,14 @@ fn default_device_poll_interval() -> u64 {
     5
 }
 
-fn trimmed_nonempty(value: &str) -> Option<&str> {
-    let value = value.trim();
-    (!value.is_empty()).then_some(value)
+fn is_valid_wire_string(value: &str) -> bool {
+    !value.is_empty() && value == value.trim()
 }
 
-fn trimmed_required(value: Option<String>) -> Result<String, GitHubDeviceFlowError> {
+fn validated_required_wire_string(value: Option<String>) -> Result<String, GitHubDeviceFlowError> {
     let value = value.ok_or_else(malformed_response_error)?;
-    trimmed_nonempty(&value)
-        .map(ToOwned::to_owned)
-        .ok_or_else(malformed_response_error)
+    if !is_valid_wire_string(&value) {
+        return Err(malformed_response_error());
+    }
+    Ok(value)
 }
