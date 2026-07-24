@@ -12,10 +12,11 @@ use startools_lib::commands::{
     start_model_download_payload_with_installer_and_renew_interval_for_test,
     start_model_download_payload_with_installer_for_test, AiFinderCandidatePayload, AiFinderInput,
     AiFinderPayload, AiFinderReasonGroupPayload, AnalyzeRepositoryPayload, ChatTestPayload,
-    DashboardPayload, JobCenterInput, LocalEmbeddingModelInstallProgressPayload,
-    LocalEmbeddingModelPayload, LocalEmbeddingModelsPayload, RepositoryDetailPayload,
-    RepositoryListInput, RepositoryListItemPayload, RepositoryListPayload, RetryJobItemsInput,
-    SettingsPayload, SyncRequestPayload,
+    DashboardPayload, GitHubAuthorizationState, JobCenterInput,
+    LocalEmbeddingModelInstallProgressPayload, LocalEmbeddingModelPayload,
+    LocalEmbeddingModelsPayload, RepositoryDetailPayload, RepositoryListInput,
+    RepositoryListItemPayload, RepositoryListPayload, RetryJobItemsInput, SettingsPayload,
+    SyncRequestPayload,
 };
 use startools_lib::error::{AppError, AppResult};
 use startools_lib::search::ai_finder::run_ai_finder_payload;
@@ -25,6 +26,7 @@ use startools_lib::storage::search::{
     EmbeddingIndexJobInput, EmbeddingIndexJobStatus, RepoEmbeddingStatusInput,
     RepoEmbeddingStatusKind, VectorIndexStateInput, VectorIndexStatus,
 };
+use startools_lib::storage::secrets::{account_secret_key, secret_key_for, SecretKind};
 use startools_lib::storage::{
     sync_runs::{NewSyncRun, SyncTriggerSource},
     Db, InMemorySecretStore, JobEventInput, JobInput, JobItemInput, JobKind, JobStage, JobStatus,
@@ -84,10 +86,32 @@ fn sample_repository_input(
     }
 }
 
+#[test]
+fn github_authorization_states_serialize_as_snake_case() {
+    assert_eq!(
+        serde_json::to_string(&GitHubAuthorizationState::Disconnected).unwrap(),
+        r#""disconnected""#
+    );
+    assert_eq!(
+        serde_json::to_string(&GitHubAuthorizationState::Connected).unwrap(),
+        r#""connected""#
+    );
+    assert_eq!(
+        serde_json::to_string(&GitHubAuthorizationState::ReauthorizationRequired).unwrap(),
+        r#""reauthorization_required""#
+    );
+}
+
 #[derive(Default)]
 struct DeleteFailSecretStore {
     inner: InMemorySecretStore,
     fail_delete: AtomicBool,
+}
+
+#[derive(Default)]
+struct AccountTokenReadFailSecretStore {
+    inner: InMemorySecretStore,
+    fail_account_token_reads: AtomicBool,
 }
 
 impl SecretStore for DeleteFailSecretStore {
@@ -1455,6 +1479,7 @@ fn empty_settings_payload_serializes_with_all_frontend_keys() {
             "embedding_search",
             "active_embedding_model",
             "active_embedding_provider",
+            "github_authorization_state",
             "github_configured",
             "input_price_per_million",
             "local_embedding_ready",
@@ -1465,6 +1490,7 @@ fn empty_settings_payload_serializes_with_all_frontend_keys() {
         ])
     );
     assert_eq!(json["github_configured"], false);
+    assert_eq!(json["github_authorization_state"], "disconnected");
     assert_eq!(json["chat_provider"], serde_json::Value::Null);
     assert_eq!(json["chat_model"], serde_json::Value::Null);
     assert_eq!(json["chat_api_key_set"], false);
@@ -1501,6 +1527,7 @@ fn empty_settings_payload_serializes_with_all_frontend_keys() {
 fn settings_payload_serializes_ai_status_without_secrets() {
     let payload = SettingsPayload {
         github_configured: true,
+        github_authorization_state: GitHubAuthorizationState::Connected,
         chat_provider: Some("openai-compatible".to_string()),
         chat_model: Some("gpt-4o-mini".to_string()),
         chat_api_key_set: true,
@@ -1590,6 +1617,7 @@ fn settings_payload_serializes_ai_status_without_secrets() {
 fn settings_payload_serializes_desired_and_active_embedding_models() {
     let payload = SettingsPayload {
         github_configured: true,
+        github_authorization_state: GitHubAuthorizationState::Connected,
         chat_provider: None,
         chat_model: None,
         chat_api_key_set: false,
@@ -1663,6 +1691,7 @@ fn settings_payload_serializes_desired_and_active_embedding_models() {
 fn settings_payload_serializes_embedding_search_contract() {
     let payload = startools_lib::commands::SettingsPayload {
         github_configured: true,
+        github_authorization_state: GitHubAuthorizationState::Connected,
         chat_provider: Some("openai-compatible".to_string()),
         chat_model: Some("qwen".to_string()),
         chat_api_key_set: false,
@@ -3082,8 +3111,7 @@ async fn settings_helper_treats_ollama_chat_as_configured_without_api_key() {
 }
 
 #[tokio::test]
-async fn settings_payload_only_reports_github_configured_when_token_and_active_account_are_present()
-{
+async fn settings_payload_reports_github_authorization_state_from_both_persisted_tokens() {
     let db = Db::in_memory().await.unwrap();
     let account_id = db.upsert_account("alpha", "token-alpha").await.unwrap();
 
@@ -3110,6 +3138,10 @@ async fn settings_payload_only_reports_github_configured_when_token_and_active_a
 
     let payload = load_settings_payload(&db).await.unwrap();
     assert!(!payload.github_configured);
+    assert_eq!(
+        payload.github_authorization_state,
+        GitHubAuthorizationState::Disconnected
+    );
 
     db.upsert_settings(SettingsInput {
         github_client_id: None,
@@ -3134,6 +3166,96 @@ async fn settings_payload_only_reports_github_configured_when_token_and_active_a
 
     let payload = load_settings_payload(&db).await.unwrap();
     assert!(payload.github_configured);
+    assert_eq!(
+        payload.github_authorization_state,
+        GitHubAuthorizationState::Connected
+    );
+
+    db.secret_store()
+        .delete_secret(&secret_key_for(None, "github_token"))
+        .unwrap();
+    let payload = load_settings_payload(&db).await.unwrap();
+    assert!(!payload.github_configured);
+    assert_eq!(
+        payload.github_authorization_state,
+        GitHubAuthorizationState::ReauthorizationRequired
+    );
+
+    db.secret_store()
+        .set_secret(&secret_key_for(None, "github_token"), "token-alpha")
+        .unwrap();
+    db.secret_store()
+        .delete_secret(&account_secret_key(account_id, SecretKind::GithubToken))
+        .unwrap();
+    let payload = load_settings_payload(&db).await.unwrap();
+    assert!(!payload.github_configured);
+    assert_eq!(
+        payload.github_authorization_state,
+        GitHubAuthorizationState::ReauthorizationRequired
+    );
+    assert_eq!(db.current_account().await.unwrap().unwrap().id, account_id);
+    assert_eq!(
+        db.get_settings().await.unwrap().unwrap().active_account_id,
+        Some(account_id)
+    );
+}
+
+impl SecretStore for AccountTokenReadFailSecretStore {
+    fn set_secret(&self, key: &str, value: &str) -> AppResult<()> {
+        self.inner.set_secret(key, value)
+    }
+
+    fn get_secret(&self, key: &str) -> AppResult<Option<String>> {
+        if self.fail_account_token_reads.load(Ordering::SeqCst)
+            && key.starts_with("startools:account:")
+            && key.ends_with(":github_token")
+        {
+            return Err(AppError::Storage(
+                "injected account token read failure".to_string(),
+            ));
+        }
+        self.inner.get_secret(key)
+    }
+
+    fn delete_secret(&self, key: &str) -> AppResult<()> {
+        self.inner.delete_secret(key)
+    }
+}
+
+#[tokio::test]
+async fn settings_payload_propagates_account_token_read_errors() {
+    let store = Arc::new(AccountTokenReadFailSecretStore::default());
+    let db = Db::in_memory()
+        .await
+        .unwrap()
+        .with_secret_store(store.clone());
+    let account_id = db.upsert_account("alpha", "token-alpha").await.unwrap();
+    db.upsert_settings(SettingsInput {
+        github_client_id: None,
+        github_client_secret: None,
+        github_token: Some("token-alpha".to_string()),
+        active_account_id: Some(account_id),
+        chat_provider: None,
+        chat_base_url: None,
+        chat_api_key: None,
+        chat_model: None,
+        embedding_provider: None,
+        embedding_base_url: None,
+        embedding_api_key: None,
+        embedding_model: None,
+        active_embedding_provider: None,
+        active_embedding_model: None,
+        input_price_per_million: None,
+        output_price_per_million: None,
+    })
+    .await
+    .unwrap();
+    store.fail_account_token_reads.store(true, Ordering::SeqCst);
+
+    let error = load_settings_payload(&db).await.unwrap_err();
+
+    assert!(matches!(error, AppError::Storage(_)));
+    assert!(!error.to_string().contains("token-alpha"));
 }
 
 #[tokio::test]
@@ -5423,7 +5545,7 @@ async fn purge_deletes_active_account_storage_and_controller_row() {
     assert_eq!(settings.github_token, None);
     assert_eq!(settings.active_account_id, None);
     assert_eq!(settings.github_client_id.as_deref(), Some("Iv1.local"));
-    assert_eq!(settings.github_client_secret.as_deref(), Some("ghs_local"));
+    assert_eq!(settings.github_client_secret, None);
     assert_eq!(settings.chat_provider, None);
     assert_eq!(settings.chat_base_url, None);
     assert_eq!(settings.chat_api_key, None);

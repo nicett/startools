@@ -18,7 +18,6 @@ pub trait SecretStore: Send + Sync {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SecretKind {
-    GithubClientSecret,
     GithubToken,
     ChatApiKey,
     EmbeddingApiKey,
@@ -27,7 +26,6 @@ pub enum SecretKind {
 impl SecretKind {
     pub fn as_str(self) -> &'static str {
         match self {
-            Self::GithubClientSecret => "github_client_secret",
             Self::GithubToken => "github_token",
             Self::ChatApiKey => "chat_api_key",
             Self::EmbeddingApiKey => "embedding_api_key",

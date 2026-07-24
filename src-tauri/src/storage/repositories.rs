@@ -6,6 +6,7 @@ use crate::{
 
 use std::{
     collections::{BTreeSet, HashMap, HashSet},
+    fmt,
     path::{Path, PathBuf},
 };
 
@@ -59,6 +60,21 @@ pub struct AccountRow {
     pub github_user_id: i64,
     pub github_login: String,
     pub last_synced_at_ts: Option<i64>,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub struct GitHubSessionSnapshot {
+    pub active_account_id: Option<i64>,
+    pub controller_token: Option<String>,
+}
+
+impl fmt::Debug for GitHubSessionSnapshot {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("GitHubSessionSnapshot")
+            .field("active_account_id", &self.active_account_id)
+            .field("controller_token", &"<redacted>")
+            .finish()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -234,6 +250,128 @@ struct RepositorySyncSnapshotRow {
 }
 
 impl Db {
+    pub async fn github_session_snapshot(
+        &self,
+        secret_store: &dyn super::SecretStore,
+    ) -> AppResult<GitHubSessionSnapshot> {
+        let active_account_id = sqlx::query_scalar::<_, Option<i64>>(
+            "SELECT active_account_id FROM app_settings WHERE id = 1",
+        )
+        .fetch_optional(self.pool())
+        .await
+        .map_err(|_| AppError::Storage("load GitHub session state failed".to_string()))?
+        .flatten();
+        let controller_token = secret_store
+            .get_secret(&secret_key_for(None, "github_token"))
+            .map_err(|_| AppError::Storage("load GitHub session secret failed".to_string()))?;
+
+        Ok(GitHubSessionSnapshot {
+            active_account_id,
+            controller_token,
+        })
+    }
+
+    pub async fn activate_github_session(
+        &self,
+        account_id: i64,
+        token: &str,
+        secret_store: &dyn super::SecretStore,
+    ) -> AppResult<GitHubSessionSnapshot> {
+        let snapshot = self.github_session_snapshot(secret_store).await?;
+        let key = secret_key_for(None, "github_token");
+        if secret_store.set_secret(&key, token).is_err() {
+            let restore_failed =
+                restore_account_secret(secret_store, &key, snapshot.controller_token.clone())
+                    .is_err();
+            return Err(github_session_persistence_error(
+                "store GitHub session secret failed",
+                false,
+                restore_failed,
+            ));
+        }
+        match secret_store.get_secret(&key) {
+            Ok(Some(stored_token)) if stored_token == token => {}
+            _ => {
+                let restore_failed =
+                    restore_account_secret(secret_store, &key, snapshot.controller_token.clone())
+                        .is_err();
+                return Err(github_session_persistence_error(
+                    "GitHub session secret read-back verification failed",
+                    false,
+                    restore_failed,
+                ));
+            }
+        }
+
+        let mut transaction = match self.pool().begin().await {
+            Ok(transaction) => transaction,
+            Err(_) => {
+                let restore_failed =
+                    restore_account_secret(secret_store, &key, snapshot.controller_token.clone())
+                        .is_err();
+                return Err(github_session_persistence_error(
+                    "begin GitHub session transaction failed",
+                    false,
+                    restore_failed,
+                ));
+            }
+        };
+        let update_result = sqlx::query(
+            r#"INSERT INTO app_settings (id, active_account_id)
+            VALUES (1, ?1)
+            ON CONFLICT(id) DO UPDATE SET active_account_id = excluded.active_account_id"#,
+        )
+        .bind(account_id)
+        .execute(transaction.as_mut())
+        .await;
+        if update_result.is_err() {
+            let rollback_failed = transaction.rollback().await.is_err();
+            let restore_failed =
+                restore_account_secret(secret_store, &key, snapshot.controller_token.clone())
+                    .is_err();
+            return Err(github_session_persistence_error(
+                "update active GitHub account failed",
+                rollback_failed,
+                restore_failed,
+            ));
+        }
+        if transaction.commit().await.is_err() {
+            let restore_failed =
+                restore_account_secret(secret_store, &key, snapshot.controller_token.clone())
+                    .is_err();
+            return Err(github_session_persistence_error(
+                "commit GitHub session transaction failed",
+                false,
+                restore_failed,
+            ));
+        }
+        Ok(snapshot)
+    }
+
+    pub async fn restore_github_session(
+        &self,
+        snapshot: GitHubSessionSnapshot,
+        secret_store: &dyn super::SecretStore,
+    ) -> AppResult<()> {
+        let sql_failed = set_active_account_id(self, snapshot.active_account_id)
+            .await
+            .is_err();
+        let secret_failed = restore_account_secret(
+            secret_store,
+            &secret_key_for(None, "github_token"),
+            snapshot.controller_token,
+        )
+        .is_err();
+        if sql_failed || secret_failed {
+            return Err(github_session_persistence_error(
+                "restore GitHub session failed",
+                sql_failed,
+                secret_failed,
+            ));
+        }
+        Ok(())
+    }
+
     pub async fn clear_github_session(&self) -> AppResult<()> {
         sqlx::query(
             r#"UPDATE app_settings
@@ -347,17 +485,47 @@ impl Db {
         };
         let secret_key = account_token_secret_key(account_id);
         let previous_secret = self.secret_store().get_secret(&secret_key)?;
-        self.store_account_github_token(account_id, github_token)?;
+        if self
+            .store_account_github_token(account_id, github_token)
+            .is_err()
+        {
+            let rollback_failed = transaction.rollback().await.is_err();
+            let restore_failed =
+                restore_account_secret(self.secret_store().as_ref(), &secret_key, previous_secret)
+                    .is_err();
+            return Err(account_token_persistence_error(
+                "store account GitHub token failed",
+                rollback_failed,
+                restore_failed,
+            ));
+        }
+
+        let read_back_verified = matches!(
+            self.secret_store().get_secret(&secret_key),
+            Ok(Some(ref stored_token)) if stored_token == github_token
+        );
+        if !read_back_verified {
+            let rollback_failed = transaction.rollback().await.is_err();
+            let restore_failed =
+                restore_account_secret(self.secret_store().as_ref(), &secret_key, previous_secret)
+                    .is_err();
+            return Err(account_token_persistence_error(
+                "account token read-back verification failed",
+                rollback_failed,
+                restore_failed,
+            ));
+        }
 
         if let Err(error) = transaction.commit().await {
-            let commit_error =
-                AppError::Storage(format!("commit account identity transaction: {error}"));
-            return match restore_account_secret(self.secret_store().as_ref(), &secret_key, previous_secret) {
-                Ok(()) => Err(commit_error),
-                Err(rollback_error) => Err(AppError::Storage(format!(
-                    "{commit_error}; restoring previous account secret also failed: {rollback_error}"
-                ))),
-            };
+            let _ = error;
+            let restore_failed =
+                restore_account_secret(self.secret_store().as_ref(), &secret_key, previous_secret)
+                    .is_err();
+            return Err(account_token_persistence_error(
+                "account identity commit failed",
+                false,
+                restore_failed,
+            ));
         }
 
         Ok(account_id)
@@ -1992,6 +2160,19 @@ fn account_token_secret_key(account_id: i64) -> String {
     account_secret_key(account_id, SecretKind::GithubToken)
 }
 
+async fn set_active_account_id(db: &Db, active_account_id: Option<i64>) -> AppResult<()> {
+    sqlx::query(
+        r#"INSERT INTO app_settings (id, active_account_id)
+        VALUES (1, ?1)
+        ON CONFLICT(id) DO UPDATE SET active_account_id = excluded.active_account_id"#,
+    )
+    .bind(active_account_id)
+    .execute(db.pool())
+    .await
+    .map_err(|_| AppError::Storage("update active GitHub account failed".to_string()))?;
+    Ok(())
+}
+
 fn restore_account_secret(
     secret_store: &dyn super::SecretStore,
     key: &str,
@@ -2001,6 +2182,36 @@ fn restore_account_secret(
         Some(value) => secret_store.set_secret(key, &value),
         None => secret_store.delete_secret(key),
     }
+}
+
+fn account_token_persistence_error(
+    operation: &str,
+    rollback_failed: bool,
+    restore_failed: bool,
+) -> AppError {
+    let mut message = operation.to_string();
+    if rollback_failed {
+        message.push_str("; SQL rollback also failed");
+    }
+    if restore_failed {
+        message.push_str("; restoring the previous account secret also failed");
+    }
+    AppError::Storage(message)
+}
+
+fn github_session_persistence_error(
+    operation: &str,
+    rollback_failed: bool,
+    restore_failed: bool,
+) -> AppError {
+    let mut message = operation.to_string();
+    if rollback_failed {
+        message.push_str("; restoring the previous active account also failed");
+    }
+    if restore_failed {
+        message.push_str("; restoring the previous controller secret also failed");
+    }
+    AppError::Storage(message)
 }
 
 fn restore_account_secrets_after_error(

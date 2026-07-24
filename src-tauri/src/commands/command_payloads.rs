@@ -17,9 +17,18 @@ pub struct DashboardPayload {
     pub last_synced_at_ts: Option<i64>,
 }
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum GitHubAuthorizationState {
+    Disconnected,
+    Connected,
+    ReauthorizationRequired,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SettingsPayload {
     pub github_configured: bool,
+    pub github_authorization_state: GitHubAuthorizationState,
     pub chat_provider: Option<String>,
     pub chat_model: Option<String>,
     pub chat_api_key_set: bool,
@@ -43,14 +52,6 @@ pub struct SettingsPayload {
 
 #[derive(Clone, Default, Deserialize)]
 pub struct SettingsPatchInput {
-    #[serde(default, deserialize_with = "deserialize_optional_patch")]
-    pub github_client_id: Option<Option<String>>,
-    #[serde(default, deserialize_with = "deserialize_optional_patch")]
-    pub github_client_secret: Option<Option<String>>,
-    #[serde(default, deserialize_with = "deserialize_optional_patch")]
-    pub github_token: Option<Option<String>>,
-    #[serde(default, deserialize_with = "deserialize_optional_patch")]
-    pub active_account_id: Option<Option<i64>>,
     #[serde(default, deserialize_with = "deserialize_optional_patch")]
     pub chat_provider: Option<Option<String>>,
     #[serde(default, deserialize_with = "deserialize_optional_patch")]
@@ -357,6 +358,7 @@ impl SettingsPayload {
     pub fn empty() -> Self {
         Self {
             github_configured: false,
+            github_authorization_state: GitHubAuthorizationState::Disconnected,
             chat_provider: None,
             chat_model: None,
             chat_api_key_set: false,

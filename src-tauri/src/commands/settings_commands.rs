@@ -41,11 +41,11 @@ pub(super) async fn load_settings_payload_for_state(
         settings,
         storage_usage,
         Some(local_embedding_data_dir.as_path()),
+        &state.controller_db,
         mounted.as_ref().map(|account| &account.db),
     )
     .await
 }
-
 pub async fn start_embedding_index_build_job_payload_for_state(
     state: &AppState,
 ) -> AppResult<JobStartPayload> {
@@ -162,6 +162,7 @@ async fn save_merged_settings_payload_for_state(
         settings,
         storage_usage,
         Some(local_embedding_data_dir.as_path()),
+        &state.controller_db,
         mounted.as_ref().map(|account| &account.db),
     )
     .await
@@ -216,26 +217,8 @@ pub async fn save_settings_payload_with_storage_paths_and_local_embedding_data_d
         settings,
         storage_usage,
         Some(local_embedding_data_dir),
+        db,
         Some(db),
     )
     .await
-}
-
-// Task 5 complete_github_login will consume this helper.
-#[allow(dead_code)]
-pub(super) async fn persist_settings_patch(
-    state: &AppState,
-    patch: SettingsInput,
-) -> AppResult<()> {
-    let merged = normalize_settings_for_persist(merge_settings(
-        state
-            .controller_db
-            .get_settings_with_secrets(state.secret_store.as_ref())
-            .await?,
-        patch,
-    ));
-    state
-        .controller_db
-        .upsert_settings_with_secrets(merged, state.secret_store.as_ref())
-        .await
 }

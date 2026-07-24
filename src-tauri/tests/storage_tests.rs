@@ -5,7 +5,9 @@ use sqlx::{
     Row,
 };
 use startools_lib::storage::repositories::RepositoryListInput;
-use startools_lib::storage::secrets::{account_secret_key, controller_secret_key, SecretKind};
+use startools_lib::storage::secrets::{
+    account_secret_key, controller_secret_key, secret_key_for, SecretKind,
+};
 use startools_lib::storage::{AppSettings, Db, RepositoryInput, SettingsInput, UsageInput};
 
 fn remove_sqlite_file_set(path: &std::path::Path) {
@@ -105,7 +107,7 @@ async fn file_database_uses_wal_and_long_busy_timeout() {
 }
 
 #[tokio::test]
-async fn settings_round_trip_stores_local_plaintext_credentials() {
+async fn settings_round_trip_ignores_retired_github_client_secret() {
     let db = Db::in_memory().await.unwrap();
     db.upsert_settings(SettingsInput {
         github_client_id: Some("Iv1.local".to_string()),
@@ -130,7 +132,7 @@ async fn settings_round_trip_stores_local_plaintext_credentials() {
 
     let settings = db.get_settings().await.unwrap().unwrap();
     assert_eq!(settings.github_client_id.as_deref(), Some("Iv1.local"));
-    assert_eq!(settings.github_client_secret.as_deref(), Some("ghs_local"));
+    assert_eq!(settings.github_client_secret, None);
     assert_eq!(settings.github_token.as_deref(), Some("gho_local"));
     assert_eq!(settings.chat_model.as_deref(), Some("gpt-test"));
     assert_eq!(
@@ -140,6 +142,18 @@ async fn settings_round_trip_stores_local_plaintext_credentials() {
     assert_eq!(
         settings.active_embedding_model.as_deref(),
         Some("text-embedding-active")
+    );
+    let sqlite_client_secret: Option<String> =
+        sqlx::query_scalar("SELECT github_client_secret FROM app_settings WHERE id = 1")
+            .fetch_one(db.pool())
+            .await
+            .unwrap();
+    assert_eq!(sqlite_client_secret, None);
+    assert_eq!(
+        db.secret_store()
+            .get(&secret_key_for(None, "github_client_secret"))
+            .unwrap(),
+        None
     );
 
     db.set_active_embedding_model("local-fastembed", "intfloat/multilingual-e5-base")
@@ -190,7 +204,7 @@ fn secret_store_keys_are_scoped_by_account_and_kind() {
 }
 
 #[tokio::test]
-async fn settings_secret_migration_clears_sqlite_plaintext_and_hydrates_returned_settings() {
+async fn settings_secret_migration_clears_retired_client_secret_without_migrating_it() {
     let db = Db::in_memory().await.unwrap();
     sqlx::query(
         r#"INSERT INTO app_settings (
@@ -203,7 +217,7 @@ async fn settings_secret_migration_clears_sqlite_plaintext_and_hydrates_returned
 
     let settings = db.get_settings().await.unwrap().unwrap();
 
-    assert_eq!(settings.github_client_secret.as_deref(), Some("ghs_plain"));
+    assert_eq!(settings.github_client_secret, None);
     assert_eq!(settings.github_token.as_deref(), Some("gho_plain"));
     assert_eq!(settings.chat_api_key.as_deref(), Some("sk_plain"));
     assert_eq!(settings.embedding_api_key.as_deref(), Some("emb_plain"));
@@ -220,10 +234,9 @@ async fn settings_secret_migration_clears_sqlite_plaintext_and_hydrates_returned
     let store = db.secret_store();
     assert_eq!(
         store
-            .get(&controller_secret_key(SecretKind::GithubClientSecret))
-            .unwrap()
-            .as_deref(),
-        Some("ghs_plain")
+            .get(&secret_key_for(None, "github_client_secret"))
+            .unwrap(),
+        None
     );
     assert_eq!(
         store

@@ -64,13 +64,10 @@ pub(super) fn merge_settings_patch(
     let existing = existing.unwrap_or_else(empty_app_settings);
 
     SettingsInput {
-        github_client_id: patch_value(patch.github_client_id, existing.github_client_id),
-        github_client_secret: patch_value(
-            patch.github_client_secret,
-            existing.github_client_secret,
-        ),
-        github_token: patch_value(patch.github_token, existing.github_token),
-        active_account_id: patch_value(patch.active_account_id, existing.active_account_id),
+        github_client_id: existing.github_client_id,
+        github_client_secret: None,
+        github_token: existing.github_token,
+        active_account_id: existing.active_account_id,
         chat_provider: patch_value(patch.chat_provider, existing.chat_provider),
         chat_base_url: patch_value(patch.chat_base_url, existing.chat_base_url),
         chat_api_key: patch_value(patch.chat_api_key, existing.chat_api_key),

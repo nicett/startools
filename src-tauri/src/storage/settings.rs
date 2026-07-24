@@ -122,10 +122,6 @@ impl Db {
         secret_key: fn(&str) -> String,
     ) -> AppResult<()> {
         let secret_updates = [
-            (
-                secret_key("github_client_secret"),
-                input.github_client_secret.as_deref(),
-            ),
             (secret_key("github_token"), input.github_token.as_deref()),
             (secret_key("chat_api_key"), input.chat_api_key.as_deref()),
             (
@@ -279,7 +275,7 @@ impl Db {
 
         let mut settings = AppSettings {
             github_client_id,
-            github_client_secret,
+            github_client_secret: None,
             github_token,
             active_account_id,
             chat_provider,
@@ -296,11 +292,6 @@ impl Db {
             output_price_per_million,
         };
 
-        migrate_and_hydrate_secret(
-            secret_store,
-            &secret_key("github_client_secret"),
-            &mut settings.github_client_secret,
-        )?;
         migrate_and_hydrate_secret(
             secret_store,
             &secret_key("github_token"),

@@ -273,6 +273,50 @@ fn github_client_id_trims_embedded_override() {
 }
 
 #[test]
+fn settings_patch_ignores_removed_github_authorization_fields() {
+    let patch: SettingsPatchInput = serde_json::from_str(
+        r#"{
+            "github_client_id":"replacement-client-id",
+            "github_client_secret":"replacement-client-value",
+            "github_token":"replacement-controller-value",
+            "active_account_id":99,
+            "chat_model":"updated-model"
+        }"#,
+    )
+    .unwrap();
+    let merged = merge_settings_patch(
+        Some(AppSettings {
+            github_client_id: Some("legacy-client-id".to_string()),
+            github_client_secret: Some("legacy-client-value".to_string()),
+            github_token: Some("persisted-controller-value".to_string()),
+            active_account_id: Some(7),
+            chat_provider: Some("provider".to_string()),
+            chat_base_url: None,
+            chat_api_key: None,
+            chat_model: Some("previous-model".to_string()),
+            embedding_provider: None,
+            embedding_base_url: None,
+            embedding_api_key: None,
+            embedding_model: None,
+            active_embedding_provider: None,
+            active_embedding_model: None,
+            input_price_per_million: None,
+            output_price_per_million: None,
+        }),
+        patch,
+    );
+
+    assert_eq!(merged.github_client_id.as_deref(), Some("legacy-client-id"));
+    assert_eq!(merged.github_client_secret, None);
+    assert_eq!(
+        merged.github_token.as_deref(),
+        Some("persisted-controller-value")
+    );
+    assert_eq!(merged.active_account_id, Some(7));
+    assert_eq!(merged.chat_model.as_deref(), Some("updated-model"));
+}
+
+#[test]
 fn github_client_id_defaults_to_official_id() {
     assert_eq!(resolve_github_client_id(None), OFFICIAL_GITHUB_CLIENT_ID);
     assert_eq!(
