@@ -62,3 +62,56 @@ pub struct GitHubAccessToken {
     pub token_type: String,
     pub scope: String,
 }
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct GitHubDeviceCode {
+    pub device_code: String,
+    pub user_code: String,
+    pub verification_uri: String,
+    pub expires_in: u64,
+    #[serde(default = "default_device_poll_interval")]
+    pub interval: u64,
+}
+
+fn default_device_poll_interval() -> u64 {
+    5
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum GitHubDeviceTokenPoll {
+    Pending,
+    SlowDown,
+    Authorized(GitHubAccessToken),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GitHubDeviceFlowErrorKind {
+    Expired,
+    AccessDenied,
+    DeviceFlowDisabled,
+    InvalidClient,
+    Transport,
+    Http,
+    ResponseTooLarge,
+    MalformedResponse,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GitHubDeviceFlowError {
+    kind: GitHubDeviceFlowErrorKind,
+    safe_message: &'static str,
+}
+
+impl GitHubDeviceFlowError {
+    pub(crate) fn new(kind: GitHubDeviceFlowErrorKind, safe_message: &'static str) -> Self {
+        Self { kind, safe_message }
+    }
+
+    pub fn kind(&self) -> GitHubDeviceFlowErrorKind {
+        self.kind
+    }
+
+    pub fn safe_message(&self) -> &'static str {
+        self.safe_message
+    }
+}

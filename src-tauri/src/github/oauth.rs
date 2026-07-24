@@ -1,127 +1,179 @@
-use base64::Engine;
 use reqwest::header::ACCEPT;
-use sha2::{Digest, Sha256};
+use serde::Deserialize;
 use url::Url;
-use uuid::Uuid;
 
-use crate::{
-    error::{AppError, AppResult},
-    http_client::{build_bounded_http_client, DEFAULT_CONNECT_TIMEOUT, OAUTH_REQUEST_TIMEOUT},
+use crate::http_client::{
+    build_bounded_http_client, DEFAULT_CONNECT_TIMEOUT, OAUTH_REQUEST_TIMEOUT,
 };
 
-use super::GitHubAccessToken;
+use super::{
+    GitHubAccessToken, GitHubDeviceCode, GitHubDeviceFlowError, GitHubDeviceFlowErrorKind,
+    GitHubDeviceTokenPoll,
+};
 
-const DEFAULT_AUTHORIZE_URL: &str = "https://github.com/login/oauth/authorize";
+const DEFAULT_DEVICE_CODE_URL: &str = "https://github.com/login/device/code";
 const DEFAULT_ACCESS_TOKEN_URL: &str = "https://github.com/login/oauth/access_token";
+const MAX_OAUTH_RESPONSE_BYTES: usize = 64 * 1024;
+
+const TRANSPORT_MESSAGE: &str = "Could not connect to GitHub";
+const HTTP_MESSAGE: &str = "GitHub returned an unsuccessful response";
+const RESPONSE_TOO_LARGE_MESSAGE: &str = "GitHub returned an oversized response";
+const MALFORMED_RESPONSE_MESSAGE: &str = "GitHub returned an invalid response";
 
 #[derive(Debug, Clone)]
 pub struct GitHubOAuthClient {
     client_id: String,
-    client_secret: String,
-    redirect_uri: String,
-    authorize_url: Url,
+    device_code_url: Url,
     access_token_url: Url,
     http: reqwest::Client,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct GitHubLoginSession {
-    pub state: String,
-    pub code_verifier: String,
-    pub code_challenge: String,
+#[derive(Debug, Deserialize)]
+#[serde(untagged)]
+enum GitHubDeviceTokenWireResponse {
+    Error { error: String },
+    Success(GitHubAccessToken),
 }
 
 impl GitHubOAuthClient {
-    pub fn new(client_id: String, client_secret: String, redirect_uri: String) -> Self {
-        Self {
+    pub fn new(client_id: String) -> Self {
+        Self::with_endpoint_urls(
             client_id,
-            client_secret,
-            redirect_uri,
-            authorize_url: Url::parse(DEFAULT_AUTHORIZE_URL)
-                .expect("default GitHub authorize URL is valid"),
-            access_token_url: Url::parse(DEFAULT_ACCESS_TOKEN_URL)
-                .expect("default GitHub access token URL is valid"),
-            http: oauth_http_client(),
-        }
+            Url::parse(DEFAULT_DEVICE_CODE_URL).expect("default GitHub device-code URL is valid"),
+            Url::parse(DEFAULT_ACCESS_TOKEN_URL).expect("default GitHub access-token URL is valid"),
+        )
     }
 
     #[doc(hidden)]
     pub fn with_endpoint_urls(
         client_id: String,
-        client_secret: String,
-        redirect_uri: String,
-        authorize_url: Url,
+        device_code_url: Url,
         access_token_url: Url,
     ) -> Self {
         Self {
             client_id,
-            client_secret,
-            redirect_uri,
-            authorize_url,
+            device_code_url,
             access_token_url,
             http: oauth_http_client(),
         }
     }
 
-    pub fn authorize_url(&self, state: &str, code_challenge: &str) -> AppResult<Url> {
-        let mut url = self.authorize_url.clone();
-        url.query_pairs_mut()
-            .append_pair("client_id", &self.client_id)
-            .append_pair("redirect_uri", &self.redirect_uri)
-            .append_pair("scope", "read:user user:email")
-            .append_pair("state", state)
-            .append_pair("code_challenge", code_challenge)
-            .append_pair("code_challenge_method", "S256");
-        Ok(url)
+    pub fn device_code_request(&self) -> Result<reqwest::Request, GitHubDeviceFlowError> {
+        self.http
+            .post(self.device_code_url.clone())
+            .header(ACCEPT, "application/json")
+            .form(&[
+                ("client_id", self.client_id.as_str()),
+                ("scope", "read:user user:email"),
+            ])
+            .build()
+            .map_err(|_| transport_error())
     }
 
-    pub fn exchange_request(&self, code: &str, code_verifier: &str) -> AppResult<reqwest::Request> {
+    pub fn token_poll_request(
+        &self,
+        device_code: &str,
+    ) -> Result<reqwest::Request, GitHubDeviceFlowError> {
         self.http
             .post(self.access_token_url.clone())
             .header(ACCEPT, "application/json")
             .form(&[
                 ("client_id", self.client_id.as_str()),
-                ("client_secret", self.client_secret.as_str()),
-                ("code", code),
-                ("redirect_uri", self.redirect_uri.as_str()),
-                ("code_verifier", code_verifier),
+                ("device_code", device_code),
+                ("grant_type", "urn:ietf:params:oauth:grant-type:device_code"),
             ])
             .build()
-            .map_err(|err| AppError::GitHub(err.to_string()))
+            .map_err(|_| transport_error())
     }
 
-    pub async fn exchange_code(
-        &self,
-        code: &str,
-        code_verifier: &str,
-    ) -> AppResult<GitHubAccessToken> {
-        let request = self.exchange_request(code, code_verifier)?;
+    pub async fn request_device_code(&self) -> Result<GitHubDeviceCode, GitHubDeviceFlowError> {
         let response = self
             .http
-            .execute(request)
+            .execute(self.device_code_request()?)
             .await
-            .map_err(|err| AppError::GitHub(err.to_string()))?;
-        let status = response.status();
+            .map_err(|_| transport_error())?;
+        let body = read_success_response(response).await?;
+        let device_code = serde_json::from_slice::<GitHubDeviceCode>(&body)
+            .map_err(|_| malformed_response_error())?;
 
-        if !status.is_success() {
-            let body = response
-                .text()
-                .await
-                .map_err(|err| AppError::GitHub(err.to_string()))?;
-            let message = redact_secret(&body, &self.client_secret);
-            return Err(AppError::GitHub(format!(
-                "GitHub OAuth token exchange failed with status {status}: {message}"
-            )));
+        if device_code.device_code.is_empty()
+            || device_code.user_code.is_empty()
+            || device_code.verification_uri.is_empty()
+            || device_code.expires_in == 0
+        {
+            return Err(malformed_response_error());
         }
 
-        response
-            .json::<GitHubAccessToken>()
-            .await
-            .map_err(|err| AppError::GitHub(err.to_string()))
+        Ok(device_code)
     }
 
-    pub fn redirect_uri(&self) -> &str {
-        &self.redirect_uri
+    pub async fn poll_access_token(
+        &self,
+        device_code: &str,
+    ) -> Result<GitHubDeviceTokenPoll, GitHubDeviceFlowError> {
+        let response = self
+            .http
+            .execute(self.token_poll_request(device_code)?)
+            .await
+            .map_err(|_| transport_error())?;
+        let body = read_success_response(response).await?;
+        let wire_response = serde_json::from_slice::<GitHubDeviceTokenWireResponse>(&body)
+            .map_err(|_| malformed_response_error())?;
+
+        match wire_response {
+            GitHubDeviceTokenWireResponse::Success(token) if !token.access_token.is_empty() => {
+                Ok(GitHubDeviceTokenPoll::Authorized(token))
+            }
+            GitHubDeviceTokenWireResponse::Success(_) => Err(malformed_response_error()),
+            GitHubDeviceTokenWireResponse::Error { error } => map_oauth_error(&error),
+        }
+    }
+}
+
+async fn read_success_response(
+    mut response: reqwest::Response,
+) -> Result<Vec<u8>, GitHubDeviceFlowError> {
+    if !response.status().is_success() {
+        return Err(GitHubDeviceFlowError::new(
+            GitHubDeviceFlowErrorKind::Http,
+            HTTP_MESSAGE,
+        ));
+    }
+
+    let mut body = Vec::new();
+    while let Some(chunk) = response.chunk().await.map_err(|_| transport_error())? {
+        if chunk.len() > MAX_OAUTH_RESPONSE_BYTES.saturating_sub(body.len()) {
+            return Err(GitHubDeviceFlowError::new(
+                GitHubDeviceFlowErrorKind::ResponseTooLarge,
+                RESPONSE_TOO_LARGE_MESSAGE,
+            ));
+        }
+        body.extend_from_slice(&chunk);
+    }
+    Ok(body)
+}
+
+fn map_oauth_error(error: &str) -> Result<GitHubDeviceTokenPoll, GitHubDeviceFlowError> {
+    match error {
+        "authorization_pending" => Ok(GitHubDeviceTokenPoll::Pending),
+        "slow_down" => Ok(GitHubDeviceTokenPoll::SlowDown),
+        "expired_token" => Err(GitHubDeviceFlowError::new(
+            GitHubDeviceFlowErrorKind::Expired,
+            "GitHub device authorization expired",
+        )),
+        "access_denied" => Err(GitHubDeviceFlowError::new(
+            GitHubDeviceFlowErrorKind::AccessDenied,
+            "GitHub device authorization was denied",
+        )),
+        "device_flow_disabled" => Err(GitHubDeviceFlowError::new(
+            GitHubDeviceFlowErrorKind::DeviceFlowDisabled,
+            "GitHub Device Flow is disabled for this OAuth application",
+        )),
+        "incorrect_client_credentials" => Err(GitHubDeviceFlowError::new(
+            GitHubDeviceFlowErrorKind::InvalidClient,
+            "GitHub OAuth client ID is invalid",
+        )),
+        _ => Err(malformed_response_error()),
     }
 }
 
@@ -130,27 +182,13 @@ fn oauth_http_client() -> reqwest::Client {
         .expect("bounded GitHub OAuth HTTP client configuration is valid")
 }
 
-pub fn create_login_session() -> GitHubLoginSession {
-    let state = Uuid::new_v4().simple().to_string();
-    let code_verifier = format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
-    let code_challenge = pkce_code_challenge(&code_verifier);
-
-    GitHubLoginSession {
-        state,
-        code_verifier,
-        code_challenge,
-    }
+fn transport_error() -> GitHubDeviceFlowError {
+    GitHubDeviceFlowError::new(GitHubDeviceFlowErrorKind::Transport, TRANSPORT_MESSAGE)
 }
 
-pub fn pkce_code_challenge(code_verifier: &str) -> String {
-    let digest = Sha256::digest(code_verifier.as_bytes());
-    base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(digest)
-}
-
-fn redact_secret(message: &str, client_secret: &str) -> String {
-    if client_secret.is_empty() {
-        return message.to_string();
-    }
-
-    message.replace(client_secret, "<redacted>")
+fn malformed_response_error() -> GitHubDeviceFlowError {
+    GitHubDeviceFlowError::new(
+        GitHubDeviceFlowErrorKind::MalformedResponse,
+        MALFORMED_RESPONSE_MESSAGE,
+    )
 }
