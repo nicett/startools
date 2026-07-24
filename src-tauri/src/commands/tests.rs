@@ -1,6 +1,6 @@
 use super::external_url::validate_external_url;
 use super::oauth_callback::{callback_locale, github_callback_html, github_callback_url_for_port};
-use super::oauth_config::{resolve_github_oauth_credentials, EmbeddedGitHubOAuthConfig};
+use super::oauth_config::{resolve_github_client_id, OFFICIAL_GITHUB_CLIENT_ID};
 use super::settings_commands::load_settings_payload_for_state;
 use super::settings_merge::{merge_settings, merge_settings_patch, non_empty};
 use super::settings_payload::load_settings_payload;
@@ -266,68 +266,19 @@ fn non_empty_trims_whitespace() {
 }
 
 #[test]
-fn embedded_oauth_config_overrides_stored_credentials() {
-    let resolved = resolve_github_oauth_credentials(
-        Some(AppSettings {
-            github_client_id: Some("Iv1.local".to_string()),
-            github_client_secret: Some("ghs_local".to_string()),
-            github_token: None,
-            active_account_id: None,
-            chat_provider: None,
-            chat_base_url: None,
-            chat_api_key: None,
-            chat_model: None,
-            embedding_provider: None,
-            embedding_base_url: None,
-            embedding_api_key: None,
-            embedding_model: None,
-            active_embedding_provider: None,
-            active_embedding_model: None,
-            input_price_per_million: None,
-            output_price_per_million: None,
-        }),
-        EmbeddedGitHubOAuthConfig {
-            client_id: Some("Iv1.embedded"),
-            client_secret: Some("ghs_embedded"),
-        },
-    );
-
+fn github_client_id_trims_embedded_override() {
     assert_eq!(
-        resolved,
-        Some(("Iv1.embedded".to_string(), "ghs_embedded".to_string()))
+        resolve_github_client_id(Some("  fork-client  ")),
+        "fork-client"
     );
 }
 
 #[test]
-fn stored_oauth_credentials_remain_fallback_when_embedded_values_are_missing() {
-    let resolved = resolve_github_oauth_credentials(
-        Some(AppSettings {
-            github_client_id: Some("Iv1.local".to_string()),
-            github_client_secret: Some("ghs_local".to_string()),
-            github_token: None,
-            active_account_id: None,
-            chat_provider: None,
-            chat_base_url: None,
-            chat_api_key: None,
-            chat_model: None,
-            embedding_provider: None,
-            embedding_base_url: None,
-            embedding_api_key: None,
-            embedding_model: None,
-            active_embedding_provider: None,
-            active_embedding_model: None,
-            input_price_per_million: None,
-            output_price_per_million: None,
-        }),
-        EmbeddedGitHubOAuthConfig {
-            client_id: None,
-            client_secret: None,
-        },
-    );
-
+fn github_client_id_defaults_to_official_id() {
+    assert_eq!(resolve_github_client_id(None), OFFICIAL_GITHUB_CLIENT_ID);
     assert_eq!(
-        resolved,
-        Some(("Iv1.local".to_string(), "ghs_local".to_string()))
+        resolve_github_client_id(Some("   ")),
+        OFFICIAL_GITHUB_CLIENT_ID
     );
 }
 
