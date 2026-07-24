@@ -402,6 +402,40 @@ async fn retired_client_secret_plaintext_is_cleared_before_active_secret_hydrati
 }
 
 #[tokio::test]
+async fn account_identity_upsert_clears_matching_legacy_plaintext_token() {
+    let db = Db::controller_in_memory().await.unwrap();
+    let seeded_account_id = sqlx::query(
+        r#"INSERT INTO accounts (github_user_id, storage_key, github_login, github_token)
+        VALUES (701, '701', 'matching-login', 'legacy-account-plaintext')"#,
+    )
+    .execute(db.pool())
+    .await
+    .unwrap()
+    .last_insert_rowid();
+
+    let account_id = db
+        .upsert_account_identity(701, "matching-login", "replacement-account-token")
+        .await
+        .unwrap();
+
+    assert_eq!(account_id, seeded_account_id);
+    let sqlite_token: String =
+        sqlx::query_scalar("SELECT github_token FROM accounts WHERE id = ?1")
+            .bind(account_id)
+            .fetch_one(db.pool())
+            .await
+            .unwrap();
+    assert_eq!(sqlite_token, "");
+    assert_eq!(
+        db.secret_store()
+            .get_secret(&account_secret_key(account_id, SecretKind::GithubToken))
+            .unwrap()
+            .as_deref(),
+        Some("replacement-account-token")
+    );
+}
+
+#[tokio::test]
 async fn settings_save_and_read_never_access_legacy_client_secret_key() {
     let db = Db::controller_in_memory().await.unwrap();
     let store = RejectClientSecretAccessStore::default();

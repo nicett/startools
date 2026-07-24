@@ -479,6 +479,19 @@ impl Db {
             }
             _ => upsert_account_legacy(transaction.as_mut(), github_login).await?,
         };
+        let plaintext_clear_result =
+            sqlx::query("UPDATE accounts SET github_token = '' WHERE id = ?1")
+                .bind(account_id)
+                .execute(transaction.as_mut())
+                .await;
+        if !matches!(plaintext_clear_result, Ok(result) if result.rows_affected() == 1) {
+            let rollback_failed = transaction.rollback().await.is_err();
+            return Err(account_token_persistence_error(
+                "clear legacy account token failed",
+                rollback_failed,
+                false,
+            ));
+        }
         let secret_key = account_token_secret_key(account_id);
         let previous_secret = match self.secret_store().get_secret(&secret_key) {
             Ok(previous_secret) => previous_secret,
@@ -2273,26 +2286,54 @@ async fn reconcile_github_session_after_transaction_error(
     }
 }
 
-async fn durable_account_identity_matches(
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DurableAccountIdentityState {
+    ExpectedAndClear,
+    ExpectedWithPlaintext,
+    Other,
+}
+
+async fn durable_account_identity_state(
     db: &Db,
     account_id: i64,
     expected_github_user_id: Option<i64>,
     expected_login: &str,
-) -> Result<bool, ()> {
-    sqlx::query_as::<_, (Option<i64>, String)>(
-        "SELECT github_user_id, github_login FROM accounts WHERE id = ?1",
+) -> Result<DurableAccountIdentityState, ()> {
+    sqlx::query_as::<_, (Option<i64>, String, String)>(
+        "SELECT github_user_id, github_login, github_token FROM accounts WHERE id = ?1",
     )
     .bind(account_id)
     .fetch_optional(db.pool())
     .await
     .map_err(|_| ())
-    .map(|row| {
-        matches!(
-            row,
-            Some((github_user_id, github_login))
-                if github_user_id == expected_github_user_id && github_login == expected_login
-        )
+    .map(|row| match row {
+        Some((github_user_id, github_login, github_token))
+            if github_user_id == expected_github_user_id && github_login == expected_login =>
+        {
+            if github_token.is_empty() {
+                DurableAccountIdentityState::ExpectedAndClear
+            } else {
+                DurableAccountIdentityState::ExpectedWithPlaintext
+            }
+        }
+        _ => DurableAccountIdentityState::Other,
     })
+}
+
+async fn clear_durable_account_plaintext_token(db: &Db, account_id: i64) {
+    let _ = sqlx::query("UPDATE accounts SET github_token = '' WHERE id = ?1")
+        .bind(account_id)
+        .execute(db.pool())
+        .await;
+}
+
+fn ensure_account_secret_exact(
+    secret_store: &dyn super::SecretStore,
+    key: &str,
+    token: &str,
+) -> bool {
+    let _ = secret_store.set_secret(key, token);
+    secret_matches(secret_store, key, Some(token))
 }
 
 async fn reconcile_account_identity_after_commit_error(
@@ -2305,12 +2346,11 @@ async fn reconcile_account_identity_after_commit_error(
     secret_store: &dyn super::SecretStore,
 ) -> AppResult<()> {
     let key = account_token_secret_key(account_id);
-    match durable_account_identity_matches(db, account_id, expected_github_user_id, expected_login)
+    match durable_account_identity_state(db, account_id, expected_github_user_id, expected_login)
         .await
     {
-        Ok(true) => {
-            let _ = secret_store.set_secret(&key, new_token);
-            if secret_matches(secret_store, &key, Some(new_token)) {
+        Ok(DurableAccountIdentityState::ExpectedAndClear) => {
+            if ensure_account_secret_exact(secret_store, &key, new_token) {
                 Ok(())
             } else {
                 Err(AppError::Storage(
@@ -2318,7 +2358,27 @@ async fn reconcile_account_identity_after_commit_error(
                 ))
             }
         }
-        Ok(false) => {
+        Ok(DurableAccountIdentityState::ExpectedWithPlaintext) => {
+            clear_durable_account_plaintext_token(db, account_id).await;
+            let compensation_verified = matches!(
+                durable_account_identity_state(
+                    db,
+                    account_id,
+                    expected_github_user_id,
+                    expected_login,
+                )
+                .await,
+                Ok(DurableAccountIdentityState::ExpectedAndClear)
+            );
+            if compensation_verified && ensure_account_secret_exact(secret_store, &key, new_token) {
+                return Ok(());
+            }
+            let _ = restore_account_secret_verified(secret_store, &key, previous_secret);
+            Err(AppError::Storage(
+                "account identity persistence reconciliation failed".to_string(),
+            ))
+        }
+        Ok(DurableAccountIdentityState::Other) => {
             let _ = restore_account_secret_verified(secret_store, &key, previous_secret);
             Err(AppError::Storage(
                 "account identity persistence reconciliation failed".to_string(),
@@ -2623,6 +2683,98 @@ mod reconciliation_tests {
                 .as_deref(),
             Some("new-account-token")
         );
+    }
+
+    #[tokio::test]
+    async fn account_identity_reconciliation_clears_plaintext_before_accepting_expected_identity() {
+        let db = Db::controller_in_memory().await.unwrap();
+        let store = InMemorySecretStore::default();
+        let account_id = seed_account_identity(&db, 701, "expected-login").await;
+        sqlx::query("UPDATE accounts SET github_token = ?1 WHERE id = ?2")
+            .bind("legacy-account-plaintext")
+            .bind(account_id)
+            .execute(db.pool())
+            .await
+            .unwrap();
+        store
+            .set_secret(&account_token_secret_key(account_id), "new-account-token")
+            .unwrap();
+
+        reconcile_account_identity_after_commit_error(
+            &db,
+            account_id,
+            Some(701),
+            "expected-login",
+            "new-account-token",
+            Some("old-account-token"),
+            &store,
+        )
+        .await
+        .unwrap();
+
+        let sqlite_token: String =
+            sqlx::query_scalar("SELECT github_token FROM accounts WHERE id = ?1")
+                .bind(account_id)
+                .fetch_one(db.pool())
+                .await
+                .unwrap();
+        assert_eq!(sqlite_token, "");
+        assert_eq!(
+            store
+                .get_secret(&account_token_secret_key(account_id))
+                .unwrap()
+                .as_deref(),
+            Some("new-account-token")
+        );
+    }
+
+    #[tokio::test]
+    async fn account_identity_reconciliation_restores_secret_when_plaintext_clear_fails() {
+        let db = Db::controller_in_memory().await.unwrap();
+        let store = InMemorySecretStore::default();
+        let account_id = seed_account_identity(&db, 701, "expected-login").await;
+        sqlx::query("UPDATE accounts SET github_token = ?1 WHERE id = ?2")
+            .bind("legacy-account-plaintext")
+            .bind(account_id)
+            .execute(db.pool())
+            .await
+            .unwrap();
+        sqlx::query(
+            r#"CREATE TRIGGER fail_plaintext_clear
+            BEFORE UPDATE OF github_token ON accounts
+            WHEN NEW.github_token = ''
+            BEGIN SELECT RAISE(ABORT, 'injected'); END"#,
+        )
+        .execute(db.pool())
+        .await
+        .unwrap();
+        store
+            .set_secret(&account_token_secret_key(account_id), "new-account-token")
+            .unwrap();
+
+        let error = reconcile_account_identity_after_commit_error(
+            &db,
+            account_id,
+            Some(701),
+            "expected-login",
+            "new-account-token",
+            Some("old-account-token"),
+            &store,
+        )
+        .await
+        .unwrap_err();
+
+        assert_eq!(
+            store
+                .get_secret(&account_token_secret_key(account_id))
+                .unwrap()
+                .as_deref(),
+            Some("old-account-token")
+        );
+        assert!(!error.to_string().contains("new-account-token"));
+        assert!(!error.to_string().contains("old-account-token"));
+        assert!(!error.to_string().contains("legacy-account-plaintext"));
+        assert!(!error.to_string().contains("injected"));
     }
 
     #[tokio::test]
