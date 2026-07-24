@@ -37,7 +37,7 @@ use std::{
     path::Path,
     path::PathBuf,
     sync::{
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
         Arc,
     },
     thread,
@@ -114,6 +114,18 @@ struct AccountTokenReadFailSecretStore {
     fail_account_token_reads: AtomicBool,
 }
 
+#[derive(Default)]
+struct CountingControllerTokenReadStore {
+    inner: InMemorySecretStore,
+    controller_token_reads: AtomicUsize,
+}
+
+impl CountingControllerTokenReadStore {
+    fn reset_controller_token_reads(&self) {
+        self.controller_token_reads.store(0, Ordering::SeqCst);
+    }
+}
+
 impl SecretStore for DeleteFailSecretStore {
     fn set_secret(&self, key: &str, value: &str) -> AppResult<()> {
         self.inner.set_secret(key, value)
@@ -129,6 +141,23 @@ impl SecretStore for DeleteFailSecretStore {
                 "injected secret delete failure".to_string(),
             ));
         }
+        self.inner.delete_secret(key)
+    }
+}
+
+impl SecretStore for CountingControllerTokenReadStore {
+    fn set_secret(&self, key: &str, value: &str) -> AppResult<()> {
+        self.inner.set_secret(key, value)
+    }
+
+    fn get_secret(&self, key: &str) -> AppResult<Option<String>> {
+        if key == secret_key_for(None, "github_token") {
+            self.controller_token_reads.fetch_add(1, Ordering::SeqCst);
+        }
+        self.inner.get_secret(key)
+    }
+
+    fn delete_secret(&self, key: &str) -> AppResult<()> {
         self.inner.delete_secret(key)
     }
 }
@@ -3260,6 +3289,45 @@ async fn settings_payload_requires_exactly_matching_github_session_tokens() {
             "alpha/preserved-repository"
         );
     }
+}
+
+#[tokio::test]
+async fn settings_payload_reads_controller_github_token_once() {
+    let store = Arc::new(CountingControllerTokenReadStore::default());
+    let db = Db::in_memory()
+        .await
+        .unwrap()
+        .with_secret_store(store.clone());
+    let account_id = db.upsert_account("alpha", "matching-token").await.unwrap();
+    db.upsert_settings(SettingsInput {
+        github_client_id: None,
+        github_client_secret: None,
+        github_token: Some("matching-token".to_string()),
+        active_account_id: Some(account_id),
+        chat_provider: None,
+        chat_base_url: None,
+        chat_api_key: None,
+        chat_model: None,
+        embedding_provider: None,
+        embedding_base_url: None,
+        embedding_api_key: None,
+        embedding_model: None,
+        active_embedding_provider: None,
+        active_embedding_model: None,
+        input_price_per_million: None,
+        output_price_per_million: None,
+    })
+    .await
+    .unwrap();
+    store.reset_controller_token_reads();
+
+    let payload = load_settings_payload(&db).await.unwrap();
+
+    assert_eq!(
+        payload.github_authorization_state,
+        GitHubAuthorizationState::Connected
+    );
+    assert_eq!(store.controller_token_reads.load(Ordering::SeqCst), 1);
 }
 
 impl SecretStore for AccountTokenReadFailSecretStore {

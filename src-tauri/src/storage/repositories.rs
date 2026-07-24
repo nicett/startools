@@ -281,8 +281,7 @@ impl Db {
         let key = secret_key_for(None, "github_token");
         if secret_store.set_secret(&key, token).is_err() {
             let restore_failed =
-                restore_account_secret(secret_store, &key, snapshot.controller_token.clone())
-                    .is_err();
+                !restore_github_session_verified(self, &snapshot, secret_store).await;
             return Err(github_session_persistence_error(
                 "store GitHub session secret failed",
                 false,
@@ -293,8 +292,7 @@ impl Db {
             Ok(Some(stored_token)) if stored_token == token => {}
             _ => {
                 let restore_failed =
-                    restore_account_secret(secret_store, &key, snapshot.controller_token.clone())
-                        .is_err();
+                    !restore_github_session_verified(self, &snapshot, secret_store).await;
                 return Err(github_session_persistence_error(
                     "GitHub session secret read-back verification failed",
                     false,
@@ -307,8 +305,7 @@ impl Db {
             Ok(transaction) => transaction,
             Err(_) => {
                 let restore_failed =
-                    restore_account_secret(secret_store, &key, snapshot.controller_token.clone())
-                        .is_err();
+                    !restore_github_session_verified(self, &snapshot, secret_store).await;
                 return Err(github_session_persistence_error(
                     "begin GitHub session transaction failed",
                     false,
@@ -326,24 +323,34 @@ impl Db {
         .await;
         if update_result.is_err() {
             let rollback_failed = transaction.rollback().await.is_err();
+            if rollback_failed {
+                reconcile_github_session_after_transaction_error(
+                    self,
+                    account_id,
+                    token,
+                    &snapshot,
+                    secret_store,
+                )
+                .await?;
+                return Ok(snapshot);
+            }
             let restore_failed =
-                restore_account_secret(secret_store, &key, snapshot.controller_token.clone())
-                    .is_err();
+                !restore_github_session_verified(self, &snapshot, secret_store).await;
             return Err(github_session_persistence_error(
                 "update active GitHub account failed",
-                rollback_failed,
+                false,
                 restore_failed,
             ));
         }
         if transaction.commit().await.is_err() {
-            let restore_failed =
-                restore_account_secret(secret_store, &key, snapshot.controller_token.clone())
-                    .is_err();
-            return Err(github_session_persistence_error(
-                "commit GitHub session transaction failed",
-                false,
-                restore_failed,
-            ));
+            reconcile_github_session_after_transaction_error(
+                self,
+                account_id,
+                token,
+                &snapshot,
+                secret_store,
+            )
+            .await?;
         }
         Ok(snapshot)
     }
@@ -353,20 +360,9 @@ impl Db {
         snapshot: GitHubSessionSnapshot,
         secret_store: &dyn super::SecretStore,
     ) -> AppResult<()> {
-        let sql_failed = set_active_account_id(self, snapshot.active_account_id)
-            .await
-            .is_err();
-        let secret_failed = restore_account_secret(
-            secret_store,
-            &secret_key_for(None, "github_token"),
-            snapshot.controller_token,
-        )
-        .is_err();
-        if sql_failed || secret_failed {
-            return Err(github_session_persistence_error(
-                "restore GitHub session failed",
-                sql_failed,
-                secret_failed,
+        if !restore_github_session_verified(self, &snapshot, secret_store).await {
+            return Err(AppError::Storage(
+                "restore GitHub session failed".to_string(),
             ));
         }
         Ok(())
@@ -484,15 +480,27 @@ impl Db {
             _ => upsert_account_legacy(transaction.as_mut(), github_login).await?,
         };
         let secret_key = account_token_secret_key(account_id);
-        let previous_secret = self.secret_store().get_secret(&secret_key)?;
+        let previous_secret = match self.secret_store().get_secret(&secret_key) {
+            Ok(previous_secret) => previous_secret,
+            Err(_) => {
+                let rollback_failed = transaction.rollback().await.is_err();
+                return Err(account_token_persistence_error(
+                    "load previous account secret failed",
+                    rollback_failed,
+                    false,
+                ));
+            }
+        };
         if self
             .store_account_github_token(account_id, github_token)
             .is_err()
         {
             let rollback_failed = transaction.rollback().await.is_err();
-            let restore_failed =
-                restore_account_secret(self.secret_store().as_ref(), &secret_key, previous_secret)
-                    .is_err();
+            let restore_failed = !restore_account_secret_verified(
+                self.secret_store().as_ref(),
+                &secret_key,
+                previous_secret.as_deref(),
+            );
             return Err(account_token_persistence_error(
                 "store account GitHub token failed",
                 rollback_failed,
@@ -506,9 +514,11 @@ impl Db {
         );
         if !read_back_verified {
             let rollback_failed = transaction.rollback().await.is_err();
-            let restore_failed =
-                restore_account_secret(self.secret_store().as_ref(), &secret_key, previous_secret)
-                    .is_err();
+            let restore_failed = !restore_account_secret_verified(
+                self.secret_store().as_ref(),
+                &secret_key,
+                previous_secret.as_deref(),
+            );
             return Err(account_token_persistence_error(
                 "account token read-back verification failed",
                 rollback_failed,
@@ -516,16 +526,17 @@ impl Db {
             ));
         }
 
-        if let Err(error) = transaction.commit().await {
-            let _ = error;
-            let restore_failed =
-                restore_account_secret(self.secret_store().as_ref(), &secret_key, previous_secret)
-                    .is_err();
-            return Err(account_token_persistence_error(
-                "account identity commit failed",
-                false,
-                restore_failed,
-            ));
+        if transaction.commit().await.is_err() {
+            reconcile_account_identity_after_commit_error(
+                self,
+                account_id,
+                github_user_id,
+                github_login,
+                github_token,
+                previous_secret.as_deref(),
+                self.secret_store().as_ref(),
+            )
+            .await?;
         }
 
         Ok(account_id)
@@ -2184,6 +2195,141 @@ fn restore_account_secret(
     }
 }
 
+async fn durable_active_account_id(db: &Db) -> Result<Option<i64>, ()> {
+    sqlx::query_scalar::<_, Option<i64>>("SELECT active_account_id FROM app_settings WHERE id = 1")
+        .fetch_optional(db.pool())
+        .await
+        .map_err(|_| ())
+        .map(Option::flatten)
+}
+
+fn secret_matches(
+    secret_store: &dyn super::SecretStore,
+    key: &str,
+    expected: Option<&str>,
+) -> bool {
+    matches!(secret_store.get_secret(key), Ok(actual) if actual.as_deref() == expected)
+}
+
+fn restore_account_secret_verified(
+    secret_store: &dyn super::SecretStore,
+    key: &str,
+    previous_secret: Option<&str>,
+) -> bool {
+    match previous_secret {
+        Some(value) => {
+            let _ = secret_store.set_secret(key, value);
+        }
+        None => {
+            let _ = secret_store.delete_secret(key);
+        }
+    }
+    secret_matches(secret_store, key, previous_secret)
+}
+
+async fn restore_github_session_verified(
+    db: &Db,
+    snapshot: &GitHubSessionSnapshot,
+    secret_store: &dyn super::SecretStore,
+) -> bool {
+    let _ = set_active_account_id(db, snapshot.active_account_id).await;
+    let key = secret_key_for(None, "github_token");
+    let secret_verified =
+        restore_account_secret_verified(secret_store, &key, snapshot.controller_token.as_deref());
+    let active_account_verified = matches!(
+        durable_active_account_id(db).await,
+        Ok(active_account_id) if active_account_id == snapshot.active_account_id
+    );
+    active_account_verified && secret_verified
+}
+
+async fn reconcile_github_session_after_transaction_error(
+    db: &Db,
+    target_account_id: i64,
+    new_token: &str,
+    snapshot: &GitHubSessionSnapshot,
+    secret_store: &dyn super::SecretStore,
+) -> AppResult<()> {
+    let key = secret_key_for(None, "github_token");
+    match durable_active_account_id(db).await {
+        Ok(Some(active_account_id))
+            if active_account_id == target_account_id
+                && secret_matches(secret_store, &key, Some(new_token)) =>
+        {
+            Ok(())
+        }
+        Ok(_) => {
+            let _ = restore_github_session_verified(db, snapshot, secret_store).await;
+            Err(AppError::Storage(
+                "GitHub session persistence reconciliation failed".to_string(),
+            ))
+        }
+        Err(()) => {
+            let _ = restore_github_session_verified(db, snapshot, secret_store).await;
+            Err(AppError::Storage(
+                "GitHub session persistence state is ambiguous".to_string(),
+            ))
+        }
+    }
+}
+
+async fn durable_account_identity_matches(
+    db: &Db,
+    account_id: i64,
+    expected_github_user_id: Option<i64>,
+    expected_login: &str,
+) -> Result<bool, ()> {
+    sqlx::query_as::<_, (Option<i64>, String)>(
+        "SELECT github_user_id, github_login FROM accounts WHERE id = ?1",
+    )
+    .bind(account_id)
+    .fetch_optional(db.pool())
+    .await
+    .map_err(|_| ())
+    .map(|row| {
+        matches!(
+            row,
+            Some((github_user_id, github_login))
+                if github_user_id == expected_github_user_id && github_login == expected_login
+        )
+    })
+}
+
+async fn reconcile_account_identity_after_commit_error(
+    db: &Db,
+    account_id: i64,
+    expected_github_user_id: Option<i64>,
+    expected_login: &str,
+    new_token: &str,
+    previous_secret: Option<&str>,
+    secret_store: &dyn super::SecretStore,
+) -> AppResult<()> {
+    let key = account_token_secret_key(account_id);
+    match durable_account_identity_matches(db, account_id, expected_github_user_id, expected_login)
+        .await
+    {
+        Ok(true) => {
+            let _ = secret_store.set_secret(&key, new_token);
+            if secret_matches(secret_store, &key, Some(new_token)) {
+                Ok(())
+            } else {
+                Err(AppError::Storage(
+                    "account identity persistence reconciliation failed".to_string(),
+                ))
+            }
+        }
+        Ok(false) => {
+            let _ = restore_account_secret_verified(secret_store, &key, previous_secret);
+            Err(AppError::Storage(
+                "account identity persistence reconciliation failed".to_string(),
+            ))
+        }
+        Err(()) => Err(AppError::Storage(
+            "account identity persistence state is ambiguous".to_string(),
+        )),
+    }
+}
+
 fn account_token_persistence_error(
     operation: &str,
     rollback_failed: bool,
@@ -2243,5 +2389,334 @@ fn non_empty_secret(value: &str) -> Option<&str> {
         None
     } else {
         Some(trimmed)
+    }
+}
+
+#[cfg(test)]
+mod reconciliation_tests {
+    use super::{
+        account_token_secret_key, reconcile_account_identity_after_commit_error,
+        reconcile_github_session_after_transaction_error, set_active_account_id,
+        GitHubSessionSnapshot,
+    };
+    use crate::{
+        error::{AppError, AppResult},
+        storage::{secrets::secret_key_for, Db, InMemorySecretStore, SecretStore},
+    };
+
+    struct RestoreFailSecretStore {
+        inner: InMemorySecretStore,
+        rejected_value: &'static str,
+    }
+
+    impl RestoreFailSecretStore {
+        fn new(rejected_value: &'static str) -> Self {
+            Self {
+                inner: InMemorySecretStore::default(),
+                rejected_value,
+            }
+        }
+    }
+
+    impl SecretStore for RestoreFailSecretStore {
+        fn set_secret(&self, key: &str, value: &str) -> AppResult<()> {
+            if value == self.rejected_value {
+                return Err(AppError::Storage(format!(
+                    "injected restore failure for {value}"
+                )));
+            }
+            self.inner.set_secret(key, value)
+        }
+
+        fn get_secret(&self, key: &str) -> AppResult<Option<String>> {
+            self.inner.get_secret(key)
+        }
+
+        fn delete_secret(&self, key: &str) -> AppResult<()> {
+            self.inner.delete_secret(key)
+        }
+    }
+
+    async fn seed_account_identity(db: &Db, github_user_id: i64, github_login: &str) -> i64 {
+        sqlx::query(
+            r#"INSERT INTO accounts (github_user_id, storage_key, github_login, github_token)
+            VALUES (?1, ?2, ?3, '')"#,
+        )
+        .bind(github_user_id)
+        .bind(github_user_id.to_string())
+        .bind(github_login)
+        .execute(db.pool())
+        .await
+        .unwrap()
+        .last_insert_rowid()
+    }
+
+    #[tokio::test]
+    async fn github_session_reconciliation_accepts_durable_target_with_new_token() {
+        let db = Db::controller_in_memory().await.unwrap();
+        let store = InMemorySecretStore::default();
+        set_active_account_id(&db, Some(22)).await.unwrap();
+        store
+            .set_secret(
+                &secret_key_for(None, "github_token"),
+                "new-controller-token",
+            )
+            .unwrap();
+        let snapshot = GitHubSessionSnapshot {
+            active_account_id: Some(11),
+            controller_token: Some("old-controller-token".to_string()),
+        };
+
+        reconcile_github_session_after_transaction_error(
+            &db,
+            22,
+            "new-controller-token",
+            &snapshot,
+            &store,
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(db.active_account_id().await.unwrap(), Some(22));
+        assert_eq!(
+            store
+                .get_secret(&secret_key_for(None, "github_token"))
+                .unwrap()
+                .as_deref(),
+            Some("new-controller-token")
+        );
+    }
+
+    #[tokio::test]
+    async fn github_session_reconciliation_restores_snapshot_for_prior_or_other_state() {
+        for durable_account_id in [11, 99] {
+            let db = Db::controller_in_memory().await.unwrap();
+            let store = InMemorySecretStore::default();
+            set_active_account_id(&db, Some(durable_account_id))
+                .await
+                .unwrap();
+            store
+                .set_secret(
+                    &secret_key_for(None, "github_token"),
+                    "new-controller-token",
+                )
+                .unwrap();
+            let snapshot = GitHubSessionSnapshot {
+                active_account_id: Some(11),
+                controller_token: Some("old-controller-token".to_string()),
+            };
+
+            let error = reconcile_github_session_after_transaction_error(
+                &db,
+                22,
+                "new-controller-token",
+                &snapshot,
+                &store,
+            )
+            .await
+            .unwrap_err();
+
+            assert_eq!(db.active_account_id().await.unwrap(), Some(11));
+            assert_eq!(
+                store
+                    .get_secret(&secret_key_for(None, "github_token"))
+                    .unwrap()
+                    .as_deref(),
+                Some("old-controller-token")
+            );
+            assert!(!error.to_string().contains("new-controller-token"));
+            assert!(!error.to_string().contains("old-controller-token"));
+        }
+    }
+
+    #[tokio::test]
+    async fn github_session_reconciliation_reports_generic_restoration_failure() {
+        let db = Db::controller_in_memory().await.unwrap();
+        let store = RestoreFailSecretStore::new("old-controller-token");
+        set_active_account_id(&db, Some(99)).await.unwrap();
+        store
+            .set_secret(
+                &secret_key_for(None, "github_token"),
+                "new-controller-token",
+            )
+            .unwrap();
+        let snapshot = GitHubSessionSnapshot {
+            active_account_id: Some(11),
+            controller_token: Some("old-controller-token".to_string()),
+        };
+
+        let error = reconcile_github_session_after_transaction_error(
+            &db,
+            22,
+            "new-controller-token",
+            &snapshot,
+            &store,
+        )
+        .await
+        .unwrap_err();
+
+        assert!(!error.to_string().contains("new-controller-token"));
+        assert!(!error.to_string().contains("old-controller-token"));
+        assert!(!error.to_string().contains("injected"));
+    }
+
+    #[tokio::test]
+    async fn github_session_reconciliation_reports_ambiguous_state_when_query_fails() {
+        let db = Db::controller_in_memory().await.unwrap();
+        let store = InMemorySecretStore::default();
+        store
+            .set_secret(
+                &secret_key_for(None, "github_token"),
+                "new-controller-token",
+            )
+            .unwrap();
+        sqlx::query("DROP TABLE app_settings")
+            .execute(db.pool())
+            .await
+            .unwrap();
+        let snapshot = GitHubSessionSnapshot {
+            active_account_id: Some(11),
+            controller_token: Some("old-controller-token".to_string()),
+        };
+
+        let error = reconcile_github_session_after_transaction_error(
+            &db,
+            22,
+            "new-controller-token",
+            &snapshot,
+            &store,
+        )
+        .await
+        .unwrap_err();
+
+        assert_eq!(
+            error.to_string(),
+            "storage error: GitHub session persistence state is ambiguous"
+        );
+    }
+
+    #[tokio::test]
+    async fn account_identity_reconciliation_accepts_expected_durable_identity() {
+        let db = Db::controller_in_memory().await.unwrap();
+        let store = InMemorySecretStore::default();
+        let account_id = seed_account_identity(&db, 701, "expected-login").await;
+        store
+            .set_secret(&account_token_secret_key(account_id), "new-account-token")
+            .unwrap();
+
+        reconcile_account_identity_after_commit_error(
+            &db,
+            account_id,
+            Some(701),
+            "expected-login",
+            "new-account-token",
+            Some("old-account-token"),
+            &store,
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(
+            store
+                .get_secret(&account_token_secret_key(account_id))
+                .unwrap()
+                .as_deref(),
+            Some("new-account-token")
+        );
+    }
+
+    #[tokio::test]
+    async fn account_identity_reconciliation_restores_secret_for_nonexpected_identity() {
+        let db = Db::controller_in_memory().await.unwrap();
+        let store = InMemorySecretStore::default();
+        let account_id = seed_account_identity(&db, 701, "prior-login").await;
+        store
+            .set_secret(&account_token_secret_key(account_id), "new-account-token")
+            .unwrap();
+
+        let error = reconcile_account_identity_after_commit_error(
+            &db,
+            account_id,
+            Some(702),
+            "expected-login",
+            "new-account-token",
+            Some("old-account-token"),
+            &store,
+        )
+        .await
+        .unwrap_err();
+
+        assert_eq!(
+            store
+                .get_secret(&account_token_secret_key(account_id))
+                .unwrap()
+                .as_deref(),
+            Some("old-account-token")
+        );
+        assert!(!error.to_string().contains("new-account-token"));
+        assert!(!error.to_string().contains("old-account-token"));
+    }
+
+    #[tokio::test]
+    async fn account_identity_reconciliation_reports_generic_restoration_failure() {
+        let db = Db::controller_in_memory().await.unwrap();
+        let store = RestoreFailSecretStore::new("old-account-token");
+        let account_id = seed_account_identity(&db, 701, "prior-login").await;
+        store
+            .set_secret(&account_token_secret_key(account_id), "new-account-token")
+            .unwrap();
+
+        let error = reconcile_account_identity_after_commit_error(
+            &db,
+            account_id,
+            Some(702),
+            "expected-login",
+            "new-account-token",
+            Some("old-account-token"),
+            &store,
+        )
+        .await
+        .unwrap_err();
+
+        assert!(!error.to_string().contains("new-account-token"));
+        assert!(!error.to_string().contains("old-account-token"));
+        assert!(!error.to_string().contains("injected"));
+    }
+
+    #[tokio::test]
+    async fn account_identity_reconciliation_keeps_new_token_when_query_fails() {
+        let db = Db::controller_in_memory().await.unwrap();
+        let store = InMemorySecretStore::default();
+        store
+            .set_secret(&account_token_secret_key(7), "new-account-token")
+            .unwrap();
+        sqlx::query("DROP TABLE accounts")
+            .execute(db.pool())
+            .await
+            .unwrap();
+
+        let error = reconcile_account_identity_after_commit_error(
+            &db,
+            7,
+            Some(701),
+            "expected-login",
+            "new-account-token",
+            Some("old-account-token"),
+            &store,
+        )
+        .await
+        .unwrap_err();
+
+        assert_eq!(
+            error.to_string(),
+            "storage error: account identity persistence state is ambiguous"
+        );
+        assert_eq!(
+            store
+                .get_secret(&account_token_secret_key(7))
+                .unwrap()
+                .as_deref(),
+            Some("new-account-token")
+        );
     }
 }

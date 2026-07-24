@@ -727,6 +727,12 @@ mod tests {
             mounted.db.job_by_id(&job_id).await.unwrap().unwrap().status,
             JobStatus::Succeeded
         );
+        assert!(
+            mounted
+                .sync_supervisor
+                .wait_until_idle_for_test(Duration::from_secs(10))
+                .await
+        );
 
         mounted.db.pool().close().await;
         second_controller.pool().close().await;

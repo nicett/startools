@@ -218,7 +218,7 @@ impl Db {
             _,
             (
                 Option<String>,
-                Option<String>,
+                bool,
                 Option<String>,
                 Option<i64>,
                 Option<String>,
@@ -235,7 +235,7 @@ impl Db {
                 Option<f64>,
             ),
         >(
-            r#"SELECT github_client_id, github_client_secret, github_token, active_account_id, chat_provider, chat_base_url, chat_api_key, chat_model,
+            r#"SELECT github_client_id, github_client_secret IS NOT NULL, github_token, active_account_id, chat_provider, chat_base_url, chat_api_key, chat_model,
                 embedding_provider, embedding_base_url, embedding_api_key, embedding_model,
                 active_embedding_provider, active_embedding_model,
                 input_price_per_million, output_price_per_million
@@ -248,7 +248,7 @@ impl Db {
 
         let Some((
             github_client_id,
-            github_client_secret,
+            has_github_client_secret_plaintext,
             github_token,
             active_account_id,
             chat_provider,
@@ -268,10 +268,11 @@ impl Db {
             return Ok(None);
         };
 
-        let has_plaintext_secret = github_client_secret.is_some()
-            || github_token.is_some()
-            || chat_api_key.is_some()
-            || embedding_api_key.is_some();
+        if has_github_client_secret_plaintext {
+            self.clear_retired_github_client_secret_plaintext().await?;
+        }
+        let has_plaintext_secret =
+            github_token.is_some() || chat_api_key.is_some() || embedding_api_key.is_some();
 
         let mut settings = AppSettings {
             github_client_id,
@@ -390,6 +391,17 @@ impl Db {
         .execute(self.pool())
         .await
         .map_err(|err| AppError::Storage(format!("clear plaintext settings secrets: {err}")))?;
+
+        Ok(())
+    }
+
+    async fn clear_retired_github_client_secret_plaintext(&self) -> AppResult<()> {
+        sqlx::query("UPDATE app_settings SET github_client_secret = NULL WHERE id = 1")
+            .execute(self.pool())
+            .await
+            .map_err(|_| {
+                AppError::Storage("clear retired GitHub client secret failed".to_string())
+            })?;
 
         Ok(())
     }

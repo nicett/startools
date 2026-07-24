@@ -69,7 +69,17 @@ pub(super) async fn build_settings_payload(
     controller_db: &Db,
     library_db: Option<&Db>,
 ) -> AppResult<SettingsPayload> {
-    let github_authorization_state = github_authorization_state(controller_db).await?;
+    let github_authorization_state = match settings.as_ref() {
+        Some(settings) => {
+            github_authorization_state(
+                controller_db,
+                settings.active_account_id,
+                settings.github_token.as_deref(),
+            )
+            .await?
+        }
+        None => GitHubAuthorizationState::Disconnected,
+    };
     let github_configured = github_authorization_state == GitHubAuthorizationState::Connected;
     Ok(match settings {
         Some(settings) => {
@@ -162,23 +172,21 @@ pub(super) async fn build_settings_payload(
     })
 }
 
-async fn github_authorization_state(controller_db: &Db) -> AppResult<GitHubAuthorizationState> {
-    let secret_store = controller_db.secret_store();
-    let snapshot = controller_db
-        .github_session_snapshot(secret_store.as_ref())
-        .await?;
-    let Some(account_id) = snapshot.active_account_id else {
+async fn github_authorization_state(
+    controller_db: &Db,
+    active_account_id: Option<i64>,
+    controller_token: Option<&str>,
+) -> AppResult<GitHubAuthorizationState> {
+    let Some(account_id) = active_account_id else {
         return Ok(GitHubAuthorizationState::Disconnected);
     };
+    let secret_store = controller_db.secret_store();
     let account_token = secret_store
         .get_secret(&account_secret_key(account_id, SecretKind::GithubToken))
         .map_err(|_| {
             crate::error::AppError::Storage("load account GitHub session secret failed".to_string())
         })?;
-    let controller_token = snapshot
-        .controller_token
-        .as_deref()
-        .filter(|token| !token.trim().is_empty());
+    let controller_token = controller_token.filter(|token| !token.trim().is_empty());
     let account_token = account_token
         .as_deref()
         .filter(|token| !token.trim().is_empty());

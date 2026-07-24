@@ -388,6 +388,20 @@ impl SyncSupervisor {
         let mut state = self.state.lock().await;
         state.user_api_base_override = api_base;
     }
+
+    #[cfg(test)]
+    pub(crate) async fn wait_until_idle_for_test(&self, max_wait: std::time::Duration) -> bool {
+        tokio::time::timeout(max_wait, async {
+            loop {
+                if self.state.lock().await.current_run_id.is_none() {
+                    return;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .is_ok()
+    }
 }
 
 async fn emit_sync_job_event(

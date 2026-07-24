@@ -5,7 +5,7 @@ use startools_lib::storage::secrets::{
 use startools_lib::storage::{Db, SettingsInput};
 use std::sync::{
     atomic::{AtomicBool, AtomicU8, Ordering},
-    Arc,
+    Arc, Mutex,
 };
 
 #[derive(Default)]
@@ -49,6 +49,16 @@ struct RejectClientSecretAccessStore {
     inner: InMemorySecretStore,
 }
 
+#[derive(Default)]
+struct InitialAccountReadFailSecretStore {
+    inner: InMemorySecretStore,
+}
+
+#[derive(Default)]
+struct FailActiveHydrateSecretStore {
+    written_values: Mutex<Vec<String>>,
+}
+
 impl SecretStore for RejectClientSecretAccessStore {
     fn set_secret(&self, key: &str, value: &str) -> AppResult<()> {
         if key == secret_key_for(None, "github_client_secret") {
@@ -75,6 +85,45 @@ impl SecretStore for RejectClientSecretAccessStore {
             ));
         }
         self.inner.delete_secret(key)
+    }
+}
+
+impl SecretStore for InitialAccountReadFailSecretStore {
+    fn set_secret(&self, key: &str, value: &str) -> AppResult<()> {
+        self.inner.set_secret(key, value)
+    }
+
+    fn get_secret(&self, key: &str) -> AppResult<Option<String>> {
+        if key.starts_with("startools:account:") && key.ends_with(":github_token") {
+            return Err(AppError::Storage(
+                "raw initial read failure containing candidate-account-token".to_string(),
+            ));
+        }
+        self.inner.get_secret(key)
+    }
+
+    fn delete_secret(&self, key: &str) -> AppResult<()> {
+        self.inner.delete_secret(key)
+    }
+}
+
+impl SecretStore for FailActiveHydrateSecretStore {
+    fn set_secret(&self, _key: &str, value: &str) -> AppResult<()> {
+        self.written_values.lock().unwrap().push(value.to_string());
+        Ok(())
+    }
+
+    fn get_secret(&self, key: &str) -> AppResult<Option<String>> {
+        if key == secret_key_for(None, "github_token") {
+            return Err(AppError::Storage(
+                "injected active secret hydrate failure".to_string(),
+            ));
+        }
+        Ok(None)
+    }
+
+    fn delete_secret(&self, _key: &str) -> AppResult<()> {
+        Ok(())
     }
 }
 
@@ -324,6 +373,35 @@ async fn account_upsert_stores_github_token_outside_sqlite() {
 }
 
 #[tokio::test]
+async fn retired_client_secret_plaintext_is_cleared_before_active_secret_hydration() {
+    let db = Db::controller_in_memory().await.unwrap();
+    let store = FailActiveHydrateSecretStore::default();
+    sqlx::query(
+        r#"INSERT INTO app_settings (id, github_client_secret)
+        VALUES (1, 'legacy-client-plaintext')"#,
+    )
+    .execute(db.pool())
+    .await
+    .unwrap();
+
+    let error = db.get_settings_with_secrets(&store).await.unwrap_err();
+
+    assert!(matches!(error, AppError::Storage(_)));
+    let sqlite_client_secret: Option<String> =
+        sqlx::query_scalar("SELECT github_client_secret FROM app_settings WHERE id = 1")
+            .fetch_one(db.pool())
+            .await
+            .unwrap();
+    assert_eq!(sqlite_client_secret, None);
+    assert!(!store
+        .written_values
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|value| value == "legacy-client-plaintext"));
+}
+
+#[tokio::test]
 async fn settings_save_and_read_never_access_legacy_client_secret_key() {
     let db = Db::controller_in_memory().await.unwrap();
     let store = RejectClientSecretAccessStore::default();
@@ -394,6 +472,24 @@ async fn account_token_read_back_failures_roll_back_identity_and_restore_previou
         assert!(!message.contains("replacement-value"));
         assert!(!message.contains("previous-value"));
     }
+}
+
+#[tokio::test]
+async fn account_initial_secret_read_failure_rolls_back_with_generic_error() {
+    let store = Arc::new(InitialAccountReadFailSecretStore::default());
+    let db = Db::controller_in_memory()
+        .await
+        .unwrap()
+        .with_secret_store(store);
+
+    let error = db
+        .upsert_account_identity(701, "candidate-login", "candidate-account-token")
+        .await
+        .unwrap_err();
+
+    assert!(db.account_by_github_user_id(701).await.unwrap().is_none());
+    assert!(!error.to_string().contains("candidate-account-token"));
+    assert!(!error.to_string().contains("raw initial read failure"));
 }
 
 #[tokio::test]
