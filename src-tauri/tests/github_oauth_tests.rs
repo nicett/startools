@@ -1,24 +1,57 @@
-use std::collections::HashMap;
+use std::{collections::HashMap, time::Duration};
 
 use startools_lib::github::{
-    GitHubDeviceFlowError, GitHubDeviceFlowErrorKind, GitHubDeviceTokenPoll, GitHubOAuthClient,
+    GitHubAccessToken, GitHubDeviceCode, GitHubDeviceFlowError, GitHubDeviceFlowErrorKind,
+    GitHubDeviceTokenPoll, GitHubOAuthClient,
 };
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
-    net::TcpListener,
+    net::{TcpListener, TcpStream},
     task::JoinHandle,
+    time::timeout,
 };
 use url::Url;
 
 const CLIENT_ID: &str = "Iv1.local";
 const DEVICE_CODE: &str = "device-code-sensitive";
 const ACCESS_TOKEN: &str = "gho_access-token-sensitive";
+const MAX_RESPONSE_BYTES: usize = 64 * 1024;
+const TEST_IO_TIMEOUT: Duration = Duration::from_secs(2);
 
 #[derive(Debug)]
 struct CapturedRequest {
     request_line: String,
     headers: HashMap<String, String>,
     body: Vec<u8>,
+}
+
+#[test]
+fn sensitive_oauth_models_use_redacted_debug() {
+    let token_secret = "debug-access-token-sample";
+    let device_secret = "debug-device-code-sample";
+    let user_secret = "DEBUG-USER-CODE";
+    let token = GitHubAccessToken {
+        access_token: token_secret.to_string(),
+        token_type: "bearer".to_string(),
+        scope: "read:user".to_string(),
+    };
+    let device_code = GitHubDeviceCode {
+        device_code: device_secret.to_string(),
+        user_code: user_secret.to_string(),
+        verification_uri: "https://github.com/login/device".to_string(),
+        expires_in: 900,
+        interval: 5,
+    };
+    let poll = GitHubDeviceTokenPoll::Authorized(token.clone());
+
+    let token_debug = format!("{token:?}");
+    let device_debug = format!("{device_code:?}");
+    let poll_debug = format!("{poll:?}");
+
+    assert!(!token_debug.contains(token_secret));
+    assert!(!device_debug.contains(device_secret));
+    assert!(!device_debug.contains(user_secret));
+    assert!(!poll_debug.contains(token_secret));
 }
 
 #[test]
@@ -34,11 +67,12 @@ fn device_code_request_uses_device_endpoint_and_public_fields_only() {
     );
     assert_eq!(request.headers().get("accept").unwrap(), "application/json");
     assert_eq!(
-        form,
-        HashMap::from([
-            ("client_id".to_string(), CLIENT_ID.to_string()),
-            ("scope".to_string(), "read:user user:email".to_string()),
-        ])
+        request.headers().get("content-type").unwrap(),
+        "application/x-www-form-urlencoded"
+    );
+    assert_form_fields(
+        &form,
+        &[("client_id", CLIENT_ID), ("scope", "read:user user:email")],
     );
     assert_forbidden_fields_absent(&form);
 }
@@ -56,15 +90,16 @@ fn token_poll_request_uses_device_grant_and_public_fields_only() {
     );
     assert_eq!(request.headers().get("accept").unwrap(), "application/json");
     assert_eq!(
-        form,
-        HashMap::from([
-            ("client_id".to_string(), CLIENT_ID.to_string()),
-            ("device_code".to_string(), DEVICE_CODE.to_string()),
-            (
-                "grant_type".to_string(),
-                "urn:ietf:params:oauth:grant-type:device_code".to_string(),
-            ),
-        ])
+        request.headers().get("content-type").unwrap(),
+        "application/x-www-form-urlencoded"
+    );
+    assert_form_fields(
+        &form,
+        &[
+            ("client_id", CLIENT_ID),
+            ("device_code", DEVICE_CODE),
+            ("grant_type", "urn:ietf:params:oauth:grant-type:device_code"),
+        ],
     );
     assert_forbidden_fields_absent(&form);
 }
@@ -88,11 +123,12 @@ async fn request_device_code_posts_form_and_parses_valid_response_with_default_i
     assert_eq!(request.request_line, "POST /oauth HTTP/1.1");
     assert_eq!(request.headers.get("accept").unwrap(), "application/json");
     assert_eq!(
-        decoded_form(&request.body),
-        HashMap::from([
-            ("client_id".to_string(), CLIENT_ID.to_string()),
-            ("scope".to_string(), "read:user user:email".to_string()),
-        ])
+        request.headers.get("content-type").unwrap(),
+        "application/x-www-form-urlencoded"
+    );
+    assert_form_fields(
+        &decoded_form(&request.body),
+        &[("client_id", CLIENT_ID), ("scope", "read:user user:email")],
     );
 }
 
@@ -117,15 +153,16 @@ async fn poll_access_token_posts_form_and_parses_valid_response() {
     assert_eq!(request.request_line, "POST /oauth HTTP/1.1");
     assert_eq!(request.headers.get("accept").unwrap(), "application/json");
     assert_eq!(
-        decoded_form(&request.body),
-        HashMap::from([
-            ("client_id".to_string(), CLIENT_ID.to_string()),
-            ("device_code".to_string(), DEVICE_CODE.to_string()),
-            (
-                "grant_type".to_string(),
-                "urn:ietf:params:oauth:grant-type:device_code".to_string(),
-            ),
-        ])
+        request.headers.get("content-type").unwrap(),
+        "application/x-www-form-urlencoded"
+    );
+    assert_form_fields(
+        &decoded_form(&request.body),
+        &[
+            ("client_id", CLIENT_ID),
+            ("device_code", DEVICE_CODE),
+            ("grant_type", "urn:ietf:params:oauth:grant-type:device_code"),
+        ],
     );
 }
 
@@ -176,6 +213,11 @@ async fn token_poll_maps_incorrect_client_credentials() {
 }
 
 #[tokio::test]
+async fn token_poll_maps_incorrect_device_code_to_expired() {
+    assert_poll_error("incorrect_device_code", GitHubDeviceFlowErrorKind::Expired).await;
+}
+
+#[tokio::test]
 async fn malformed_device_code_success_fields_are_rejected() {
     let malformed = [
         r#"{"device_code":"","user_code":"ABCD-EFGH","verification_uri":"https://github.com/login/device","expires_in":900}"#,
@@ -183,6 +225,27 @@ async fn malformed_device_code_success_fields_are_rejected() {
         r#"{"device_code":"device","user_code":"ABCD-EFGH","verification_uri":"","expires_in":900}"#,
         r#"{"device_code":"device","user_code":"ABCD-EFGH","verification_uri":"https://github.com/login/device","expires_in":0}"#,
         r#"{"device_code":"device","user_code":"ABCD-EFGH","verification_uri":"https://github.com/login/device"}"#,
+    ];
+
+    for body in malformed {
+        let (client, server) = client_with_response("200 OK", body.to_string()).await;
+        let result = client.request_device_code().await;
+        server.await.unwrap();
+        assert_safe_error(
+            result.unwrap_err(),
+            GitHubDeviceFlowErrorKind::MalformedResponse,
+            &[body, DEVICE_CODE, ACCESS_TOKEN],
+        );
+    }
+}
+
+#[tokio::test]
+async fn whitespace_device_code_fields_and_explicit_zero_interval_are_rejected() {
+    let malformed = [
+        r#"{"device_code":"   ","user_code":"ABCD-EFGH","verification_uri":"https://github.com/login/device","expires_in":900,"interval":5}"#,
+        r#"{"device_code":"device","user_code":" \t ","verification_uri":"https://github.com/login/device","expires_in":900,"interval":5}"#,
+        r#"{"device_code":"device","user_code":"ABCD-EFGH","verification_uri":" \n ","expires_in":900,"interval":5}"#,
+        r#"{"device_code":"device","user_code":"ABCD-EFGH","verification_uri":"https://github.com/login/device","expires_in":900,"interval":0}"#,
     ];
 
     for body in malformed {
@@ -221,6 +284,83 @@ async fn malformed_token_success_and_error_json_are_rejected() {
 }
 
 #[tokio::test]
+async fn mixed_success_error_and_non_string_error_fields_are_rejected() {
+    let malformed = [
+        r#"{"error":"authorization_pending","access_token":"token","token_type":"bearer","scope":"read:user"}"#,
+        r#"{"error":42}"#,
+    ];
+
+    for body in malformed {
+        let (client, server) = client_with_response("200 OK", body.to_string()).await;
+        let result = client.poll_access_token(DEVICE_CODE).await;
+        server.await.unwrap();
+        assert_safe_error(
+            result.unwrap_err(),
+            GitHubDeviceFlowErrorKind::MalformedResponse,
+            &[body, DEVICE_CODE, ACCESS_TOKEN],
+        );
+    }
+}
+
+#[tokio::test]
+async fn whitespace_and_invalid_token_metadata_are_rejected() {
+    let malformed = [
+        r#"{"access_token":"   ","token_type":"bearer","scope":"read:user"}"#,
+        r#"{"access_token":"token","token_type":" \t ","scope":"read:user"}"#,
+        r#"{"access_token":"token","token_type":"bearer","scope":" \n 	"}"#,
+        r#"{"access_token":"token","token_type":"mac","scope":"read:user"}"#,
+    ];
+
+    for body in malformed {
+        let (client, server) = client_with_response("200 OK", body.to_string()).await;
+        let result = client.poll_access_token(DEVICE_CODE).await;
+        server.await.unwrap();
+        assert_safe_error(
+            result.unwrap_err(),
+            GitHubDeviceFlowErrorKind::MalformedResponse,
+            &[body, DEVICE_CODE, ACCESS_TOKEN],
+        );
+    }
+}
+
+#[tokio::test]
+async fn bearer_token_type_is_accepted_case_insensitively() {
+    let body = r#"{"access_token":"token","token_type":"BeArEr","scope":"read:user"}"#;
+    let (client, server) = client_with_response("200 OK", body.to_string()).await;
+
+    let result = client.poll_access_token(DEVICE_CODE).await;
+    server.await.unwrap();
+
+    assert!(matches!(result, Ok(GitHubDeviceTokenPoll::Authorized(_))));
+}
+
+#[tokio::test]
+async fn required_success_strings_are_trimmed() {
+    let device_body = r#"{"device_code":" device ","user_code":" ABCD-EFGH ","verification_uri":" https://github.com/login/device ","expires_in":900,"interval":5}"#;
+    let (device_client, device_server) =
+        client_with_response("200 OK", device_body.to_string()).await;
+    let device_result = device_client.request_device_code().await;
+    device_server.await.unwrap();
+
+    let device = device_result.unwrap();
+    assert_eq!(device.device_code, "device");
+    assert_eq!(device.user_code, "ABCD-EFGH");
+    assert_eq!(device.verification_uri, "https://github.com/login/device");
+
+    let token_body = r#"{"access_token":" token ","token_type":" BeArEr ","scope":" read:user "}"#;
+    let (token_client, token_server) = client_with_response("200 OK", token_body.to_string()).await;
+    let token_result = token_client.poll_access_token(DEVICE_CODE).await;
+    token_server.await.unwrap();
+
+    let GitHubDeviceTokenPoll::Authorized(token) = token_result.unwrap() else {
+        panic!("expected an authorized token response");
+    };
+    assert_eq!(token.access_token, "token");
+    assert_eq!(token.token_type, "BeArEr");
+    assert_eq!(token.scope, "read:user");
+}
+
+#[tokio::test]
 async fn non_success_http_status_returns_safe_http_error() {
     let raw_body = format!(
         r#"{{"error":"server_error","device_code":"{DEVICE_CODE}","access_token":"{ACCESS_TOKEN}"}}"#
@@ -241,11 +381,16 @@ async fn non_success_http_status_returns_safe_http_error() {
 async fn transport_failure_returns_safe_transport_error() {
     let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
     let address = listener.local_addr().unwrap();
-    drop(listener);
     let url = Url::parse(&format!("http://{address}/oauth")).unwrap();
     let client = GitHubOAuthClient::with_endpoint_urls(CLIENT_ID.to_string(), url.clone(), url);
+    let server = tokio::spawn(async move {
+        let (mut socket, request) = accept_request(&listener).await;
+        socket.shutdown().await.unwrap();
+        request
+    });
 
     let result = client.poll_access_token(DEVICE_CODE).await;
+    server.await.unwrap();
 
     assert_safe_error(
         result.unwrap_err(),
@@ -255,8 +400,23 @@ async fn transport_failure_returns_safe_transport_error() {
 }
 
 #[tokio::test]
+async fn response_exactly_64_kib_is_not_classified_as_too_large() {
+    let raw_body = "x".repeat(MAX_RESPONSE_BYTES);
+    let (client, server) = client_with_response("200 OK", raw_body.clone()).await;
+
+    let result = client.poll_access_token(DEVICE_CODE).await;
+    server.await.unwrap();
+
+    assert_safe_error(
+        result.unwrap_err(),
+        GitHubDeviceFlowErrorKind::MalformedResponse,
+        &[&raw_body, DEVICE_CODE, ACCESS_TOKEN],
+    );
+}
+
+#[tokio::test]
 async fn response_larger_than_64_kib_is_rejected_without_exposing_body() {
-    let raw_body = format!("{ACCESS_TOKEN}{}", "x".repeat(64 * 1024));
+    let raw_body = format!("{ACCESS_TOKEN}{}", "x".repeat(MAX_RESPONSE_BYTES));
     let (client, server) = client_with_response("200 OK", raw_body.clone()).await;
 
     let result = client.poll_access_token(DEVICE_CODE).await;
@@ -269,15 +429,117 @@ async fn response_larger_than_64_kib_is_rejected_without_exposing_body() {
     );
 }
 
-fn request_form(request: &reqwest::Request) -> HashMap<String, String> {
+#[tokio::test]
+async fn declared_oversized_content_length_is_rejected_before_body_arrives() {
+    let response = format!(
+        "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
+        MAX_RESPONSE_BYTES + 1
+    )
+    .into_bytes();
+    let (client, server) = client_with_raw_response(response, Duration::from_secs(1)).await;
+
+    let result = timeout(
+        Duration::from_millis(300),
+        client.poll_access_token(DEVICE_CODE),
+    )
+    .await;
+    server.await.unwrap();
+
+    assert_safe_error(
+        result
+            .expect("declared oversized response should be rejected before reading its body")
+            .unwrap_err(),
+        GitHubDeviceFlowErrorKind::ResponseTooLarge,
+        &[DEVICE_CODE, ACCESS_TOKEN],
+    );
+}
+
+#[tokio::test]
+async fn chunked_unknown_length_overflow_is_rejected() {
+    let body = "x".repeat(MAX_RESPONSE_BYTES + 1);
+    let response = format!(
+        "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ntransfer-encoding: chunked\r\nconnection: close\r\n\r\n{:X}\r\n{body}\r\n0\r\n\r\n",
+        body.len()
+    )
+    .into_bytes();
+    let (client, server) = client_with_raw_response(response, Duration::ZERO).await;
+
+    let result = client.poll_access_token(DEVICE_CODE).await;
+    server.await.unwrap();
+
+    assert_safe_error(
+        result.unwrap_err(),
+        GitHubDeviceFlowErrorKind::ResponseTooLarge,
+        &[DEVICE_CODE, ACCESS_TOKEN],
+    );
+}
+
+#[tokio::test]
+async fn temporary_and_permanent_redirects_are_not_followed() {
+    for status in ["307 Temporary Redirect", "308 Permanent Redirect"] {
+        let target_listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let target_address = target_listener.local_addr().unwrap();
+        let target_url = format!("http://{target_address}/redirect-target");
+        let target_server = tokio::spawn(async move {
+            match timeout(Duration::from_millis(500), target_listener.accept()).await {
+                Ok(Ok((mut socket, _))) => {
+                    let _request = read_request(&mut socket).await;
+                    let body = r#"{"error":"authorization_pending"}"#;
+                    let response = format!(
+                        "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    socket.write_all(response.as_bytes()).await.unwrap();
+                    true
+                }
+                Ok(Err(error)) => panic!("redirect target accept failed: {error}"),
+                Err(_) => false,
+            }
+        });
+        let response = format!(
+            "HTTP/1.1 {status}\r\nlocation: {target_url}\r\ncontent-length: 0\r\nconnection: close\r\n\r\n"
+        )
+        .into_bytes();
+        let (client, redirect_server) = client_with_raw_response(response, Duration::ZERO).await;
+
+        let result = client.poll_access_token(DEVICE_CODE).await;
+        redirect_server.await.unwrap();
+        let target_contacted = target_server.await.unwrap();
+
+        assert_safe_error(
+            result.unwrap_err(),
+            GitHubDeviceFlowErrorKind::Http,
+            &[DEVICE_CODE, ACCESS_TOKEN],
+        );
+        assert!(!target_contacted, "client followed {status}");
+    }
+}
+
+fn request_form(request: &reqwest::Request) -> Vec<(String, String)> {
     decoded_form(request.body().unwrap().as_bytes().unwrap())
 }
 
-fn decoded_form(body: &[u8]) -> HashMap<String, String> {
+fn decoded_form(body: &[u8]) -> Vec<(String, String)> {
     url::form_urlencoded::parse(body).into_owned().collect()
 }
 
-fn assert_forbidden_fields_absent(form: &HashMap<String, String>) {
+fn assert_form_fields(form: &[(String, String)], expected: &[(&str, &str)]) {
+    assert_eq!(form.len(), expected.len(), "unexpected form field count");
+    for (expected_name, expected_value) in expected {
+        let matching = form
+            .iter()
+            .filter(|(name, _)| name == expected_name)
+            .collect::<Vec<_>>();
+        assert_eq!(
+            matching.len(),
+            1,
+            "expected exactly one {expected_name} form field"
+        );
+        assert_eq!(matching[0].1, *expected_value);
+    }
+}
+
+fn assert_forbidden_fields_absent(form: &[(String, String)]) {
     for forbidden in [
         "client_secret",
         "redirect_uri",
@@ -285,13 +547,16 @@ fn assert_forbidden_fields_absent(form: &HashMap<String, String>) {
         "code_verifier",
         "code_challenge",
     ] {
-        assert!(!form.contains_key(forbidden), "found forbidden {forbidden}");
+        assert!(
+            !form.iter().any(|(name, _)| name == forbidden),
+            "found forbidden {forbidden}"
+        );
     }
 }
 
 async fn assert_poll_error(error_name: &str, expected_kind: GitHubDeviceFlowErrorKind) {
     let body = format!(
-        r#"{{"error":"{error_name}","error_description":"raw oauth detail","device_code":"{DEVICE_CODE}","access_token":"{ACCESS_TOKEN}"}}"#
+        r#"{{"error":"{error_name}","error_description":"raw oauth detail {DEVICE_CODE} {ACCESS_TOKEN}"}}"#
     );
     let (client, server) = client_with_response("200 OK", body.clone()).await;
     let result = client.poll_access_token(DEVICE_CODE).await;
@@ -318,8 +583,12 @@ fn assert_safe_error(
     expected_kind: GitHubDeviceFlowErrorKind,
     forbidden: &[&str],
 ) {
+    fn assert_std_error(_: &(dyn std::error::Error + 'static)) {}
+
     assert_eq!(error.kind(), expected_kind);
-    let rendered = format!("{} {error:?}", error.safe_message());
+    assert_std_error(&error);
+    assert_eq!(error.to_string(), error.safe_message());
+    let rendered = format!("{} {error:?} {error}", error.safe_message());
     for value in forbidden {
         assert!(
             !value.is_empty() && !rendered.contains(value),
@@ -332,17 +601,27 @@ async fn client_with_response(
     status: &'static str,
     body: String,
 ) -> (GitHubOAuthClient, JoinHandle<CapturedRequest>) {
+    let response = format!(
+            "HTTP/1.1 {status}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+            body.len()
+        )
+        .into_bytes();
+    client_with_raw_response(response, Duration::ZERO).await
+}
+
+async fn client_with_raw_response(
+    response: Vec<u8>,
+    hold_after_write: Duration,
+) -> (GitHubOAuthClient, JoinHandle<CapturedRequest>) {
     let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
     let address = listener.local_addr().unwrap();
     let url = Url::parse(&format!("http://{address}/oauth")).unwrap();
     let server = tokio::spawn(async move {
-        let (mut socket, _) = listener.accept().await.unwrap();
-        let request = read_request(&mut socket).await;
-        let response = format!(
-            "HTTP/1.1 {status}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
-            body.len()
-        );
-        socket.write_all(response.as_bytes()).await.unwrap();
+        let (mut socket, request) = accept_request(&listener).await;
+        socket.write_all(&response).await.unwrap();
+        if !hold_after_write.is_zero() {
+            tokio::time::sleep(hold_after_write).await;
+        }
         request
     });
     (
@@ -351,11 +630,23 @@ async fn client_with_response(
     )
 }
 
-async fn read_request(socket: &mut tokio::net::TcpStream) -> CapturedRequest {
+async fn accept_request(listener: &TcpListener) -> (TcpStream, CapturedRequest) {
+    let (mut socket, _) = timeout(TEST_IO_TIMEOUT, listener.accept())
+        .await
+        .expect("timed out waiting for OAuth client request")
+        .unwrap();
+    let request = read_request(&mut socket).await;
+    (socket, request)
+}
+
+async fn read_request(socket: &mut TcpStream) -> CapturedRequest {
     let mut request = Vec::new();
     let header_end = loop {
         let mut chunk = [0_u8; 1024];
-        let read = socket.read(&mut chunk).await.unwrap();
+        let read = timeout(TEST_IO_TIMEOUT, socket.read(&mut chunk))
+            .await
+            .expect("timed out reading OAuth request headers")
+            .unwrap();
         assert!(read > 0, "client closed before sending request headers");
         request.extend_from_slice(&chunk[..read]);
         if let Some(index) = request.windows(4).position(|window| window == b"\r\n\r\n") {
@@ -377,7 +668,10 @@ async fn read_request(socket: &mut tokio::net::TcpStream) -> CapturedRequest {
         .unwrap();
     while request.len() < header_end + content_length {
         let mut chunk = [0_u8; 1024];
-        let read = socket.read(&mut chunk).await.unwrap();
+        let read = timeout(TEST_IO_TIMEOUT, socket.read(&mut chunk))
+            .await
+            .expect("timed out reading OAuth request body")
+            .unwrap();
         assert!(read > 0, "client closed before sending the request body");
         request.extend_from_slice(&chunk[..read]);
     }

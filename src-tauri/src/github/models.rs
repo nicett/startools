@@ -56,14 +56,25 @@ pub struct GitHubAuthenticatedUser {
     pub login: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Deserialize)]
 pub struct GitHubAccessToken {
     pub access_token: String,
     pub token_type: String,
     pub scope: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+impl std::fmt::Debug for GitHubAccessToken {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("GitHubAccessToken")
+            .field("credential", &"<redacted>")
+            .field("token_type", &self.token_type)
+            .field("scope", &self.scope)
+            .finish()
+    }
+}
+
+#[derive(Clone, PartialEq, Eq, Deserialize)]
 pub struct GitHubDeviceCode {
     pub device_code: String,
     pub user_code: String,
@@ -73,15 +84,37 @@ pub struct GitHubDeviceCode {
     pub interval: u64,
 }
 
+impl std::fmt::Debug for GitHubDeviceCode {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("GitHubDeviceCode")
+            .field("credentials", &"<redacted>")
+            .field("verification_uri", &self.verification_uri)
+            .field("expires_in", &self.expires_in)
+            .field("interval", &self.interval)
+            .finish()
+    }
+}
+
 fn default_device_poll_interval() -> u64 {
     5
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub enum GitHubDeviceTokenPoll {
     Pending,
     SlowDown,
     Authorized(GitHubAccessToken),
+}
+
+impl std::fmt::Debug for GitHubDeviceTokenPoll {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Pending => formatter.write_str("Pending"),
+            Self::SlowDown => formatter.write_str("SlowDown"),
+            Self::Authorized(token) => formatter.debug_tuple("Authorized").field(token).finish(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -115,3 +148,11 @@ impl GitHubDeviceFlowError {
         self.safe_message
     }
 }
+
+impl std::fmt::Display for GitHubDeviceFlowError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(self.safe_message)
+    }
+}
+
+impl std::error::Error for GitHubDeviceFlowError {}

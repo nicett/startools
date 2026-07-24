@@ -17,6 +17,8 @@ use super::{
     SettingsPayload,
 };
 
+// Task 5 complete_github_login will consume this helper.
+#[allow(dead_code)]
 pub(super) async fn mount_active_account_into_state(
     state: &AppState,
     app_data_dir: &Path,

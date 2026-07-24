@@ -221,6 +221,8 @@ pub async fn save_settings_payload_with_storage_paths_and_local_embedding_data_d
     .await
 }
 
+// Task 5 complete_github_login will consume this helper.
+#[allow(dead_code)]
 pub(super) async fn persist_settings_patch(
     state: &AppState,
     patch: SettingsInput,

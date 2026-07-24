@@ -20,7 +20,6 @@ mod job_maintenance_commands;
 mod local_embedding_commands;
 mod local_embedding_events;
 mod local_embedding_payload;
-mod oauth_callback;
 mod oauth_config;
 mod oauth_login;
 mod repository_payloads;
@@ -32,7 +31,6 @@ mod storage_usage_payload;
 mod sync_payload;
 mod vector_index_payload;
 
-use account_session::mount_active_account_into_state;
 pub use account_session::{
     purge_current_account_and_sign_out_payload, sign_out_current_account_payload,
 };
@@ -68,7 +66,7 @@ use repository_payloads::{
     analyze_repository_payload_for_state, get_repository_detail_payload_for_state,
     list_repositories_payload_for_state,
 };
-use settings_commands::{load_settings_payload_for_state, persist_settings_patch};
+use settings_commands::load_settings_payload_for_state;
 pub use settings_commands::{
     save_settings_patch_payload_for_state, save_settings_payload_for_state,
     save_settings_payload_with_storage_paths_and_local_embedding_data_dir,

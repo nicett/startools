@@ -1,5 +1,4 @@
 use super::external_url::validate_external_url;
-use super::oauth_callback::{callback_locale, github_callback_html, github_callback_url_for_port};
 use super::oauth_config::{resolve_github_client_id, OFFICIAL_GITHUB_CLIENT_ID};
 use super::settings_commands::load_settings_payload_for_state;
 use super::settings_merge::{merge_settings, merge_settings_patch, non_empty};
@@ -280,38 +279,6 @@ fn github_client_id_defaults_to_official_id() {
         resolve_github_client_id(Some("   ")),
         OFFICIAL_GITHUB_CLIENT_ID
     );
-}
-
-#[test]
-fn callback_locale_maps_all_zh_variants_to_simplified_chinese() {
-    assert_eq!(callback_locale(Some("zh-HK,zh;q=0.9")), "zh-CN");
-    assert_eq!(callback_locale(Some("zh-TW")), "zh-CN");
-}
-
-#[test]
-fn github_callback_url_uses_bound_listener_port() {
-    assert_eq!(
-        github_callback_url_for_port(49152),
-        "http://127.0.0.1:49152/github/oauth/callback"
-    );
-}
-
-#[test]
-fn commands_oauth_startup_does_not_use_fixed_callback_port() {
-    let source = include_str!("../commands.rs");
-    assert!(!source.contains(&format!("{}{}", "GITHUB_CALLBACK_", "ADDR")));
-    assert!(!source.contains(&format!("{}{}", ":38", "081")));
-}
-
-#[test]
-fn callback_html_uses_localized_copy() {
-    let zh_success = github_callback_html(true, Some("zh-CN"));
-    let en_failure = github_callback_html(false, Some("en-US,en;q=0.8"));
-
-    assert!(zh_success.contains("GitHub 登录完成"));
-    assert!(zh_success.contains("可以返回 StarTools"));
-    assert!(en_failure.contains("GitHub login failed"));
-    assert!(en_failure.contains("Return to StarTools and try again."));
 }
 
 #[tokio::test]

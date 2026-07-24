@@ -2,9 +2,7 @@ use reqwest::header::ACCEPT;
 use serde::Deserialize;
 use url::Url;
 
-use crate::http_client::{
-    build_bounded_http_client, DEFAULT_CONNECT_TIMEOUT, OAUTH_REQUEST_TIMEOUT,
-};
+use crate::http_client::{DEFAULT_CONNECT_TIMEOUT, OAUTH_REQUEST_TIMEOUT};
 
 use super::{
     GitHubAccessToken, GitHubDeviceCode, GitHubDeviceFlowError, GitHubDeviceFlowErrorKind,
@@ -28,11 +26,26 @@ pub struct GitHubOAuthClient {
     http: reqwest::Client,
 }
 
-#[derive(Debug, Deserialize)]
-#[serde(untagged)]
-enum GitHubDeviceTokenWireResponse {
-    Error { error: String },
-    Success(GitHubAccessToken),
+#[derive(Deserialize)]
+struct GitHubDeviceCodeWireResponse {
+    device_code: String,
+    user_code: String,
+    verification_uri: String,
+    expires_in: u64,
+    #[serde(default = "default_device_poll_interval")]
+    interval: u64,
+}
+
+#[derive(Deserialize)]
+struct GitHubDeviceTokenWireResponse {
+    #[serde(default)]
+    error: Option<String>,
+    #[serde(default)]
+    access_token: Option<String>,
+    #[serde(default)]
+    token_type: Option<String>,
+    #[serde(default)]
+    scope: Option<String>,
 }
 
 impl GitHubOAuthClient {
@@ -93,18 +106,28 @@ impl GitHubOAuthClient {
             .await
             .map_err(|_| transport_error())?;
         let body = read_success_response(response).await?;
-        let device_code = serde_json::from_slice::<GitHubDeviceCode>(&body)
+        let wire_response = serde_json::from_slice::<GitHubDeviceCodeWireResponse>(&body)
             .map_err(|_| malformed_response_error())?;
-
-        if device_code.device_code.is_empty()
-            || device_code.user_code.is_empty()
-            || device_code.verification_uri.is_empty()
-            || device_code.expires_in == 0
-        {
+        let Some(device_code) = trimmed_nonempty(&wire_response.device_code) else {
+            return Err(malformed_response_error());
+        };
+        let Some(user_code) = trimmed_nonempty(&wire_response.user_code) else {
+            return Err(malformed_response_error());
+        };
+        let Some(verification_uri) = trimmed_nonempty(&wire_response.verification_uri) else {
+            return Err(malformed_response_error());
+        };
+        if wire_response.expires_in == 0 || wire_response.interval == 0 {
             return Err(malformed_response_error());
         }
 
-        Ok(device_code)
+        Ok(GitHubDeviceCode {
+            device_code: device_code.to_string(),
+            user_code: user_code.to_string(),
+            verification_uri: verification_uri.to_string(),
+            expires_in: wire_response.expires_in,
+            interval: wire_response.interval,
+        })
     }
 
     pub async fn poll_access_token(
@@ -120,13 +143,28 @@ impl GitHubOAuthClient {
         let wire_response = serde_json::from_slice::<GitHubDeviceTokenWireResponse>(&body)
             .map_err(|_| malformed_response_error())?;
 
-        match wire_response {
-            GitHubDeviceTokenWireResponse::Success(token) if !token.access_token.is_empty() => {
-                Ok(GitHubDeviceTokenPoll::Authorized(token))
+        if let Some(error) = wire_response.error {
+            if wire_response.access_token.is_some()
+                || wire_response.token_type.is_some()
+                || wire_response.scope.is_some()
+            {
+                return Err(malformed_response_error());
             }
-            GitHubDeviceTokenWireResponse::Success(_) => Err(malformed_response_error()),
-            GitHubDeviceTokenWireResponse::Error { error } => map_oauth_error(&error),
+            return map_oauth_error(&error);
         }
+
+        let access_token = trimmed_required(wire_response.access_token)?;
+        let token_type = trimmed_required(wire_response.token_type)?;
+        let scope = trimmed_required(wire_response.scope)?;
+        if !token_type.eq_ignore_ascii_case("bearer") {
+            return Err(malformed_response_error());
+        }
+
+        Ok(GitHubDeviceTokenPoll::Authorized(GitHubAccessToken {
+            access_token,
+            token_type,
+            scope,
+        }))
     }
 }
 
@@ -137,6 +175,15 @@ async fn read_success_response(
         return Err(GitHubDeviceFlowError::new(
             GitHubDeviceFlowErrorKind::Http,
             HTTP_MESSAGE,
+        ));
+    }
+    if response
+        .content_length()
+        .is_some_and(|length| length > MAX_OAUTH_RESPONSE_BYTES as u64)
+    {
+        return Err(GitHubDeviceFlowError::new(
+            GitHubDeviceFlowErrorKind::ResponseTooLarge,
+            RESPONSE_TOO_LARGE_MESSAGE,
         ));
     }
 
@@ -173,12 +220,20 @@ fn map_oauth_error(error: &str) -> Result<GitHubDeviceTokenPoll, GitHubDeviceFlo
             GitHubDeviceFlowErrorKind::InvalidClient,
             "GitHub OAuth client ID is invalid",
         )),
+        "incorrect_device_code" => Err(GitHubDeviceFlowError::new(
+            GitHubDeviceFlowErrorKind::Expired,
+            "GitHub device authorization code is invalid or expired",
+        )),
         _ => Err(malformed_response_error()),
     }
 }
 
 fn oauth_http_client() -> reqwest::Client {
-    build_bounded_http_client(None, DEFAULT_CONNECT_TIMEOUT, OAUTH_REQUEST_TIMEOUT)
+    reqwest::Client::builder()
+        .connect_timeout(DEFAULT_CONNECT_TIMEOUT)
+        .timeout(OAUTH_REQUEST_TIMEOUT)
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
         .expect("bounded GitHub OAuth HTTP client configuration is valid")
 }
 
@@ -191,4 +246,20 @@ fn malformed_response_error() -> GitHubDeviceFlowError {
         GitHubDeviceFlowErrorKind::MalformedResponse,
         MALFORMED_RESPONSE_MESSAGE,
     )
+}
+
+fn default_device_poll_interval() -> u64 {
+    5
+}
+
+fn trimmed_nonempty(value: &str) -> Option<&str> {
+    let value = value.trim();
+    (!value.is_empty()).then_some(value)
+}
+
+fn trimmed_required(value: Option<String>) -> Result<String, GitHubDeviceFlowError> {
+    let value = value.ok_or_else(malformed_response_error)?;
+    trimmed_nonempty(&value)
+        .map(ToOwned::to_owned)
+        .ok_or_else(malformed_response_error)
 }
