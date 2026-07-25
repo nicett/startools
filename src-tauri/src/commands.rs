@@ -58,7 +58,11 @@ pub use local_embedding_commands::{
     start_model_download_payload_with_installer_and_renew_interval_for_test,
     start_model_download_payload_with_installer_for_test,
 };
-use oauth_login::github_login_payload;
+pub use oauth_login::{
+    cancel_github_login_payload, complete_github_login_payload_with_clients,
+    start_github_login_payload_with_client,
+};
+use oauth_login::{complete_github_login_payload, start_github_login_payload};
 pub use repository_payloads::{
     analyze_repository_payload, get_repository_detail_payload, list_repositories_payload,
 };
@@ -190,10 +194,25 @@ pub async fn start_embedding_index_build(
 pub async fn start_github_login(
     app: AppHandle,
     state: State<'_, AppState>,
+) -> Result<GitHubDeviceLoginStartPayload, CommandError> {
+    start_github_login_payload(&app, &state).await
+}
+
+#[tauri::command]
+pub async fn complete_github_login(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    session_id: String,
 ) -> Result<GitHubLoginPayload, CommandError> {
-    github_login_payload(&app, &state)
-        .await
-        .map_err(|error| sanitize_command_error(error, "Failed to sign in with GitHub"))
+    complete_github_login_payload(&app, &state, &session_id).await
+}
+
+#[tauri::command]
+pub fn cancel_github_login(
+    state: State<'_, AppState>,
+    session_id: String,
+) -> Result<GitHubDeviceLoginCancelPayload, CommandError> {
+    Ok(cancel_github_login_payload(&state, &session_id))
 }
 
 #[tauri::command]

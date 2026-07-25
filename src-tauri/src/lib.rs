@@ -226,6 +226,8 @@ pub fn run() {
             commands::save_settings,
             commands::start_embedding_index_build,
             commands::start_github_login,
+            commands::complete_github_login,
+            commands::cancel_github_login,
             commands::sign_out_current_account,
             commands::purge_current_account_and_sign_out,
             commands::request_github_star_sync,

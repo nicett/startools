@@ -1,24 +1,27 @@
 use startools_lib::app_state::{resolve_account_storage_paths, AppState, MountedAccountState};
 use startools_lib::commands::{
-    analyze_repository_payload, clear_failed_jobs_payload_for_state,
-    get_job_center_payload_for_state, get_repository_detail_payload, list_repositories_payload,
-    load_dashboard_payload, load_settings_payload, load_settings_payload_with_storage_paths,
+    analyze_repository_payload, cancel_github_login_payload, clear_failed_jobs_payload_for_state,
+    complete_github_login_payload_with_clients, get_job_center_payload_for_state,
+    get_repository_detail_payload, list_repositories_payload, load_dashboard_payload,
+    load_settings_payload, load_settings_payload_with_storage_paths,
     load_settings_payload_with_storage_paths_and_local_embedding_data_dir,
     recover_interrupted_model_download_jobs, retry_failed_jobs_payload_for_state,
     retry_job_items_payload_for_state, run_ai_finder_command_payload_for_state,
     save_settings_payload_for_state,
     save_settings_payload_with_storage_paths_and_local_embedding_data_dir,
     semantic_search_payloads_for_state, start_embedding_index_build_job_payload_for_state,
+    start_github_login_payload_with_client,
     start_model_download_payload_with_installer_and_renew_interval_for_test,
     start_model_download_payload_with_installer_for_test, AiFinderCandidatePayload, AiFinderInput,
     AiFinderPayload, AiFinderReasonGroupPayload, AnalyzeRepositoryPayload, ChatTestPayload,
-    DashboardPayload, GitHubAuthorizationState, JobCenterInput,
+    DashboardPayload, GitHubAuthorizationState, GitHubDeviceLoginStartPayload, JobCenterInput,
     LocalEmbeddingModelInstallProgressPayload, LocalEmbeddingModelPayload,
     LocalEmbeddingModelsPayload, RepositoryDetailPayload, RepositoryListInput,
     RepositoryListItemPayload, RepositoryListPayload, RetryJobItemsInput, SettingsPayload,
     SyncRequestPayload,
 };
 use startools_lib::error::{AppError, AppResult};
+use startools_lib::github::GitHubOAuthClient;
 use startools_lib::search::ai_finder::run_ai_finder_payload;
 use startools_lib::search::local_embedding_runtime::local_embedding_cache_dir_from_data_dir;
 use startools_lib::storage::repositories::ensure_account_storage_initialized;
@@ -43,6 +46,7 @@ use std::{
     thread,
     time::Duration,
 };
+use url::Url;
 use uuid::Uuid;
 
 fn sample_repository_input(
@@ -216,6 +220,554 @@ fn seed_installed_local_model(app_data_dir: &std::path::Path, model_id: &str) {
     fs::create_dir_all(&snapshot_dir).unwrap();
     fs::write(blobs_dir.join("blob-a"), [1_u8, 2, 3, 4]).unwrap();
     fs::write(snapshot_dir.join("model.onnx"), [5_u8, 6, 7, 8]).unwrap();
+}
+
+async fn device_code_server(
+    verification_uri: &str,
+) -> (
+    GitHubOAuthClient,
+    Arc<AtomicUsize>,
+    tokio::task::JoinHandle<()>,
+) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let endpoint = Url::parse(&format!("http://{address}/oauth")).unwrap();
+    let request_count = Arc::new(AtomicUsize::new(0));
+    let server_request_count = request_count.clone();
+    let verification_uri = verification_uri.to_string();
+    let server = tokio::spawn(async move {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        let mut request = [0_u8; 4096];
+        let _ = socket.read(&mut request).await.unwrap();
+        server_request_count.fetch_add(1, Ordering::SeqCst);
+        let body = format!(
+            r#"{{"device_code":"device-secret","user_code":"ABCD-EFGH","verification_uri":"{verification_uri}","expires_in":900,"interval":5}}"#
+        );
+        let response = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        socket.write_all(response.as_bytes()).await.unwrap();
+    });
+    (
+        GitHubOAuthClient::with_endpoint_urls("Iv1.local".to_string(), endpoint.clone(), endpoint),
+        request_count,
+        server,
+    )
+}
+
+async fn device_flow_sequence_server(
+    bodies: Vec<String>,
+) -> (
+    GitHubOAuthClient,
+    Url,
+    Arc<AtomicUsize>,
+    tokio::task::JoinHandle<()>,
+) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let endpoint = Url::parse(&format!("http://{address}/")).unwrap();
+    let request_count = Arc::new(AtomicUsize::new(0));
+    let server_request_count = request_count.clone();
+    let server = tokio::spawn(async move {
+        for body in bodies {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut request = [0_u8; 4096];
+            let _ = socket.read(&mut request).await.unwrap();
+            server_request_count.fetch_add(1, Ordering::SeqCst);
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            socket.write_all(response.as_bytes()).await.unwrap();
+        }
+    });
+    (
+        GitHubOAuthClient::with_endpoint_urls(
+            "Iv1.local".to_string(),
+            endpoint.clone(),
+            endpoint.clone(),
+        ),
+        endpoint,
+        request_count,
+        server,
+    )
+}
+
+async fn device_login_state() -> AppState {
+    let secret_store = InMemorySecretStore::shared();
+    let db = Db::controller_in_memory()
+        .await
+        .unwrap()
+        .with_secret_store(secret_store.clone());
+    AppState::controller_only(db, ":memory:").with_secret_store(secret_store)
+}
+
+#[tokio::test]
+async fn github_device_login_start_returns_safe_payload_and_reuses_live_session() {
+    let state = device_login_state().await;
+    let (client, request_count, server) =
+        device_code_server("https://github.com/login/device").await;
+
+    let first: GitHubDeviceLoginStartPayload =
+        start_github_login_payload_with_client(&state, &client, |_| Ok(()))
+            .await
+            .unwrap();
+    server.await.unwrap();
+    let second = start_github_login_payload_with_client(&state, &client, |_| Ok(()))
+        .await
+        .unwrap();
+
+    assert_eq!(first, second);
+    assert_eq!(request_count.load(Ordering::SeqCst), 1);
+    let serialized = serde_json::to_string(&first).unwrap();
+    assert!(!serialized.contains("device-secret"));
+    assert!(!serialized.contains("access_token"));
+    assert!(first.browser_opened);
+}
+
+#[tokio::test]
+async fn github_device_login_browser_failure_keeps_device_session_usable() {
+    let state = device_login_state().await;
+    let (client, _, server) = device_code_server("https://github.com/login/device").await;
+
+    let payload = start_github_login_payload_with_client(&state, &client, |_| {
+        Err(AppError::Config("blocked".to_string()))
+    })
+    .await
+    .unwrap();
+    server.await.unwrap();
+
+    assert!(!payload.browser_opened);
+    assert!(!payload.user_code.is_empty());
+    assert!(state
+        .github_device_logins()
+        .get(&payload.session_id)
+        .is_some());
+}
+
+#[tokio::test]
+async fn github_device_login_start_rejects_untrusted_verification_uri() {
+    let state = device_login_state().await;
+    let (client, _, server) = device_code_server("https://example.com/login/device").await;
+
+    let error = start_github_login_payload_with_client(&state, &client, |_| Ok(()))
+        .await
+        .unwrap_err();
+    server.await.unwrap();
+
+    assert_eq!(error.kind, "github_login_failed");
+    assert!(!error.message.contains("example.com"));
+}
+
+#[tokio::test]
+async fn github_device_login_completion_persists_mounts_and_returns_safe_identity() {
+    let state = device_login_state().await;
+    let app_data_dir = unique_temp_path("github-device-login-complete");
+    let responses = vec![
+        r#"{"device_code":"device-secret","user_code":"ABCD-EFGH","verification_uri":"https://github.com/login/device","expires_in":900,"interval":5}"#.to_string(),
+        r#"{"access_token":"access-token-secret","token_type":"bearer","scope":"read:user,user:email"}"#.to_string(),
+        r#"{"id":701,"login":"octo"}"#.to_string(),
+    ];
+    let (client, api_base, request_count, server) = device_flow_sequence_server(responses).await;
+    let start = start_github_login_payload_with_client(&state, &client, |_| Ok(()))
+        .await
+        .unwrap();
+    let completion_state = state.clone();
+    let completion_client = client.clone();
+    let completion_dir = app_data_dir.clone();
+    let completion = tokio::spawn(async move {
+        complete_github_login_payload_with_clients(
+            &completion_state,
+            &completion_dir,
+            &start.session_id,
+            &completion_client,
+            api_base,
+        )
+        .await
+    });
+
+    tokio::task::yield_now().await;
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    let payload = completion.await.unwrap().unwrap();
+    server.await.unwrap();
+
+    assert_eq!(payload.github_login, "octo");
+    assert_eq!(request_count.load(Ordering::SeqCst), 3);
+    assert_eq!(
+        state
+            .controller_db
+            .current_account()
+            .await
+            .unwrap()
+            .unwrap()
+            .github_user_id,
+        701
+    );
+    assert_eq!(
+        state.mounted_account().unwrap().account_id,
+        state
+            .controller_db
+            .current_account()
+            .await
+            .unwrap()
+            .unwrap()
+            .id
+    );
+    let serialized = serde_json::to_string(&payload).unwrap();
+    assert!(!serialized.contains("device-secret"));
+    assert!(!serialized.contains("access-token-secret"));
+
+    if let Some(mounted) = state.mounted_account() {
+        mounted.db.pool().close().await;
+    }
+    state.controller_db.pool().close().await;
+    remove_dir_all_with_retries(&app_data_dir).unwrap();
+}
+
+#[tokio::test]
+async fn github_device_login_cancel_is_idempotent_and_wakes_completion() {
+    let state = device_login_state().await;
+    let original_account_id = state
+        .controller_db
+        .upsert_account_identity(111, "original", "original-token")
+        .await
+        .unwrap();
+    state
+        .controller_db
+        .activate_github_session(
+            original_account_id,
+            "original-token",
+            state.secret_store.as_ref(),
+        )
+        .await
+        .unwrap();
+    let (client, _, server) = device_code_server("https://github.com/login/device").await;
+    let start = start_github_login_payload_with_client(&state, &client, |_| Ok(()))
+        .await
+        .unwrap();
+    server.await.unwrap();
+    let completion_state = state.clone();
+    let completion_client = client.clone();
+    let completion_session_id = start.session_id.clone();
+    let completion = tokio::spawn(async move {
+        complete_github_login_payload_with_clients(
+            &completion_state,
+            Path::new("unused"),
+            &completion_session_id,
+            &completion_client,
+            Url::parse("http://127.0.0.1:9/").unwrap(),
+        )
+        .await
+    });
+    tokio::task::yield_now().await;
+
+    assert!(cancel_github_login_payload(&state, &start.session_id).cancelled);
+    assert!(!cancel_github_login_payload(&state, &start.session_id).cancelled);
+    let error = tokio::time::timeout(Duration::from_secs(1), completion)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap_err();
+    assert_eq!(error.kind, "github_login_cancelled");
+    assert_eq!(
+        state
+            .controller_db
+            .current_account()
+            .await
+            .unwrap()
+            .unwrap()
+            .id,
+        original_account_id
+    );
+}
+
+#[tokio::test]
+async fn github_device_login_completion_rejects_unknown_session() {
+    let state = device_login_state().await;
+    let endpoint = Url::parse("http://127.0.0.1:9/").unwrap();
+    let client = GitHubOAuthClient::with_endpoint_urls(
+        "Iv1.local".to_string(),
+        endpoint.clone(),
+        endpoint.clone(),
+    );
+
+    let error = complete_github_login_payload_with_clients(
+        &state,
+        Path::new("unused"),
+        "unknown-session",
+        &client,
+        endpoint,
+    )
+    .await
+    .unwrap_err();
+
+    assert_eq!(error.kind, "github_login_failed");
+}
+
+#[tokio::test]
+async fn github_device_login_denial_returns_stable_safe_error() {
+    let state = device_login_state().await;
+    let responses = vec![
+        r#"{"device_code":"device-secret","user_code":"ABCD-EFGH","verification_uri":"https://github.com/login/device","expires_in":900,"interval":5}"#.to_string(),
+        r#"{"error":"access_denied"}"#.to_string(),
+    ];
+    let (client, api_base, _, server) = device_flow_sequence_server(responses).await;
+    let start = start_github_login_payload_with_client(&state, &client, |_| Ok(()))
+        .await
+        .unwrap();
+    let completion_state = state.clone();
+    let completion_client = client.clone();
+    let completion = tokio::spawn(async move {
+        complete_github_login_payload_with_clients(
+            &completion_state,
+            Path::new("unused"),
+            &start.session_id,
+            &completion_client,
+            api_base,
+        )
+        .await
+    });
+
+    tokio::task::yield_now().await;
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    let error = completion.await.unwrap().unwrap_err();
+    server.await.unwrap();
+
+    assert_eq!(error.kind, "github_login_denied");
+    assert!(!error.message.contains("device-secret"));
+}
+
+#[tokio::test]
+async fn github_device_login_completion_respects_pending_and_slow_down() {
+    let state = device_login_state().await;
+    let responses = vec![
+        r#"{"device_code":"device-secret","user_code":"ABCD-EFGH","verification_uri":"https://github.com/login/device","expires_in":900,"interval":5}"#.to_string(),
+        r#"{"error":"authorization_pending"}"#.to_string(),
+        r#"{"error":"slow_down"}"#.to_string(),
+        r#"{"error":"access_denied"}"#.to_string(),
+    ];
+    let (client, api_base, request_count, server) = device_flow_sequence_server(responses).await;
+    let start = start_github_login_payload_with_client(&state, &client, |_| Ok(()))
+        .await
+        .unwrap();
+    let completion_state = state.clone();
+    let completion_client = client.clone();
+    let completion = tokio::spawn(async move {
+        complete_github_login_payload_with_clients(
+            &completion_state,
+            Path::new("unused"),
+            &start.session_id,
+            &completion_client,
+            api_base,
+        )
+        .await
+    });
+
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    wait_for_request_count(&request_count, 2).await;
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    wait_for_request_count(&request_count, 3).await;
+    tokio::time::sleep(Duration::from_secs(9)).await;
+    assert_eq!(request_count.load(Ordering::SeqCst), 3);
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let error = completion.await.unwrap().unwrap_err();
+    server.await.unwrap();
+
+    assert_eq!(request_count.load(Ordering::SeqCst), 4);
+    assert_eq!(error.kind, "github_login_denied");
+}
+
+#[tokio::test]
+async fn github_device_login_expiry_stops_before_polling() {
+    let state = device_login_state().await;
+    let responses = vec![
+        r#"{"device_code":"device-secret","user_code":"ABCD-EFGH","verification_uri":"https://github.com/login/device","expires_in":4,"interval":5}"#.to_string(),
+    ];
+    let (client, api_base, request_count, server) = device_flow_sequence_server(responses).await;
+    let start = start_github_login_payload_with_client(&state, &client, |_| Ok(()))
+        .await
+        .unwrap();
+    server.await.unwrap();
+    tokio::time::pause();
+    let completion_state = state.clone();
+    let completion_client = client.clone();
+    let completion = tokio::spawn(async move {
+        complete_github_login_payload_with_clients(
+            &completion_state,
+            Path::new("unused"),
+            &start.session_id,
+            &completion_client,
+            api_base,
+        )
+        .await
+    });
+
+    tokio::task::yield_now().await;
+    tokio::time::advance(Duration::from_secs(4)).await;
+    let error = completion.await.unwrap().unwrap_err();
+
+    assert_eq!(error.kind, "github_login_expired");
+    assert_eq!(request_count.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn github_device_login_terminal_errors_have_stable_kinds() {
+    let cases = [
+        ("expired_token", "github_login_expired"),
+        ("device_flow_disabled", "github_device_flow_disabled"),
+        ("incorrect_client_credentials", "github_invalid_client"),
+    ];
+    let mut completions = Vec::new();
+    let mut servers = Vec::new();
+    for (oauth_error, expected_kind) in cases {
+        let state = device_login_state().await;
+        let responses = vec![
+            r#"{"device_code":"device-secret","user_code":"ABCD-EFGH","verification_uri":"https://github.com/login/device","expires_in":900,"interval":5}"#.to_string(),
+            format!(r#"{{"error":"{oauth_error}"}}"#),
+        ];
+        let (client, api_base, _, server) = device_flow_sequence_server(responses).await;
+        let start = start_github_login_payload_with_client(&state, &client, |_| Ok(()))
+            .await
+            .unwrap();
+        let completion_client = client.clone();
+        completions.push((
+            expected_kind,
+            tokio::spawn(async move {
+                complete_github_login_payload_with_clients(
+                    &state,
+                    Path::new("unused"),
+                    &start.session_id,
+                    &completion_client,
+                    api_base,
+                )
+                .await
+            }),
+        ));
+        servers.push(server);
+    }
+
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    for (expected_kind, completion) in completions {
+        let error = completion.await.unwrap().unwrap_err();
+        assert_eq!(error.kind, expected_kind);
+        assert!(!error.message.contains("device-secret"));
+    }
+    for server in servers {
+        server.await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn github_device_login_poll_network_failure_returns_safe_error() {
+    let state = device_login_state().await;
+    let (client, _, server) = device_code_server("https://github.com/login/device").await;
+    let start = start_github_login_payload_with_client(&state, &client, |_| Ok(()))
+        .await
+        .unwrap();
+    server.await.unwrap();
+
+    let error = complete_github_login_payload_with_clients(
+        &state,
+        Path::new("unused"),
+        &start.session_id,
+        &client,
+        Url::parse("http://127.0.0.1:9/").unwrap(),
+    )
+    .await
+    .unwrap_err();
+
+    assert_eq!(error.kind, "github_login_network");
+    assert!(!error.message.contains("device-secret"));
+}
+
+#[tokio::test]
+async fn github_device_login_mount_failure_restores_previous_session() {
+    let state = device_login_state().await;
+    let original_account_id = state
+        .controller_db
+        .upsert_account_identity(111, "original", "original-token")
+        .await
+        .unwrap();
+    state
+        .controller_db
+        .activate_github_session(
+            original_account_id,
+            "original-token",
+            state.secret_store.as_ref(),
+        )
+        .await
+        .unwrap();
+    let invalid_app_data_dir = unique_temp_path("github-device-login-mount-failure");
+    fs::write(&invalid_app_data_dir, b"not-a-directory").unwrap();
+    let responses = vec![
+        r#"{"device_code":"device-secret","user_code":"ABCD-EFGH","verification_uri":"https://github.com/login/device","expires_in":900,"interval":5}"#.to_string(),
+        r#"{"access_token":"replacement-token","token_type":"bearer","scope":"read:user,user:email"}"#.to_string(),
+        r#"{"id":702,"login":"replacement"}"#.to_string(),
+    ];
+    let (client, api_base, _, server) = device_flow_sequence_server(responses).await;
+    let start = start_github_login_payload_with_client(&state, &client, |_| Ok(()))
+        .await
+        .unwrap();
+
+    let error = complete_github_login_payload_with_clients(
+        &state,
+        &invalid_app_data_dir,
+        &start.session_id,
+        &client,
+        api_base,
+    )
+    .await
+    .unwrap_err();
+    server.await.unwrap();
+
+    assert_eq!(error.kind, "github_login_storage");
+    assert_eq!(
+        state
+            .controller_db
+            .current_account()
+            .await
+            .unwrap()
+            .unwrap()
+            .id,
+        original_account_id
+    );
+    assert_eq!(
+        state
+            .secret_store
+            .get_secret(&secret_key_for(None, "github_token"))
+            .unwrap()
+            .as_deref(),
+        Some("original-token")
+    );
+    let replacement = state
+        .controller_db
+        .account_by_github_user_id(702)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(state
+        .secret_store
+        .get_secret(&account_secret_key(replacement.id, SecretKind::GithubToken))
+        .unwrap()
+        .is_none());
+    fs::remove_file(invalid_app_data_dir).unwrap();
+}
+
+async fn wait_for_request_count(request_count: &AtomicUsize, expected: usize) {
+    for _ in 0..1_000 {
+        if request_count.load(Ordering::SeqCst) >= expected {
+            return;
+        }
+        tokio::task::yield_now().await;
+    }
+    panic!("timed out waiting for request {expected}");
 }
 
 fn remove_sqlite_file_set(path: &std::path::Path) {

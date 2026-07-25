@@ -23,7 +23,6 @@ const LIFECYCLE_COMPLETED: u8 = 3;
 const LIFECYCLE_EXPIRED: u8 = 4;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[allow(dead_code)]
 pub(crate) enum GitHubPollWaitOutcome {
     Ready,
     Cancelled,
@@ -32,7 +31,6 @@ pub(crate) enum GitHubPollWaitOutcome {
 
 pub struct PendingGitHubLogin {
     pub session_id: String,
-    #[allow(dead_code)]
     pub(crate) device_code: String,
     pub user_code: String,
     pub verification_uri: Url,
@@ -178,7 +176,6 @@ impl PendingGitHubLogin {
         );
     }
 
-    #[allow(dead_code)]
     pub(crate) async fn wait_for_next_poll(&self) -> GitHubPollWaitOutcome {
         loop {
             let notified = self.lifecycle_changed.notified();
