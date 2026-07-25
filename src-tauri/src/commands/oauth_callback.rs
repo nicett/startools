@@ -101,7 +101,7 @@ where
     R: AsyncRead + Unpin,
 {
     let mut request = Vec::new();
-    let mut buffer = [0_u8; 1024];
+    let mut buffer = [0_u8; MAX_GITHUB_CALLBACK_REQUEST_BYTES + 1024];
 
     loop {
         let read = timeout(read_timeout, stream.read(&mut buffer))
@@ -112,17 +112,30 @@ where
             return Err(GitHubCallbackError::Invalid);
         }
 
-        request.extend_from_slice(&buffer[..read]);
-        if let Some(header_end) = find_header_terminator(&request) {
-            if header_end > MAX_GITHUB_CALLBACK_REQUEST_BYTES {
-                return Err(GitHubCallbackError::Invalid);
-            }
-            return parse_request(&request[..header_end]);
-        }
-        if request.len() > MAX_GITHUB_CALLBACK_REQUEST_BYTES {
-            return Err(GitHubCallbackError::Invalid);
+        match append_callback_chunk(&mut request, &buffer[..read])? {
+            Some(header_end) => return parse_request(&request[..header_end]),
+            None => continue,
         }
     }
+}
+
+fn append_callback_chunk(
+    request: &mut Vec<u8>,
+    chunk: &[u8],
+) -> Result<Option<usize>, GitHubCallbackError> {
+    let remaining = MAX_GITHUB_CALLBACK_REQUEST_BYTES
+        .checked_sub(request.len())
+        .ok_or(GitHubCallbackError::Invalid)?;
+    let appended = chunk.len().min(remaining);
+    request.extend_from_slice(&chunk[..appended]);
+
+    if let Some(header_end) = find_header_terminator(request) {
+        return Ok(Some(header_end));
+    }
+    if chunk.len() > remaining || request.len() == MAX_GITHUB_CALLBACK_REQUEST_BYTES {
+        return Err(GitHubCallbackError::Invalid);
+    }
+    Ok(None)
 }
 
 fn find_header_terminator(request: &[u8]) -> Option<usize> {
@@ -467,22 +480,40 @@ mod tests {
         assert!(result.is_ok());
     }
 
-    #[tokio::test]
-    async fn accepts_a_complete_header_with_extra_bytes_from_the_same_read() {
-        let (mut writer, mut reader) = tokio::io::duplex(1024);
-        writer
-            .write_all(
-                b"GET /github/oauth/callback?code=one HTTP/1.1\r\nAccept-Language: en\r\n\r\nignored",
-            )
-            .await
+    #[test]
+    fn appending_a_header_at_the_limit_never_exceeds_the_request_limit() {
+        let mut request = callback_header_at_limit();
+        request.truncate(MAX_GITHUB_CALLBACK_REQUEST_BYTES - 4);
+
+        let header_end = append_callback_chunk(&mut request, b"\r\n\r\nignored")
+            .unwrap()
             .unwrap();
+
+        assert!(header_end == MAX_GITHUB_CALLBACK_REQUEST_BYTES);
+        assert!(request.len() == MAX_GITHUB_CALLBACK_REQUEST_BYTES);
+    }
+
+    #[tokio::test]
+    async fn accepts_a_max_sized_header_when_socket_write_has_trailing_bytes() {
+        let (mut writer, mut reader) = tokio::io::duplex(MAX_GITHUB_CALLBACK_REQUEST_BYTES + 16);
+        let mut request = callback_header_at_limit();
+        request.extend_from_slice(b"ignored");
+        writer.write_all(&request).await.unwrap();
 
         let query = read_github_callback_request(&mut reader, Duration::from_millis(50))
             .await
             .unwrap();
 
         assert!(query.code.as_deref() == Some("one"));
-        assert!(query.accept_language.as_deref() == Some("en"));
+    }
+
+    fn callback_header_at_limit() -> Vec<u8> {
+        let mut request = b"GET /github/oauth/callback?code=one HTTP/1.1\r\nX-Pad: ".to_vec();
+        request.resize(MAX_GITHUB_CALLBACK_REQUEST_BYTES - 4, b'a');
+        request.extend_from_slice(b"\r\n\r\n");
+
+        assert!(request.len() == MAX_GITHUB_CALLBACK_REQUEST_BYTES);
+        request
     }
 
     #[tokio::test]
