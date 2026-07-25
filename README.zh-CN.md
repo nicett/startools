@@ -35,21 +35,16 @@ StarTools 是一个基于 Tauri 的桌面应用，用于把 GitHub Stars 变成�
 npm --prefix frontend ci
 ```
 
-创建 GitHub OAuth App，并把 loopback callback URL 设置为：
-
-```text
-http://127.0.0.1/github/oauth/callback
-```
-
-StarTools 会在登录开始时绑定一个空闲本地端口，并在 OAuth redirect URI 中发送该端口。GitHub 的 loopback redirect 匹配不要求运行时端口与应用设置中的端口一致。
-
-本地开发时，可以在应用启动后的设置页填写 OAuth client ID 和 client secret，也可以在构建时通过环境变量内置：
+StarTools 使用 GitHub OAuth Device Flow。官方构建内置公开的 OAuth Client ID，不使用回调
+URL 或 Client Secret。Fork 维护者应创建 GitHub OAuth App、启用 Device Flow，并在 Rust
+编译时提供自己的公开 Client ID：
 
 ```powershell
 $env:STARTOOLS_GITHUB_CLIENT_ID='your-client-id'
-$env:STARTOOLS_GITHUB_CLIENT_SECRET='your-client-secret'
 npm run dev
 ```
+
+官方构建无需设置该覆盖值。修改后请重新启动 Tauri 开发或构建命令。
 
 启动应用：
 

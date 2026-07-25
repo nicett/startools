@@ -14,19 +14,12 @@ Run the app:
 npm run dev
 ```
 
-For GitHub login, create a GitHub OAuth App with this loopback callback URL:
-
-```text
-http://127.0.0.1/github/oauth/callback
-```
-
-StarTools binds a free local port when sign-in starts and sends that port in the OAuth redirect URI. GitHub's loopback redirect matching does not require the runtime port to match the port in the app settings.
-
-Then either enter the client ID and client secret in Settings, or provide them at build time:
+GitHub login uses OAuth Device Flow. Fork maintainers must create a GitHub OAuth App, enable Device
+Flow, and provide the app's public client ID at Rust compile time. Desktop builds do not use a
+callback URL or client secret:
 
 ```powershell
 $env:STARTOOLS_GITHUB_CLIENT_ID='your-client-id'
-$env:STARTOOLS_GITHUB_CLIENT_SECRET='your-client-secret'
 npm run dev
 ```
 
@@ -83,10 +76,13 @@ The release workflow first runs the verification gate, then builds a Windows NSI
 macOS DMG, and Linux DEB/AppImage packages. It publishes only after every platform bundle succeeds.
 Configure these repository secrets before creating the tag.
 
-OAuth credentials embedded in official builds:
+Optional public OAuth build override:
 
 - `STARTOOLS_GITHUB_CLIENT_ID`
-- `STARTOOLS_GITHUB_CLIENT_SECRET`
+
+Official builds use the repository's compiled public client ID when the override is absent. Revoke
+any client secret that was previously committed, logged, shared, or embedded in a desktop build;
+Device Flow does not require one.
 
 Windows signing:
 

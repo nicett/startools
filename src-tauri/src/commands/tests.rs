@@ -273,6 +273,48 @@ fn github_client_id_trims_embedded_override() {
 }
 
 #[test]
+fn active_github_login_has_no_web_flow_or_client_secret() {
+    let oauth = include_str!("../github/oauth.rs");
+    let commands = include_str!("../commands.rs");
+    let config = include_str!("oauth_config.rs");
+    for forbidden in [
+        ["client_", "secret"].concat(),
+        ["redirect_", "uri"].concat(),
+        ["code_", "verifier"].concat(),
+        ["code_", "challenge"].concat(),
+    ] {
+        assert!(!oauth.contains(&forbidden));
+    }
+    assert!(!commands.contains("mod oauth_callback"));
+    assert!(!config.contains(&["STARTOOLS_GITHUB_CLIENT_", "SECRET"].concat()));
+}
+
+#[test]
+fn distribution_files_have_no_web_oauth_build_inputs() {
+    let active_files = [
+        include_str!("../../../.env.example"),
+        include_str!("../../../.github/workflows/release.yml"),
+        include_str!("../../../README.md"),
+        include_str!("../../../README.zh-CN.md"),
+        include_str!("../../../CONTRIBUTING.md"),
+        include_str!("../../../docs/release/manual-validation.md"),
+    ];
+    for source in active_files {
+        for forbidden in [
+            ["STARTOOLS_GITHUB_CLIENT_", "SECRET"].concat(),
+            ["github/oauth/", "callback"].concat(),
+            ["code_", "verifier"].concat(),
+            ["code_", "challenge"].concat(),
+        ] {
+            assert!(!source.contains(&forbidden), "found {forbidden}");
+        }
+    }
+
+    let cargo = include_str!("../../Cargo.toml");
+    assert!(!cargo.lines().any(|line| line.starts_with("base64 =")));
+}
+
+#[test]
 fn settings_patch_ignores_removed_github_authorization_fields() {
     let patch: SettingsPatchInput = serde_json::from_str(
         r#"{

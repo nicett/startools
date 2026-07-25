@@ -7982,7 +7982,6 @@ dependencies = [
  "arrow-array",
  "arrow-schema",
  "async-trait",
- "base64 0.22.1",
  "chrono",
  "fastembed",
  "futures",
