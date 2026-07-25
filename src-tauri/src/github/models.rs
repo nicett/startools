@@ -168,16 +168,24 @@ pub enum GitHubOAuthErrorKind {
 #[derive(Clone, PartialEq, Eq)]
 pub struct GitHubOAuthError {
     kind: GitHubOAuthErrorKind,
-    safe_message: &'static str,
 }
 
 impl GitHubOAuthError {
-    pub fn new(kind: GitHubOAuthErrorKind, safe_message: &'static str) -> Self {
-        Self { kind, safe_message }
+    pub fn new(kind: GitHubOAuthErrorKind) -> Self {
+        Self { kind }
     }
 
     pub fn kind(&self) -> GitHubOAuthErrorKind {
         self.kind
+    }
+
+    pub fn safe_message(&self) -> &'static str {
+        match self.kind {
+            GitHubOAuthErrorKind::Transport => "Could not connect to GitHub",
+            GitHubOAuthErrorKind::Http => "GitHub returned an unsuccessful response",
+            GitHubOAuthErrorKind::ResponseTooLarge => "GitHub returned an oversized response",
+            GitHubOAuthErrorKind::MalformedResponse => "GitHub returned an invalid response",
+        }
     }
 }
 
@@ -186,14 +194,14 @@ impl std::fmt::Debug for GitHubOAuthError {
         formatter
             .debug_struct("GitHubOAuthError")
             .field("kind", &self.kind)
-            .field("message", &self.safe_message)
+            .field("message", &self.safe_message())
             .finish()
     }
 }
 
 impl std::fmt::Display for GitHubOAuthError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str(self.safe_message)
+        formatter.write_str(self.safe_message())
     }
 }
 

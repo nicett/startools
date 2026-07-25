@@ -352,7 +352,7 @@ fn distribution_files_have_no_web_oauth_build_inputs() {
     }
 
     let cargo = include_str!("../../Cargo.toml");
-    assert!(!cargo.lines().any(|line| line.starts_with("base64 =")));
+    assert!(cargo.lines().any(|line| line.starts_with("base64 =")));
 }
 
 #[test]

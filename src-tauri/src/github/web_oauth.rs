@@ -12,11 +12,6 @@ const DEFAULT_AUTHORIZE_URL: &str = "https://github.com/login/oauth/authorize";
 const DEFAULT_ACCESS_TOKEN_URL: &str = "https://github.com/login/oauth/access_token";
 const MAX_OAUTH_RESPONSE_BYTES: usize = 64 * 1024;
 
-const TRANSPORT_MESSAGE: &str = "Could not connect to GitHub";
-const HTTP_MESSAGE: &str = "GitHub returned an unsuccessful response";
-const RESPONSE_TOO_LARGE_MESSAGE: &str = "GitHub returned an oversized response";
-const MALFORMED_RESPONSE_MESSAGE: &str = "GitHub returned an invalid response";
-
 pub struct GitHubWebOAuthClient {
     client_id: String,
     client_secret: String,
@@ -221,23 +216,17 @@ fn oauth_http_client() -> reqwest::Client {
 }
 
 fn transport_error() -> GitHubOAuthError {
-    GitHubOAuthError::new(GitHubOAuthErrorKind::Transport, TRANSPORT_MESSAGE)
+    GitHubOAuthError::new(GitHubOAuthErrorKind::Transport)
 }
 
 fn http_error() -> GitHubOAuthError {
-    GitHubOAuthError::new(GitHubOAuthErrorKind::Http, HTTP_MESSAGE)
+    GitHubOAuthError::new(GitHubOAuthErrorKind::Http)
 }
 
 fn response_too_large_error() -> GitHubOAuthError {
-    GitHubOAuthError::new(
-        GitHubOAuthErrorKind::ResponseTooLarge,
-        RESPONSE_TOO_LARGE_MESSAGE,
-    )
+    GitHubOAuthError::new(GitHubOAuthErrorKind::ResponseTooLarge)
 }
 
 fn malformed_response_error() -> GitHubOAuthError {
-    GitHubOAuthError::new(
-        GitHubOAuthErrorKind::MalformedResponse,
-        MALFORMED_RESPONSE_MESSAGE,
-    )
+    GitHubOAuthError::new(GitHubOAuthErrorKind::MalformedResponse)
 }

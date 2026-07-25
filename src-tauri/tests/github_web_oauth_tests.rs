@@ -254,6 +254,9 @@ async fn malformed_mixed_null_whitespace_and_non_bearer_responses_are_rejected()
         r#"{"access_token":null,"token_type":"bearer","scope":"read:user"}"#,
         r#"{"access_token":"test-access-token","token_type":null,"scope":"read:user"}"#,
         r#"{"access_token":"test-access-token","token_type":"bearer","scope":null}"#,
+        r#"{"access_token":"","token_type":"bearer","scope":"read:user"}"#,
+        r#"{"access_token":"test-access-token","token_type":"","scope":"read:user"}"#,
+        r#"{"access_token":"test-access-token","token_type":"bearer","scope":""}"#,
         r#"{"access_token":" test-access-token ","token_type":"bearer","scope":"read:user"}"#,
         r#"{"access_token":"test-access-token","token_type":" bearer ","scope":"read:user"}"#,
         r#"{"access_token":"test-access-token","token_type":"bearer","scope":" read:user "}"#,
@@ -328,13 +331,26 @@ async fn oversized_and_exactly_bounded_responses_have_safe_classification() {
 
 #[test]
 fn every_oauth_error_rendering_is_safe() {
-    for kind in [
-        GitHubOAuthErrorKind::Transport,
-        GitHubOAuthErrorKind::Http,
-        GitHubOAuthErrorKind::ResponseTooLarge,
-        GitHubOAuthErrorKind::MalformedResponse,
+    for (kind, expected_message) in [
+        (
+            GitHubOAuthErrorKind::Transport,
+            "Could not connect to GitHub",
+        ),
+        (
+            GitHubOAuthErrorKind::Http,
+            "GitHub returned an unsuccessful response",
+        ),
+        (
+            GitHubOAuthErrorKind::ResponseTooLarge,
+            "GitHub returned an oversized response",
+        ),
+        (
+            GitHubOAuthErrorKind::MalformedResponse,
+            "GitHub returned an invalid response",
+        ),
     ] {
-        let error = GitHubOAuthError::new(kind, "safe fixture error");
+        let error = GitHubOAuthError::new(kind);
+        assert_eq!(error.to_string(), expected_message);
         assert_safe_error(
             error,
             kind,
