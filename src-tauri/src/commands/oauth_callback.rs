@@ -111,13 +111,16 @@ where
         if read == 0 {
             return Err(GitHubCallbackError::Invalid);
         }
-        if read > MAX_GITHUB_CALLBACK_REQUEST_BYTES.saturating_sub(request.len()) {
-            return Err(GitHubCallbackError::Invalid);
-        }
 
         request.extend_from_slice(&buffer[..read]);
         if let Some(header_end) = find_header_terminator(&request) {
+            if header_end > MAX_GITHUB_CALLBACK_REQUEST_BYTES {
+                return Err(GitHubCallbackError::Invalid);
+            }
             return parse_request(&request[..header_end]);
+        }
+        if request.len() > MAX_GITHUB_CALLBACK_REQUEST_BYTES {
+            return Err(GitHubCallbackError::Invalid);
         }
     }
 }
@@ -171,9 +174,9 @@ fn parse_request(request: &[u8]) -> Result<GitHubCallbackQuery, GitHubCallbackEr
     };
     for (name, value) in target.query_pairs() {
         match name.as_ref() {
-            "code" if query.code.is_none() => query.code = Some(value.into_owned()),
-            "state" if query.state.is_none() => query.state = Some(value.into_owned()),
-            "error" if query.error.is_none() => query.error = Some(value.into_owned()),
+            "code" => set_unique_query_value(&mut query.code, value.into_owned())?,
+            "state" => set_unique_query_value(&mut query.state, value.into_owned())?,
+            "error" => set_unique_query_value(&mut query.error, value.into_owned())?,
             _ => {}
         }
     }
@@ -184,12 +187,40 @@ fn parse_request(request: &[u8]) -> Result<GitHubCallbackQuery, GitHubCallbackEr
         let Some((name, value)) = header.split_once(':') else {
             return Err(GitHubCallbackError::Invalid);
         };
-        if name.trim().eq_ignore_ascii_case("accept-language") && query.accept_language.is_none() {
+        if !is_http_field_name(name) {
+            return Err(GitHubCallbackError::Invalid);
+        }
+        if name.eq_ignore_ascii_case("accept-language") && query.accept_language.is_none() {
             query.accept_language = Some(value.trim().to_owned());
         }
     }
 
     Ok(query)
+}
+
+fn set_unique_query_value(
+    slot: &mut Option<String>,
+    value: String,
+) -> Result<(), GitHubCallbackError> {
+    if slot.is_some() {
+        return Err(GitHubCallbackError::Invalid);
+    }
+    *slot = Some(value);
+    Ok(())
+}
+
+fn is_http_field_name(name: &str) -> bool {
+    !name.is_empty() && name.bytes().all(is_http_tchar)
+}
+
+fn is_http_tchar(byte: u8) -> bool {
+    matches!(
+        byte,
+        b'!' | b'#'..=b'\'' | b'*' | b'+' | b'-' | b'.' | b'^' | b'_' | b'`' | b'|' | b'~'
+            | b'0'..=b'9'
+            | b'A'..=b'Z'
+            | b'a'..=b'z'
+    )
 }
 
 pub(super) async fn write_html_response(
@@ -204,7 +235,7 @@ pub(super) async fn write_html_response(
         (false, CallbackLocale::Chinese) => ("400 Bad Request", FAILURE_ZH_HTML),
     };
     let headers = format!(
-        "HTTP/1.1 {status}\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        "HTTP/1.1 {status}\r\nContent-Type: text/html; charset=utf-8\r\nContent-Security-Policy: {CONTENT_SECURITY_POLICY}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
         body.len()
     );
 
@@ -236,6 +267,8 @@ const SUCCESS_EN_HTML: &str = "<!doctype html><html lang=\"en\"><head><meta char
 const FAILURE_EN_HTML: &str = "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'\"><title>GitHub sign-in failed</title></head><body><p>GitHub sign-in failed. You can return to StarTools.</p></body></html>";
 const SUCCESS_ZH_HTML: &str = "<!doctype html><html lang=\"zh-CN\"><head><meta charset=\"utf-8\"><meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'\"><title>GitHub \u{767b}\u{5f55}</title></head><body><p>GitHub \u{767b}\u{5f55}\u{6210}\u{529f}\u{3002}\u{4f60}\u{53ef}\u{4ee5}\u{8fd4}\u{56de} StarTools\u{3002}</p></body></html>";
 const FAILURE_ZH_HTML: &str = "<!doctype html><html lang=\"zh-CN\"><head><meta charset=\"utf-8\"><meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'\"><title>GitHub \u{767b}\u{5f55}\u{5931}\u{8d25}</title></head><body><p>GitHub \u{767b}\u{5f55}\u{5931}\u{8d25}\u{3002}\u{4f60}\u{53ef}\u{4ee5}\u{8fd4}\u{56de} StarTools\u{3002}</p></body></html>";
+const CONTENT_SECURITY_POLICY: &str =
+    "default-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
 
 #[cfg(test)]
 mod tests {
@@ -251,6 +284,7 @@ mod tests {
     const CODE_FIXTURE: &str = "callback-code-fixture";
     const STATE_FIXTURE: &str = "callback-state-fixture";
     const ERROR_FIXTURE: &str = "callback-error-fixture";
+    const TEST_WATCHDOG: Duration = Duration::from_secs(2);
 
     #[test]
     fn callback_url_uses_the_requested_loopback_port() {
@@ -276,14 +310,21 @@ mod tests {
                 .unwrap();
         });
 
-        let (_, query) = accept_github_callback_with_timeouts(
-            listener,
-            Duration::from_secs(1),
-            Duration::from_secs(1),
+        let (_, query) = tokio::time::timeout(
+            TEST_WATCHDOG,
+            accept_github_callback_with_timeouts(
+                listener,
+                Duration::from_secs(1),
+                Duration::from_secs(1),
+            ),
         )
         .await
+        .unwrap()
         .unwrap();
-        client.await.unwrap();
+        tokio::time::timeout(TEST_WATCHDOG, client)
+            .await
+            .unwrap()
+            .unwrap();
 
         assert!(query.code.as_deref() == Some(CODE_FIXTURE));
         assert!(query.state.as_deref() == Some(STATE_FIXTURE));
@@ -311,6 +352,38 @@ mod tests {
             b"GET /github/oauth/../oauth/callback?code=secret HTTP/1.1\r\n\r\n".as_slice(),
             b"GET /github\\oauth\\callback?state=secret HTTP/1.1\r\n\r\n".as_slice(),
             b"GET /github/oauth/callback#fragment?error=secret HTTP/1.1\r\n\r\n".as_slice(),
+        ] {
+            let result = parse_request(request);
+
+            assert!(matches!(result, Err(GitHubCallbackError::Invalid)));
+        }
+    }
+
+    #[tokio::test]
+    async fn rejects_duplicate_callback_query_keys_after_decoding() {
+        for request in [
+            b"GET /github/oauth/callback?code=one&code=two HTTP/1.1\r\n\r\n".as_slice(),
+            b"GET /github/oauth/callback?%63ode=one&code=two HTTP/1.1\r\n\r\n".as_slice(),
+            b"GET /github/oauth/callback?state=one&state=two HTTP/1.1\r\n\r\n".as_slice(),
+            b"GET /github/oauth/callback?state=one&%73tate=two HTTP/1.1\r\n\r\n".as_slice(),
+            b"GET /github/oauth/callback?error=one&error=two HTTP/1.1\r\n\r\n".as_slice(),
+            b"GET /github/oauth/callback?%65rror=one&error=two HTTP/1.1\r\n\r\n".as_slice(),
+        ] {
+            let result = parse_request(request);
+
+            assert!(matches!(result, Err(GitHubCallbackError::Invalid)));
+        }
+    }
+
+    #[tokio::test]
+    async fn rejects_invalid_http_header_field_names_and_obs_fold() {
+        for request in [
+            b"GET /github/oauth/callback HTTP/1.1\r\nAccept-Language : zh\r\n\r\n".as_slice(),
+            b"GET /github/oauth/callback HTTP/1.1\r\n: zh\r\n\r\n".as_slice(),
+            b"GET /github/oauth/callback HTTP/1.1\r\nAccept Language: zh\r\n\r\n".as_slice(),
+            b"GET /github/oauth/callback HTTP/1.1\r\nAccept@Language: zh\r\n\r\n".as_slice(),
+            b"GET /github/oauth/callback HTTP/1.1\r\nAccept-Language: zh\r\n continued\r\n\r\n"
+                .as_slice(),
         ] {
             let result = parse_request(request);
 
@@ -395,6 +468,24 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn accepts_a_complete_header_with_extra_bytes_from_the_same_read() {
+        let (mut writer, mut reader) = tokio::io::duplex(1024);
+        writer
+            .write_all(
+                b"GET /github/oauth/callback?code=one HTTP/1.1\r\nAccept-Language: en\r\n\r\nignored",
+            )
+            .await
+            .unwrap();
+
+        let query = read_github_callback_request(&mut reader, Duration::from_millis(50))
+            .await
+            .unwrap();
+
+        assert!(query.code.as_deref() == Some("one"));
+        assert!(query.accept_language.as_deref() == Some("en"));
+    }
+
+    #[tokio::test]
     async fn read_timeout_is_bounded_by_the_supplied_timeout() {
         let (_writer, mut reader) = tokio::io::duplex(1024);
         let result = tokio::time::timeout(
@@ -434,16 +525,29 @@ mod tests {
             let client = tokio::spawn(async move {
                 let mut stream = tokio::net::TcpStream::connect(address).await.unwrap();
                 let mut response = Vec::new();
-                stream.read_to_end(&mut response).await.unwrap();
+                tokio::time::timeout(TEST_WATCHDOG, stream.read_to_end(&mut response))
+                    .await
+                    .unwrap()
+                    .unwrap();
                 response
             });
-            let (mut server, _) = listener.accept().await.unwrap();
-
-            write_html_response(&mut server, success, language)
+            let (mut server, _) = tokio::time::timeout(TEST_WATCHDOG, listener.accept())
                 .await
+                .unwrap()
                 .unwrap();
+
+            tokio::time::timeout(
+                TEST_WATCHDOG,
+                write_html_response(&mut server, success, language),
+            )
+            .await
+            .unwrap()
+            .unwrap();
             drop(server);
-            let response = client.await.unwrap();
+            let response = tokio::time::timeout(TEST_WATCHDOG, client)
+                .await
+                .unwrap()
+                .unwrap();
             let response = String::from_utf8(response).unwrap();
             let (headers, body) = response.split_once("\r\n\r\n").unwrap();
             let length = headers
@@ -455,6 +559,7 @@ mod tests {
 
             assert!(headers.contains(expected_status));
             assert!(headers.contains("Content-Type: text/html; charset=utf-8"));
+            assert!(headers.contains("Content-Security-Policy: default-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"));
             assert!(headers.contains("Connection: close"));
             assert!(body.contains(expected_text));
             assert!(body.contains("Content-Security-Policy"));
