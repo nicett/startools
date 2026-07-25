@@ -21,6 +21,9 @@ mod local_embedding_commands;
 mod local_embedding_events;
 mod local_embedding_payload;
 mod oauth_config;
+// wired by Web OAuth command task
+#[allow(dead_code)]
+mod oauth_callback;
 mod oauth_login;
 mod repository_payloads;
 mod settings_commands;
