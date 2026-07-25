@@ -55,6 +55,14 @@ fn partial_pairs_are_always_rejected() {
         resolve_credentials(None, Some("client-secret"), None, None, "release"),
         expected
     );
+    assert_eq!(
+        resolve_credentials(None, None, Some("dotenv-client-id"), None, "debug"),
+        expected
+    );
+    assert_eq!(
+        resolve_credentials(None, None, None, Some("dotenv-client-secret"), "release"),
+        expected
+    );
 }
 
 #[test]
