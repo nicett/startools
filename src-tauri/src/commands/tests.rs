@@ -1,5 +1,7 @@
 use super::external_url::validate_external_url;
-use super::oauth_config::embedded_github_oauth_config;
+use super::oauth_config::{
+    embedded_github_oauth_config, embedded_github_oauth_config_from_pair, EmbeddedGitHubOAuthConfig,
+};
 use super::settings_commands::load_settings_payload_for_state;
 use super::settings_merge::{merge_settings, merge_settings_patch, non_empty};
 use super::settings_payload::load_settings_payload;
@@ -273,6 +275,42 @@ fn compiled_github_oauth_config_is_all_or_nothing() {
         let debug = format!("{config:?}");
         assert!(!debug.contains(config.client_secret));
     }
+}
+
+#[test]
+fn embedded_github_oauth_config_pair_requires_both_values() {
+    assert_eq!(embedded_github_oauth_config_from_pair(None, None), None);
+    assert_eq!(
+        embedded_github_oauth_config_from_pair(Some("fixture-client-id"), None),
+        None
+    );
+    assert_eq!(
+        embedded_github_oauth_config_from_pair(None, Some("fixture-client-secret")),
+        None
+    );
+
+    assert_eq!(
+        embedded_github_oauth_config_from_pair(
+            Some("fixture-client-id"),
+            Some("fixture-client-secret"),
+        ),
+        Some(EmbeddedGitHubOAuthConfig {
+            client_id: "fixture-client-id",
+            client_secret: "fixture-client-secret",
+        })
+    );
+}
+
+#[test]
+fn embedded_github_oauth_config_debug_redacts_fixture_secret() {
+    let config = EmbeddedGitHubOAuthConfig {
+        client_id: "fixture-client-id",
+        client_secret: "fixture-client-secret",
+    };
+    let debug = format!("{config:?}");
+
+    assert!(debug.contains("<redacted>"));
+    assert!(!debug.contains("fixture-client-secret"));
 }
 
 #[test]
