@@ -87,3 +87,32 @@ fn credential_debug_output_is_redacted() {
     assert!(generated.contains("fixture-client-id"));
     assert!(generated.contains("fixture-client-secret"));
 }
+
+#[test]
+fn generated_module_contains_both_constants_for_some_credentials() {
+    let credentials = OAuthBuildCredentials::new("fixture-client-id", "fixture-client-secret");
+    let generated = render_generated_module(Some(&credentials));
+
+    assert!(generated.contains("pub const GITHUB_CLIENT_ID: Option<&str> = Some("));
+    assert!(generated.contains("pub const GITHUB_CLIENT_SECRET: Option<&str> = Some("));
+}
+
+#[test]
+fn generated_module_contains_none_constants_without_credentials() {
+    let generated = render_generated_module(None);
+
+    assert!(generated.contains("pub const GITHUB_CLIENT_ID: Option<&str> = None;"));
+    assert!(generated.contains("pub const GITHUB_CLIENT_SECRET: Option<&str> = None;"));
+}
+
+#[test]
+fn generated_module_escapes_rust_string_special_characters() {
+    let credentials =
+        OAuthBuildCredentials::new("fixture\"client\\id\nline", "fixture\"secret\\value\nline");
+    let generated = render_generated_module(Some(&credentials));
+    let expected_client_id = format!("Some({:?})", credentials.client_id());
+    let expected_client_secret = format!("Some({:?})", credentials.client_secret());
+
+    assert!(generated.contains(&expected_client_id));
+    assert!(generated.contains(&expected_client_secret));
+}

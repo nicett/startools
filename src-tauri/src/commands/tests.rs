@@ -1,5 +1,5 @@
 use super::external_url::validate_external_url;
-use super::oauth_config::{resolve_github_client_id, OFFICIAL_GITHUB_CLIENT_ID};
+use super::oauth_config::embedded_github_oauth_config;
 use super::settings_commands::load_settings_payload_for_state;
 use super::settings_merge::{merge_settings, merge_settings_patch, non_empty};
 use super::settings_payload::load_settings_payload;
@@ -265,11 +265,14 @@ fn non_empty_trims_whitespace() {
 }
 
 #[test]
-fn github_client_id_trims_embedded_override() {
-    assert_eq!(
-        resolve_github_client_id(Some("  fork-client  ")),
-        "fork-client"
-    );
+fn compiled_github_oauth_config_is_all_or_nothing() {
+    if let Some(config) = embedded_github_oauth_config() {
+        assert!(!config.client_id.trim().is_empty());
+        assert!(!config.client_secret.trim().is_empty());
+
+        let debug = format!("{config:?}");
+        assert!(!debug.contains(config.client_secret));
+    }
 }
 
 #[test]
@@ -356,15 +359,6 @@ fn settings_patch_ignores_removed_github_authorization_fields() {
     );
     assert_eq!(merged.active_account_id, Some(7));
     assert_eq!(merged.chat_model.as_deref(), Some("updated-model"));
-}
-
-#[test]
-fn github_client_id_defaults_to_official_id() {
-    assert_eq!(resolve_github_client_id(None), OFFICIAL_GITHUB_CLIENT_ID);
-    assert_eq!(
-        resolve_github_client_id(Some("   ")),
-        OFFICIAL_GITHUB_CLIENT_ID
-    );
 }
 
 #[tokio::test]
