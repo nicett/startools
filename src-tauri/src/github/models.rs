@@ -156,3 +156,45 @@ impl std::fmt::Display for GitHubDeviceFlowError {
 }
 
 impl std::error::Error for GitHubDeviceFlowError {}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GitHubOAuthErrorKind {
+    Transport,
+    Http,
+    ResponseTooLarge,
+    MalformedResponse,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub struct GitHubOAuthError {
+    kind: GitHubOAuthErrorKind,
+    safe_message: &'static str,
+}
+
+impl GitHubOAuthError {
+    pub fn new(kind: GitHubOAuthErrorKind, safe_message: &'static str) -> Self {
+        Self { kind, safe_message }
+    }
+
+    pub fn kind(&self) -> GitHubOAuthErrorKind {
+        self.kind
+    }
+}
+
+impl std::fmt::Debug for GitHubOAuthError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("GitHubOAuthError")
+            .field("kind", &self.kind)
+            .field("message", &self.safe_message)
+            .finish()
+    }
+}
+
+impl std::fmt::Display for GitHubOAuthError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(self.safe_message)
+    }
+}
+
+impl std::error::Error for GitHubOAuthError {}
