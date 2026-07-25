@@ -314,7 +314,7 @@ fn embedded_github_oauth_config_debug_redacts_fixture_secret() {
 }
 
 #[test]
-fn active_github_login_has_no_web_flow_or_client_secret() {
+fn loopback_callback_is_registered_while_device_flow_oauth_has_no_web_secrets() {
     let oauth = include_str!("../github/oauth.rs");
     let commands = include_str!("../commands.rs");
     let config = include_str!("oauth_config.rs");
@@ -326,7 +326,7 @@ fn active_github_login_has_no_web_flow_or_client_secret() {
     ] {
         assert!(!oauth.contains(&forbidden));
     }
-    assert!(!commands.contains("mod oauth_callback"));
+    assert!(commands.contains("mod oauth_callback"));
     assert!(!config.contains(&["STARTOOLS_GITHUB_CLIENT_", "SECRET"].concat()));
 }
 
