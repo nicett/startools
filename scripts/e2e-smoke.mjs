@@ -19,19 +19,21 @@ const required = [
   "frontend/src/App.tsx",
   "frontend/src/components/AppShell.tsx",
   "frontend/src/components/ErrorBoundary.tsx",
+  "frontend/src/components/GitHubDeviceLoginDialog.tsx",
   "frontend/src/components/RepositoryBrowser.tsx",
   "frontend/src/components/SettingsPage.tsx",
   "frontend/src/components/WorkspaceContent.tsx",
   "frontend/src/components/WorkspaceDrawers.tsx",
   "frontend/src/hooks/useAppSessionState.ts",
   "src-tauri/src/commands.rs",
-  "src-tauri/src/commands/oauth_callback.rs",
   "src-tauri/src/commands/oauth_config.rs",
   "src-tauri/src/commands/settings_merge.rs",
   "src-tauri/capabilities/default.json",
   "src-tauri/tauri.conf.json",
   "src-tauri/src/storage/migrations.rs",
   "src-tauri/src/tasks/runner.rs",
+  "src-tauri/src/github/device_login.rs",
+  "src-tauri/src/github/oauth.rs",
 ];
 
 const missing = required.filter((file) => !existsSync(join(process.cwd(), file)));
@@ -97,7 +99,12 @@ if (publishJobIndex === -1 || releasePublisherIndex < publishJobIndex) {
 }
 
 const appSource = readFileSync(join(process.cwd(), "frontend/src/App.tsx"), "utf8");
-for (const symbol of ["AppShell", "WorkspaceContent", "WorkspaceDrawers"]) {
+for (const symbol of [
+  "AppShell",
+  "GitHubDeviceLoginDialog",
+  "WorkspaceContent",
+  "WorkspaceDrawers",
+]) {
   if (!appSource.includes(symbol)) {
     failures.push(`frontend/src/App.tsx must use ${symbol}.`);
   }
@@ -132,12 +139,28 @@ if (!Array.isArray(defaultCapability.permissions) || defaultCapability.permissio
 const envExample = readFileSync(join(process.cwd(), ".env.example"), "utf8");
 for (const key of [
   "STARTOOLS_GITHUB_CLIENT_ID",
-  "STARTOOLS_GITHUB_CLIENT_SECRET",
   "STARTOOLS_BOOTSTRAP_GITHUB_USER_ID",
   "STARTOOLS_BOOTSTRAP_GITHUB_LOGIN",
 ]) {
   if (!envExample.includes(key)) {
     failures.push(`.env.example is missing ${key}.`);
+  }
+}
+
+const activeGitHubLoginSources = [
+  envExample,
+  releaseWorkflow,
+  readFileSync(join(process.cwd(), "src-tauri/src/commands/oauth_config.rs"), "utf8"),
+  readFileSync(join(process.cwd(), "src-tauri/src/github/oauth.rs"), "utf8"),
+];
+for (const forbidden of [
+  ["STARTOOLS_GITHUB_CLIENT_", "SECRET"].join(""),
+  ["github/oauth/", "callback"].join(""),
+  ["code_", "verifier"].join(""),
+  ["code_", "challenge"].join(""),
+]) {
+  if (activeGitHubLoginSources.some((source) => source.includes(forbidden))) {
+    failures.push(`Active GitHub login sources must not contain ${forbidden}.`);
   }
 }
 
@@ -156,9 +179,9 @@ const manualValidationDoc = readFileSync(
   "utf8",
 );
 for (const phrase of [
-  "GitHub OAuth",
+  "GitHub Device Flow",
+  "Credential Boundaries",
   "Ollama Without API Key",
-  "OS Keyring Persistence",
   "Release Installers",
 ]) {
   if (!manualValidationDoc.includes(phrase)) {
