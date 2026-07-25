@@ -149,6 +149,33 @@ test("routes to AI settings after a successful login when configuration is incom
   });
 });
 
+test("keeps a successful login when the best-effort activity refresh fails", async () => {
+  const input = makeInput();
+  const activityRefresh = Promise.reject(new Error("activity refresh failed"));
+  const activityRefreshCatch = vi.spyOn(activityRefresh, "catch");
+  input.onRefreshActivityCenter.mockReturnValue(activityRefresh);
+  const { result } = renderHook(() => useGithubAccountActions(input));
+  const unhandledRejection = vi.fn();
+  window.addEventListener("unhandledrejection", unhandledRejection);
+
+  try {
+    await act(async () => result.current.handleGitHubLogin());
+    await waitFor(() => expect(result.current.isSigningIn).toBe(false));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    expect(activityRefreshCatch).toHaveBeenCalled();
+    expect(unhandledRejection).not.toHaveBeenCalled();
+    expect(input.onCurrentStage).toHaveBeenLastCalledWith({
+      key: "app.githubConnected",
+      values: { login: "octo" },
+    });
+    expect(input.onStatusMessage).toHaveBeenLastCalledWith({ key: "app.githubConnectedReady" });
+    expect(input.onReloadBrowseResults).toHaveBeenCalledTimes(1);
+  } finally {
+    window.removeEventListener("unhandledrejection", unhandledRejection);
+  }
+});
+
 describe.each([
   ["github_login_unavailable", "login.oauth.failure.unavailable"],
   ["github_login_in_progress", "login.oauth.failure.inProgress"],

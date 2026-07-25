@@ -618,19 +618,42 @@ describe("App home shell", () => {
     expect(screen.queryByText(/Synced .* starred repositories/)).not.toBeInTheDocument();
   });
 
-  it("shows a localized generic error instead of desktop runtime text on the login page", async () => {
+  it("announces the unavailable login error without desktop runtime text", async () => {
     const user = userEvent.setup();
     apiMocks.hasTauriRuntime.mockReturnValue(true);
     apiMocks.getSettings.mockResolvedValue(disconnectedSettings);
     apiMocks.getDashboard.mockResolvedValue(emptyDashboard);
-    apiMocks.startGitHubLogin.mockRejectedValue({ message: "backend English error" });
+    apiMocks.startGitHubLogin.mockRejectedValue({
+      kind: "github_login_unavailable",
+      message: "backend English error",
+    });
 
     render(<App />);
 
     await user.click(await screen.findByRole("button", { name: "Continue with GitHub" }));
 
-    expect(await screen.findByText("GitHub sign-in could not be completed.")).toBeInTheDocument();
+    const status = await screen.findByRole("status");
+    expect(status).toHaveTextContent("This development build has no GitHub OAuth credentials");
+    expect(status).toHaveAttribute("aria-live", "polite");
+    expect(status).toHaveAttribute("aria-atomic", "true");
     expect(screen.queryByText("backend English error")).not.toBeInTheDocument();
+  });
+
+  it("announces the unavailable login error in simplified chinese", async () => {
+    const user = userEvent.setup();
+    await i18n.changeLanguage("zh-CN");
+    apiMocks.hasTauriRuntime.mockReturnValue(true);
+    apiMocks.getSettings.mockResolvedValue(disconnectedSettings);
+    apiMocks.getDashboard.mockResolvedValue(emptyDashboard);
+    apiMocks.startGitHubLogin.mockRejectedValue({ kind: "github_login_unavailable" });
+
+    render(<App />);
+
+    await user.click(await screen.findByRole("button", { name: "\u4f7f\u7528 GitHub \u7ee7\u7eed" }));
+
+    expect(await screen.findByRole("status")).toHaveTextContent(
+      "\u6b64\u5f00\u53d1\u6784\u5efa\u672a\u914d\u7f6e GitHub OAuth \u51ed\u636e",
+    );
   });
 
   it("defaults to AI mode on the home shell", async () => {

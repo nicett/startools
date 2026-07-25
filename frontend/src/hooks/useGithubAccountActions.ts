@@ -86,7 +86,7 @@ export function useGithubAccountActions({
     try {
       const result = await startGitHubLogin();
       const [nextSettings] = await Promise.all([onRefreshLocalState(), onRefreshJobCenter()]);
-      void onRefreshActivityCenter();
+      void onRefreshActivityCenter().catch(() => undefined);
       onCurrentStage({ key: "app.githubConnected", values: { login: result.github_login } });
       if (nextSettings && (!nextSettings.chat_configured || !nextSettings.embedding_configured)) {
         onActiveView("settings");
@@ -122,7 +122,7 @@ export function useGithubAccountActions({
     try {
       const result = await requestGitHubStarSync();
       await Promise.all([onRefreshLocalState(), onRefreshJobCenter()]);
-      void onRefreshActivityCenter();
+      void onRefreshActivityCenter().catch(() => undefined);
       onCurrentStage({ key: "app.syncingGithubStars" });
       onStatusMessage(result.message);
       onReloadBrowseResults();

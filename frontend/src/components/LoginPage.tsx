@@ -64,7 +64,16 @@ export function LoginPage({
             <span>{buttonLabel}</span>
           </button>
 
-          {statusMessage ? <p className="text-sm text-muted-foreground">{statusMessage}</p> : null}
+          {statusMessage ? (
+            <p
+              aria-atomic="true"
+              aria-live="polite"
+              className="text-sm text-muted-foreground"
+              role="status"
+            >
+              {statusMessage}
+            </p>
+          ) : null}
         </section>
 
         <label className="grid max-w-xs gap-1 text-sm">

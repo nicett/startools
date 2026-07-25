@@ -553,7 +553,7 @@ export const resources = {
         "reauthorization": "Your local library is still available. Authorize GitHub again to resume syncing.",
         "oauth": {
           "failure": {
-            "unavailable": "GitHub sign-in is unavailable right now.",
+            "unavailable": "This development build has no GitHub OAuth credentials",
             "inProgress": "A GitHub sign-in is already in progress.",
             "browser": "Could not open your browser for GitHub sign-in.",
             "callback": "GitHub sign-in could not be completed.",
@@ -1270,7 +1270,7 @@ export const resources = {
         "reauthorization": "\u672c\u5730\u8d44\u6599\u5e93\u4ecd\u7136\u4fdd\u7559\u3002\u8bf7\u91cd\u65b0\u6388\u6743 GitHub \u4ee5\u6062\u590d\u540c\u6b65\u3002",
         "oauth": {
           "failure": {
-            "unavailable": "GitHub \u767b\u5f55\u6682\u65f6\u4e0d\u53ef\u7528\u3002",
+            "unavailable": "\u6b64\u5f00\u53d1\u6784\u5efa\u672a\u914d\u7f6e GitHub OAuth \u51ed\u636e",
             "inProgress": "GitHub \u767b\u5f55\u6b63\u5728\u8fdb\u884c\u4e2d\u3002",
             "browser": "\u65e0\u6cd5\u6253\u5f00\u6d4f\u89c8\u5668\u4ee5\u767b\u5f55 GitHub\u3002",
             "callback": "\u65e0\u6cd5\u5b8c\u6210 GitHub \u767b\u5f55\u3002",
