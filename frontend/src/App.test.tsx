@@ -20,8 +20,6 @@ import type {
 
 const apiMocks = vi.hoisted(() => ({
   analyzeRepository: vi.fn(),
-  cancelGitHubLogin: vi.fn(),
-  completeGitHubLogin: vi.fn(),
   getActivityCenter: vi.fn(),
   getDashboard: vi.fn(),
   getJobCenter: vi.fn(),
@@ -451,16 +449,7 @@ describe("App home shell", () => {
       message: "Analyzed.",
     });
     apiMocks.saveSettings.mockResolvedValue(disconnectedSettings);
-    apiMocks.startGitHubLogin.mockResolvedValue({
-      session_id: "opaque-session-id",
-      user_code: "ABCD-EFGH",
-      verification_uri: "https://github.com/login/device",
-      expires_at_ts: 1_900_000_000,
-      interval_seconds: 5,
-      browser_opened: true,
-    });
-    apiMocks.completeGitHubLogin.mockResolvedValue({ github_login: "octo" });
-    apiMocks.cancelGitHubLogin.mockResolvedValue({ cancelled: true });
+    apiMocks.startGitHubLogin.mockResolvedValue({ github_login: "octo" });
     apiMocks.requestGitHubStarSync.mockResolvedValue({
       accepted: true,
       current_run_id: 10,
@@ -555,12 +544,20 @@ describe("App home shell", () => {
     }
   });
 
-  it("opens GitHub login from the login page", async () => {
+  it("starts one browser login from the login page and never renders device authorization UI", async () => {
     const user = userEvent.setup();
+    let resolveLogin!: (payload: { github_login: string }) => void;
+    const login = new Promise<{ github_login: string }>((resolve) => {
+      resolveLogin = resolve;
+    });
     apiMocks.hasTauriRuntime.mockReturnValue(true);
-    apiMocks.getSettings.mockResolvedValue(disconnectedSettings);
-    apiMocks.getDashboard.mockResolvedValue(emptyDashboard);
-    apiMocks.completeGitHubLogin.mockReturnValue(new Promise(() => undefined));
+    apiMocks.getSettings
+      .mockResolvedValueOnce(disconnectedSettings)
+      .mockResolvedValueOnce(connectedSettings);
+    apiMocks.getDashboard
+      .mockResolvedValueOnce(emptyDashboard)
+      .mockResolvedValueOnce({ ...emptyDashboard, github_login: "octo" });
+    apiMocks.startGitHubLogin.mockReturnValue(login);
 
     render(<App />);
 
@@ -568,10 +565,16 @@ describe("App home shell", () => {
     await user.dblClick(connect);
 
     await waitFor(() => expect(apiMocks.startGitHubLogin).toHaveBeenCalledTimes(1));
-    expect(await screen.findByRole("dialog", { name: "Authorize GitHub" })).toBeInTheDocument();
-    expect(screen.getByText("ABCD-EFGH")).toBeInTheDocument();
-    await user.click(screen.getByRole("button", { name: "Cancel" }));
-    expect(apiMocks.cancelGitHubLogin).toHaveBeenCalledWith("opaque-session-id");
+    expect(screen.getByRole("button", { name: "Waiting for GitHub authorization" })).toBeDisabled();
+    expect(screen.queryByRole("dialog", { name: "Authorize GitHub" })).not.toBeInTheDocument();
+    expect(screen.queryByText("ABCD-EFGH")).not.toBeInTheDocument();
+    expect(screen.queryByText("One-time code")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Open GitHub" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Copy code" })).not.toBeInTheDocument();
+
+    resolveLogin({ github_login: "octo" });
+    expect(await screen.findByRole("heading", { name: "Settings" })).toBeInTheDocument();
+    await waitFor(() => expect(apiMocks.getSettings).toHaveBeenCalledTimes(2));
   });
 
   it("explains that reauthorization keeps the existing local library", async () => {
@@ -600,7 +603,7 @@ describe("App home shell", () => {
     apiMocks.getDashboard
       .mockResolvedValueOnce(emptyDashboard)
       .mockResolvedValueOnce({ ...emptyDashboard, github_login: "octo" });
-    apiMocks.completeGitHubLogin.mockResolvedValue({ github_login: "octo" });
+    apiMocks.startGitHubLogin.mockResolvedValue({ github_login: "octo" });
 
     render(<App />);
 
@@ -608,9 +611,6 @@ describe("App home shell", () => {
 
     await waitFor(() => expect(apiMocks.startGitHubLogin).toHaveBeenCalledTimes(1));
     expect(await screen.findByRole("heading", { name: "Settings" })).toBeInTheDocument();
-    expect(screen.getByRole("dialog", { name: "Authorize GitHub" })).toHaveTextContent(
-      "GitHub account octo connected",
-    );
     expect(
       screen.getAllByText("GitHub connected. Configure AI before syncing or analyzing repositories.")
         .length,
@@ -618,19 +618,19 @@ describe("App home shell", () => {
     expect(screen.queryByText(/Synced .* starred repositories/)).not.toBeInTheDocument();
   });
 
-  it("shows string errors returned by the desktop runtime on the login page", async () => {
+  it("shows a localized generic error instead of desktop runtime text on the login page", async () => {
     const user = userEvent.setup();
     apiMocks.hasTauriRuntime.mockReturnValue(true);
     apiMocks.getSettings.mockResolvedValue(disconnectedSettings);
     apiMocks.getDashboard.mockResolvedValue(emptyDashboard);
-    apiMocks.startGitHubLogin.mockRejectedValue("Failed to sign in with GitHub");
+    apiMocks.startGitHubLogin.mockRejectedValue({ message: "backend English error" });
 
     render(<App />);
 
     await user.click(await screen.findByRole("button", { name: "Continue with GitHub" }));
 
-    expect(await screen.findByText("Failed to sign in with GitHub")).toBeInTheDocument();
-    expect(screen.queryByText("An unexpected error occurred.")).not.toBeInTheDocument();
+    expect(await screen.findByText("GitHub sign-in could not be completed.")).toBeInTheDocument();
+    expect(screen.queryByText("backend English error")).not.toBeInTheDocument();
   });
 
   it("defaults to AI mode on the home shell", async () => {
