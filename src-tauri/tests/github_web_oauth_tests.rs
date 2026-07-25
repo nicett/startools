@@ -45,8 +45,18 @@ fn authorize_url_contains_expected_public_fields_and_no_secret() {
     assert_eq!(fields.get("client_id"), Some(&CLIENT_ID.into()));
     assert_eq!(fields.get("redirect_uri"), Some(&REDIRECT_URI.into()));
     assert_eq!(fields.get("scope"), Some(&"read:user user:email".into()));
-    assert_eq!(fields.get("state"), Some(&"test-state".into()));
-    assert_eq!(fields.get("code_challenge"), Some(&"test-challenge".into()));
+    assert!(
+        fields
+            .get("state")
+            .is_some_and(|value| value == "test-state"),
+        "authorization state mismatch"
+    );
+    assert!(
+        fields
+            .get("code_challenge")
+            .is_some_and(|value| value == "test-challenge"),
+        "PKCE challenge mismatch"
+    );
     assert_eq!(fields.get("code_challenge_method"), Some(&"S256".into()));
     assert!(!authorize_url.as_str().contains(CLIENT_SECRET));
 }
@@ -92,10 +102,7 @@ fn login_session_uses_pkce_and_redacts_all_sensitive_fields() {
     assert_eq!(session.state.len(), 32);
     assert!(session.state.bytes().all(|byte| byte.is_ascii_hexdigit()));
     assert!(session.code_verifier.len() >= 64);
-    assert_eq!(
-        session.code_challenge,
-        pkce_code_challenge(&session.code_verifier)
-    );
+    assert!(session.code_challenge == pkce_code_challenge(&session.code_verifier));
     assert!(!debug.contains(&session.state));
     assert!(!debug.contains(&session.code_verifier));
     assert!(!debug.contains(&session.code_challenge));
@@ -120,10 +127,10 @@ async fn exchange_code_posts_form_and_parses_valid_token() {
     let (client, server) = client_with_response("200 OK", body).await;
 
     let result = client.exchange_code(TEST_CODE, TEST_VERIFIER).await;
-    let request = server.await.unwrap();
+    let request = await_server(server).await;
 
     let token = result.unwrap();
-    assert_eq!(token.access_token, TEST_TOKEN);
+    assert!(token.access_token == TEST_TOKEN, "access token mismatch");
     assert_eq!(token.token_type, "bearer");
     assert_eq!(token.scope, "read:user,user:email");
     assert_eq!(request.request_line, "POST /oauth HTTP/1.1");
@@ -150,7 +157,7 @@ async fn exchange_code_accepts_case_insensitive_bearer_token_type() {
         .exchange_code(TEST_CODE, TEST_VERIFIER)
         .await
         .unwrap();
-    server.await.unwrap();
+    await_server(server).await;
 
     assert_eq!(token.token_type, "BeArEr");
 }
@@ -162,7 +169,7 @@ async fn non_success_redirect_and_transport_errors_are_safe() {
     );
     let (client, server) = client_with_response("502 Bad Gateway", raw_body.clone()).await;
     let result = client.exchange_code(TEST_CODE, TEST_VERIFIER).await;
-    server.await.unwrap();
+    await_server(server).await;
     assert_safe_error(
         result.unwrap_err(),
         GitHubOAuthErrorKind::Http,
@@ -189,13 +196,16 @@ async fn non_success_redirect_and_transport_errors_are_safe() {
         .into_bytes();
         let (client, redirect_server) = client_with_raw_response(response, Duration::ZERO).await;
         let result = client.exchange_code(TEST_CODE, TEST_VERIFIER).await;
-        redirect_server.await.unwrap();
+        await_server(redirect_server).await;
         assert_safe_error(
             result.unwrap_err(),
             GitHubOAuthErrorKind::Http,
             &[CLIENT_SECRET, TEST_CODE, TEST_VERIFIER, TEST_TOKEN],
         );
-        assert!(!target_server.await.unwrap(), "client followed {status}");
+        assert!(
+            !await_server(target_server).await,
+            "client followed redirect"
+        );
     }
 
     let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
@@ -208,11 +218,14 @@ async fn non_success_redirect_and_transport_errors_are_safe() {
         url,
     );
     let server = tokio::spawn(async move {
-        let (mut socket, _) = listener.accept().await.unwrap();
+        let (mut socket, _) = timeout(TEST_IO_TIMEOUT, listener.accept())
+            .await
+            .expect("timed out waiting for transport test connection")
+            .expect("transport test listener failed");
         socket.shutdown().await.unwrap();
     });
     let result = client.exchange_code(TEST_CODE, TEST_VERIFIER).await;
-    server.await.unwrap();
+    await_server(server).await;
     assert_safe_error(
         result.unwrap_err(),
         GitHubOAuthErrorKind::Transport,
@@ -235,7 +248,7 @@ async fn non_success_response_is_http_even_when_it_declares_an_oversized_body() 
     )
     .await
     .expect("non-success response should fail before reading its body");
-    server.await.unwrap();
+    await_server(server).await;
 
     assert_safe_error(
         result.unwrap_err(),
@@ -266,7 +279,7 @@ async fn malformed_mixed_null_whitespace_and_non_bearer_responses_are_rejected()
     for body in malformed {
         let (client, server) = client_with_response("200 OK", body.to_owned()).await;
         let result = client.exchange_code(TEST_CODE, TEST_VERIFIER).await;
-        server.await.unwrap();
+        await_server(server).await;
         assert_safe_error(
             result.unwrap_err(),
             GitHubOAuthErrorKind::MalformedResponse,
@@ -290,7 +303,7 @@ async fn oversized_and_exactly_bounded_responses_have_safe_classification() {
     )
     .await
     .expect("declared oversized response should fail before reading its body");
-    server.await.unwrap();
+    await_server(server).await;
     assert_safe_error(
         result.unwrap_err(),
         GitHubOAuthErrorKind::ResponseTooLarge,
@@ -305,7 +318,7 @@ async fn oversized_and_exactly_bounded_responses_have_safe_classification() {
     .into_bytes();
     let (client, server) = client_with_raw_response(chunked, Duration::ZERO).await;
     let result = client.exchange_code(TEST_CODE, TEST_VERIFIER).await;
-    server.await.unwrap();
+    await_server(server).await;
     assert_safe_error(
         result.unwrap_err(),
         GitHubOAuthErrorKind::ResponseTooLarge,
@@ -315,7 +328,7 @@ async fn oversized_and_exactly_bounded_responses_have_safe_classification() {
     let exact_body = "x".repeat(MAX_RESPONSE_BYTES);
     let (client, server) = client_with_response("200 OK", exact_body.clone()).await;
     let result = client.exchange_code(TEST_CODE, TEST_VERIFIER).await;
-    server.await.unwrap();
+    await_server(server).await;
     assert_safe_error(
         result.unwrap_err(),
         GitHubOAuthErrorKind::MalformedResponse,
@@ -377,7 +390,10 @@ fn assert_form_fields(form: &[(String, String)], expected: &[(&str, &str)]) {
             .filter(|(name, _)| name == expected_name)
             .collect::<Vec<_>>();
         assert_eq!(matching.len(), 1, "expected exactly one {expected_name}");
-        assert_eq!(matching[0].1, *expected_value);
+        assert!(
+            matching[0].1 == *expected_value,
+            "{expected_name} form field value mismatch"
+        );
     }
 }
 
@@ -392,8 +408,18 @@ fn assert_safe_error(
     assert_std_error(&error);
     let rendered = format!("{error:?} {error}");
     for value in forbidden {
-        assert!(!rendered.contains(value), "safe error exposed {value}");
+        assert!(
+            !rendered.contains(value),
+            "safe error exposed a forbidden fixture"
+        );
     }
+}
+
+async fn await_server<T>(server: JoinHandle<T>) -> T {
+    timeout(TEST_IO_TIMEOUT, server)
+        .await
+        .expect("timed out waiting for OAuth test server")
+        .expect("OAuth test server failed")
 }
 
 async fn client_with_response(
