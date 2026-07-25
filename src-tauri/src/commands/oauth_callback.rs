@@ -494,14 +494,30 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn accepts_a_max_sized_header_when_socket_write_has_trailing_bytes() {
-        let (mut writer, mut reader) = tokio::io::duplex(MAX_GITHUB_CALLBACK_REQUEST_BYTES + 16);
+    async fn accepts_a_max_sized_header_with_trailing_bytes_over_tcp() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
         let mut request = callback_header_at_limit();
         request.extend_from_slice(b"ignored");
-        writer.write_all(&request).await.unwrap();
+        let client = tokio::spawn(async move {
+            let mut stream =
+                tokio::time::timeout(TEST_WATCHDOG, tokio::net::TcpStream::connect(address))
+                    .await
+                    .unwrap()
+                    .unwrap();
+            tokio::time::timeout(TEST_WATCHDOG, stream.write_all(&request))
+                .await
+                .unwrap()
+                .unwrap();
+        });
 
-        let query = read_github_callback_request(&mut reader, Duration::from_millis(50))
+        let (_, query) = tokio::time::timeout(TEST_WATCHDOG, accept_github_callback(listener))
             .await
+            .unwrap()
+            .unwrap();
+        tokio::time::timeout(TEST_WATCHDOG, client)
+            .await
+            .unwrap()
             .unwrap();
 
         assert!(query.code.as_deref() == Some("one"));
