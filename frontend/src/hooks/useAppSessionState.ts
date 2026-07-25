@@ -25,6 +25,7 @@ const emptyDashboard: DashboardPayload = {
 
 const demoSettings: SettingsPayload = {
   github_configured: false,
+  github_authorization_state: "disconnected",
   chat_provider: null,
   chat_model: null,
   chat_api_key_set: false,

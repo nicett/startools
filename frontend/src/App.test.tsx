@@ -20,6 +20,8 @@ import type {
 
 const apiMocks = vi.hoisted(() => ({
   analyzeRepository: vi.fn(),
+  cancelGitHubLogin: vi.fn(),
+  completeGitHubLogin: vi.fn(),
   getActivityCenter: vi.fn(),
   getDashboard: vi.fn(),
   getJobCenter: vi.fn(),
@@ -107,6 +109,7 @@ vi.mock("./components/SettingsPage", async () => {
 
 const disconnectedSettings: SettingsPayload = {
   github_configured: false,
+  github_authorization_state: "disconnected",
   chat_provider: null,
   chat_model: null,
   chat_api_key_set: false,
@@ -170,6 +173,7 @@ const disconnectedSettings: SettingsPayload = {
 const connectedSettings: SettingsPayload = {
   ...disconnectedSettings,
   github_configured: true,
+  github_authorization_state: "connected",
 };
 
 const searchableSettings: SettingsPayload = {
@@ -448,8 +452,15 @@ describe("App home shell", () => {
     });
     apiMocks.saveSettings.mockResolvedValue(disconnectedSettings);
     apiMocks.startGitHubLogin.mockResolvedValue({
-      github_login: "octo",
+      session_id: "opaque-session-id",
+      user_code: "ABCD-EFGH",
+      verification_uri: "https://github.com/login/device",
+      expires_at_ts: 1_900_000_000,
+      interval_seconds: 5,
+      browser_opened: true,
     });
+    apiMocks.completeGitHubLogin.mockResolvedValue({ github_login: "octo" });
+    apiMocks.cancelGitHubLogin.mockResolvedValue({ cancelled: true });
     apiMocks.requestGitHubStarSync.mockResolvedValue({
       accepted: true,
       current_run_id: 10,
@@ -566,7 +577,7 @@ describe("App home shell", () => {
     apiMocks.getDashboard
       .mockResolvedValueOnce(emptyDashboard)
       .mockResolvedValueOnce({ ...emptyDashboard, github_login: "octo" });
-    apiMocks.startGitHubLogin.mockResolvedValue({ github_login: "octo" });
+    apiMocks.completeGitHubLogin.mockResolvedValue({ github_login: "octo" });
 
     render(<App />);
 

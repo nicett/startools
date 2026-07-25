@@ -1,13 +1,21 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 
 import {
+  cancelGitHubLogin,
+  completeGitHubLogin,
   purgeCurrentAccountAndSignOut,
   requestGitHubStarSync,
   signOutCurrentAccount,
   startGitHubLogin,
 } from "../lib/api";
-import { getErrorMessage } from "../lib/errors";
-import type { SettingsPayload } from "../types";
+import { getErrorKind, getErrorMessage } from "../lib/errors";
+import type {
+  GitHubDeviceLoginFailureReason,
+  GitHubDeviceLoginStartPayload,
+  GitHubDeviceLoginState,
+  GitHubLoginPayload,
+  SettingsPayload,
+} from "../types";
 
 type MessageDescriptor = {
   key: string;
@@ -16,6 +24,31 @@ type MessageDescriptor = {
 
 type StatusMessage = MessageDescriptor | string | null;
 type AppView = "home" | "settings" | "jobs";
+
+function githubLoginFailureReason(kind: string | null): GitHubDeviceLoginFailureReason {
+  switch (kind) {
+    case "github_device_flow_disabled":
+      return "device_flow_disabled";
+    case "github_invalid_client":
+      return "invalid_client";
+    case "github_login_network":
+      return "network";
+    case "github_login_storage":
+      return "storage";
+    default:
+      return "generic";
+  }
+}
+
+function githubLoginStatusMessage(kind: string): MessageDescriptor {
+  if (kind === "github_login_expired") {
+    return { key: "app.githubLoginExpired" };
+  }
+  if (kind === "github_login_denied") {
+    return { key: "app.githubLoginDenied" };
+  }
+  return { key: `app.githubLoginFailure.${githubLoginFailureReason(kind)}` };
+}
 
 type UseGithubAccountActionsInput = {
   onActiveView: (view: AppView) => void;
@@ -43,8 +76,69 @@ export function useGithubAccountActions({
   tauriRuntime,
 }: UseGithubAccountActionsInput) {
   const [isSigningIn, setIsSigningIn] = useState(false);
+  const [githubDeviceLogin, setGitHubDeviceLogin] = useState<GitHubDeviceLoginState>({
+    status: "idle",
+  });
   const [isPurgingCurrentAccount, setIsPurgingCurrentAccount] = useState(false);
   const [purgeAccountStatusMessage, setPurgeAccountStatusMessage] = useState<string | null>(null);
+  const githubDeviceLoginRef = useRef<GitHubDeviceLoginState>({ status: "idle" });
+  const githubLoginInFlightRef = useRef(false);
+  const cancelledGitHubSessionsRef = useRef(new Set<string>());
+
+  function updateGitHubDeviceLogin(next: GitHubDeviceLoginState) {
+    githubDeviceLoginRef.current = next;
+    setGitHubDeviceLogin(next);
+  }
+
+  async function finishSuccessfulGitHubLogin(
+    session: GitHubDeviceLoginStartPayload,
+    result: GitHubLoginPayload,
+  ) {
+    const [nextSettings] = await Promise.all([onRefreshLocalState(), onRefreshJobCenter()]);
+    void onRefreshActivityCenter();
+    if (cancelledGitHubSessionsRef.current.has(session.session_id)) {
+      return;
+    }
+    onCurrentStage({ key: "app.githubConnected", values: { login: result.github_login } });
+    if (nextSettings && (!nextSettings.chat_configured || !nextSettings.embedding_configured)) {
+      onActiveView("settings");
+      onStatusMessage({ key: "app.configureAiBeforeSync" });
+    } else {
+      onStatusMessage({ key: "app.githubConnectedReady" });
+    }
+    onReloadBrowseResults();
+    updateGitHubDeviceLogin({
+      status: "success",
+      session,
+      github_login: result.github_login,
+    });
+  }
+
+  function handleGitHubCompletionError(
+    session: GitHubDeviceLoginStartPayload,
+    error: unknown,
+  ) {
+    if (cancelledGitHubSessionsRef.current.has(session.session_id)) {
+      return;
+    }
+    const kind = getErrorKind(error);
+    if (kind === "github_login_cancelled") {
+      updateGitHubDeviceLogin({ status: "cancelled", session });
+      return;
+    }
+    if (kind === "github_login_expired") {
+      updateGitHubDeviceLogin({ status: "expired", session });
+      onStatusMessage({ key: "app.githubLoginExpired" });
+    } else if (kind === "github_login_denied") {
+      updateGitHubDeviceLogin({ status: "denied", session });
+      onStatusMessage({ key: "app.githubLoginDenied" });
+    } else {
+      const reason = githubLoginFailureReason(kind);
+      updateGitHubDeviceLogin({ status: "failed", session, reason });
+      onStatusMessage({ key: `app.githubLoginFailure.${reason}` });
+    }
+    onCurrentStage({ key: "app.githubSignInFailed" });
+  }
 
   async function handleGitHubLogin() {
     if (!tauriRuntime) {
@@ -52,26 +146,48 @@ export function useGithubAccountActions({
       return;
     }
 
+    if (githubLoginInFlightRef.current) {
+      return;
+    }
+    githubLoginInFlightRef.current = true;
     setIsSigningIn(true);
     onCurrentStage({ key: "app.waitingForGithubSignIn" });
     onStatusMessage({ key: "app.openingGithubBrowser" });
     try {
-      const result = await startGitHubLogin();
-      const [nextSettings] = await Promise.all([onRefreshLocalState(), onRefreshJobCenter()]);
-      void onRefreshActivityCenter();
-      onCurrentStage({ key: "app.githubConnected", values: { login: result.github_login } });
-      if (nextSettings && (!nextSettings.chat_configured || !nextSettings.embedding_configured)) {
-        onActiveView("settings");
-        onStatusMessage({ key: "app.configureAiBeforeSync" });
-      } else {
-        onStatusMessage({ key: "app.githubConnectedReady" });
+      const session = await startGitHubLogin();
+      updateGitHubDeviceLogin({ status: "waiting", session });
+      try {
+        const result = await completeGitHubLogin(session.session_id);
+        await finishSuccessfulGitHubLogin(session, result);
+      } catch (error) {
+        handleGitHubCompletionError(session, error);
       }
-      onReloadBrowseResults();
     } catch (error) {
-      onStatusMessage(getErrorMessage(error));
+      const kind = getErrorKind(error);
+      onStatusMessage(
+        kind?.startsWith("github_") ? githubLoginStatusMessage(kind) : getErrorMessage(error),
+      );
       onCurrentStage({ key: "app.githubSignInFailed" });
     } finally {
+      githubLoginInFlightRef.current = false;
       setIsSigningIn(false);
+    }
+  }
+
+  async function closeGitHubLoginDialog() {
+    const current = githubDeviceLoginRef.current;
+    if (current.status !== "waiting") {
+      updateGitHubDeviceLogin({ status: "idle" });
+      return;
+    }
+
+    cancelledGitHubSessionsRef.current.add(current.session.session_id);
+    updateGitHubDeviceLogin({ status: "cancelled", session: current.session });
+    setIsSigningIn(false);
+    try {
+      await cancelGitHubLogin(current.session.session_id);
+    } catch {
+      // Local cancellation wins even if the backend session already became terminal.
     }
   }
 
@@ -145,6 +261,8 @@ export function useGithubAccountActions({
   }
 
   return {
+    closeGitHubLoginDialog,
+    githubDeviceLogin,
     handleDisconnectGitHub,
     handleGitHubLogin,
     handlePurgeCurrentAccountAndSignOut,

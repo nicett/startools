@@ -12,6 +12,7 @@ import type {
 
 const configuredSettings: SettingsPayload = {
   github_configured: true,
+  github_authorization_state: "connected",
   chat_provider: "openai-compatible",
   chat_model: "gpt-4o-mini",
   chat_api_key_set: true,

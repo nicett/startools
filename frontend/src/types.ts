@@ -258,6 +258,7 @@ export interface ActivityEventPayload {
 
 export interface SettingsPayload {
   github_configured: boolean;
+  github_authorization_state: GitHubAuthorizationState;
   chat_provider: string | null;
   chat_model: string | null;
   chat_api_key_set: boolean;
@@ -351,10 +352,6 @@ export interface StorageUsagePayload {
 }
 
 export interface SaveSettingsInput {
-  github_client_id?: string | null;
-  github_client_secret?: string | null;
-  github_token?: string | null;
-  active_account_id?: number | null;
   chat_provider?: string | null;
   chat_base_url?: string | null;
   chat_api_key?: string | null;
@@ -489,6 +486,47 @@ export interface SyncStarsResult {
 export interface GitHubLoginPayload {
   github_login: string;
 }
+
+export type GitHubAuthorizationState =
+  | "disconnected"
+  | "connected"
+  | "reauthorization_required";
+
+export interface GitHubDeviceLoginStartPayload {
+  session_id: string;
+  user_code: string;
+  verification_uri: string;
+  expires_at_ts: number;
+  interval_seconds: number;
+  browser_opened: boolean;
+}
+
+export interface GitHubDeviceLoginCancelPayload {
+  cancelled: boolean;
+}
+
+export type GitHubDeviceLoginFailureReason =
+  | "device_flow_disabled"
+  | "invalid_client"
+  | "network"
+  | "storage"
+  | "generic";
+
+export type GitHubDeviceLoginState =
+  | { status: "idle" }
+  | { status: "waiting"; session: GitHubDeviceLoginStartPayload }
+  | {
+      status: "success";
+      session: GitHubDeviceLoginStartPayload;
+      github_login: string;
+    }
+  | { status: "cancelled"; session: GitHubDeviceLoginStartPayload }
+  | { status: "expired" | "denied"; session: GitHubDeviceLoginStartPayload }
+  | {
+      status: "failed";
+      session: GitHubDeviceLoginStartPayload;
+      reason: GitHubDeviceLoginFailureReason;
+    };
 
 export interface SyncRequestPayload {
   accepted: boolean;
