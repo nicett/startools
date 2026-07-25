@@ -6,6 +6,7 @@ pub mod app_state;
 pub mod commands;
 pub mod domain;
 pub mod error;
+#[allow(dead_code)]
 pub mod github;
 pub mod http_client;
 pub mod job_events;
@@ -226,8 +227,6 @@ pub fn run() {
             commands::save_settings,
             commands::start_embedding_index_build,
             commands::start_github_login,
-            commands::complete_github_login,
-            commands::cancel_github_login,
             commands::sign_out_current_account,
             commands::purge_current_account_and_sign_out,
             commands::request_github_star_sync,

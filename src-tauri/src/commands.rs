@@ -20,10 +20,8 @@ mod job_maintenance_commands;
 mod local_embedding_commands;
 mod local_embedding_events;
 mod local_embedding_payload;
-mod oauth_config;
-// wired by Web OAuth command task
-#[allow(dead_code)]
 mod oauth_callback;
+mod oauth_config;
 mod oauth_login;
 mod repository_payloads;
 mod settings_commands;
@@ -61,11 +59,11 @@ pub use local_embedding_commands::{
     start_model_download_payload_with_installer_and_renew_interval_for_test,
     start_model_download_payload_with_installer_for_test,
 };
-pub use oauth_login::{
-    cancel_github_login_payload, complete_github_login_payload_with_clients,
-    start_github_login_payload_with_client,
-};
-use oauth_login::{complete_github_login_payload, start_github_login_payload};
+#[doc(hidden)]
+pub use oauth_config::EmbeddedGitHubOAuthConfig;
+use oauth_login::github_login_payload;
+#[doc(hidden)]
+pub use oauth_login::github_login_payload_with_dependencies;
 pub use repository_payloads::{
     analyze_repository_payload, get_repository_detail_payload, list_repositories_payload,
 };
@@ -197,25 +195,8 @@ pub async fn start_embedding_index_build(
 pub async fn start_github_login(
     app: AppHandle,
     state: State<'_, AppState>,
-) -> Result<GitHubDeviceLoginStartPayload, CommandError> {
-    start_github_login_payload(&app, &state).await
-}
-
-#[tauri::command]
-pub async fn complete_github_login(
-    app: AppHandle,
-    state: State<'_, AppState>,
-    session_id: String,
 ) -> Result<GitHubLoginPayload, CommandError> {
-    complete_github_login_payload(&app, &state, &session_id).await
-}
-
-#[tauri::command]
-pub fn cancel_github_login(
-    state: State<'_, AppState>,
-    session_id: String,
-) -> Result<GitHubDeviceLoginCancelPayload, CommandError> {
-    Ok(cancel_github_login_payload(&state, &session_id))
+    github_login_payload(&app, &state).await
 }
 
 #[tauri::command]

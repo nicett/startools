@@ -1,7 +1,5 @@
 use super::external_url::validate_external_url;
-use super::oauth_config::{
-    embedded_github_oauth_config, embedded_github_oauth_config_from_pair, EmbeddedGitHubOAuthConfig,
-};
+use super::oauth_config::{embedded_github_oauth_config_from_pair, EmbeddedGitHubOAuthConfig};
 use super::settings_commands::load_settings_payload_for_state;
 use super::settings_merge::{merge_settings, merge_settings_patch, non_empty};
 use super::settings_payload::load_settings_payload;
@@ -267,14 +265,12 @@ fn non_empty_trims_whitespace() {
 }
 
 #[test]
-fn compiled_github_oauth_config_is_all_or_nothing() {
-    if let Some(config) = embedded_github_oauth_config() {
-        assert!(!config.client_id.trim().is_empty());
-        assert!(!config.client_secret.trim().is_empty());
+fn embedded_github_oauth_config_returns_only_the_compiled_pair() {
+    let source = include_str!("oauth_config.rs");
 
-        let debug = format!("{config:?}");
-        assert!(!debug.contains(config.client_secret));
-    }
+    assert!(source.contains(
+        "embedded_github_oauth_config_from_pair(GITHUB_CLIENT_ID, GITHUB_CLIENT_SECRET)"
+    ));
 }
 
 #[test]
@@ -314,19 +310,16 @@ fn embedded_github_oauth_config_debug_redacts_fixture_secret() {
 }
 
 #[test]
-fn loopback_callback_is_registered_while_device_flow_oauth_has_no_web_secrets() {
-    let oauth = include_str!("../github/oauth.rs");
+fn web_oauth_command_uses_loopback_callback_without_official_client_fallback() {
     let commands = include_str!("../commands.rs");
+    let login = include_str!("oauth_login.rs");
     let config = include_str!("oauth_config.rs");
-    for forbidden in [
-        ["client_", "secret"].concat(),
-        ["redirect_", "uri"].concat(),
-        ["code_", "verifier"].concat(),
-        ["code_", "challenge"].concat(),
-    ] {
-        assert!(!oauth.contains(&forbidden));
-    }
+
     assert!(commands.contains("mod oauth_callback"));
+    assert!(login.contains("accept_github_callback"));
+    assert!(login.contains("GitHubWebOAuthClient"));
+    assert!(!config.contains("OFFICIAL_GITHUB_CLIENT_ID"));
+    assert!(!config.contains("embedded_github_client_id"));
     assert!(!config.contains(&["STARTOOLS_GITHUB_CLIENT_", "SECRET"].concat()));
 }
 

@@ -130,21 +130,6 @@ pub struct GitHubLoginPayload {
     pub github_login: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct GitHubDeviceLoginStartPayload {
-    pub session_id: String,
-    pub user_code: String,
-    pub verification_uri: String,
-    pub expires_at_ts: i64,
-    pub interval_seconds: u64,
-    pub browser_opened: bool,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct GitHubDeviceLoginCancelPayload {
-    pub cancelled: bool,
-}
-
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ChatTestPayload {
     pub provider: String,

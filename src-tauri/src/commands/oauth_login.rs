@@ -2,127 +2,147 @@ use std::path::Path;
 
 use tauri::{AppHandle, Manager};
 use tauri_plugin_opener::OpenerExt;
+use tokio::net::TcpListener;
 use url::Url;
 
 use crate::{
     app_state::AppState,
     error::{AppError, AppResult, CommandError},
     github::{
-        GitHubClient, GitHubDeviceFlowError, GitHubDeviceFlowErrorKind, GitHubDeviceTokenPoll,
-        GitHubOAuthClient, GitHubPollWaitOutcome, PendingGitHubLogin,
+        create_login_session, GitHubClient, GitHubLoginSession, GitHubOAuthErrorKind,
+        GitHubWebOAuthClient,
     },
     storage::secrets::{account_secret_key, SecretKind},
 };
 
 use super::{
-    account_session::mount_active_account_into_state, oauth_config::embedded_github_client_id,
-    GitHubDeviceLoginCancelPayload, GitHubDeviceLoginStartPayload, GitHubLoginPayload,
+    account_session::mount_active_account_into_state,
+    oauth_callback::{
+        accept_github_callback, github_callback_url_for_port, write_html_response,
+        GitHubCallbackError, GitHubCallbackQuery,
+    },
+    oauth_config::{embedded_github_oauth_config, EmbeddedGitHubOAuthConfig},
+    GitHubLoginPayload,
 };
 
-pub(super) async fn start_github_login_payload(
+const GITHUB_AUTHORIZE_ENDPOINT: &str = "https://github.com/login/oauth/authorize";
+const GITHUB_TOKEN_ENDPOINT: &str = "https://github.com/login/oauth/access_token";
+const GITHUB_API_BASE: &str = "https://api.github.com/";
+
+pub(super) async fn github_login_payload(
     app: &AppHandle,
     state: &AppState,
-) -> Result<GitHubDeviceLoginStartPayload, CommandError> {
-    let client = GitHubOAuthClient::new(embedded_github_client_id());
-    start_github_login_payload_with_client(state, &client, |verification_uri| {
-        app.opener()
-            .open_url(verification_uri.as_str(), None::<&str>)
-            .map_err(|_| AppError::Config("open GitHub device authorization page".to_string()))
-    })
-    .await
-}
-
-#[doc(hidden)]
-pub async fn start_github_login_payload_with_client<F>(
-    state: &AppState,
-    oauth_client: &GitHubOAuthClient,
-    open_browser: F,
-) -> Result<GitHubDeviceLoginStartPayload, CommandError>
-where
-    F: FnOnce(&Url) -> AppResult<()>,
-{
-    let _start_guard = state.github_device_logins().lock_start().await;
-    if let Some(existing) = state.github_device_logins().active() {
-        let browser_opened = open_browser(&existing.verification_uri).is_ok();
-        return Ok(start_payload(&existing, browser_opened));
-    }
-
-    let code = oauth_client
-        .request_device_code()
-        .await
-        .map_err(device_flow_command_error)?;
-    let verification_uri = validate_github_verification_uri(&code.verification_uri)?;
-    let pending = PendingGitHubLogin::from_device_code(code, verification_uri)
-        .map_err(device_flow_command_error)?;
-    state.github_device_logins().install(pending.clone());
-    let browser_opened = open_browser(&pending.verification_uri).is_ok();
-    Ok(start_payload(&pending, browser_opened))
-}
-
-pub(super) async fn complete_github_login_payload(
-    app: &AppHandle,
-    state: &AppState,
-    session_id: &str,
 ) -> Result<GitHubLoginPayload, CommandError> {
+    let credentials = embedded_github_oauth_config().ok_or_else(github_login_unavailable)?;
     let app_data_dir = app
         .path()
         .app_local_data_dir()
         .map_err(|_| github_login_storage())?;
-    let oauth_client = GitHubOAuthClient::new(embedded_github_client_id());
-    let github_api_base =
-        Url::parse("https://api.github.com/").expect("default GitHub API base URL is valid");
-    complete_github_login_payload_with_clients(
+    let listener = TcpListener::bind(("127.0.0.1", 0))
+        .await
+        .map_err(|_| github_login_callback())?;
+
+    github_login_payload_with_dependencies(
         state,
         &app_data_dir,
-        session_id,
-        &oauth_client,
-        github_api_base,
+        credentials,
+        listener,
+        Url::parse(GITHUB_AUTHORIZE_ENDPOINT).expect("default GitHub authorize URL is valid"),
+        Url::parse(GITHUB_TOKEN_ENDPOINT).expect("default GitHub token URL is valid"),
+        Url::parse(GITHUB_API_BASE).expect("default GitHub API base URL is valid"),
+        |authorize_url| {
+            app.opener()
+                .open_url(authorize_url.as_str(), None::<&str>)
+                .map_err(|_| AppError::Config("open GitHub authorization page".to_string()))
+        },
     )
     .await
 }
 
 #[doc(hidden)]
-pub async fn complete_github_login_payload_with_clients(
+#[allow(clippy::too_many_arguments)]
+pub async fn github_login_payload_with_dependencies<F>(
     state: &AppState,
     app_data_dir: &Path,
-    session_id: &str,
-    oauth_client: &GitHubOAuthClient,
+    credentials: EmbeddedGitHubOAuthConfig,
+    listener: TcpListener,
+    authorize_endpoint: Url,
+    token_endpoint: Url,
+    github_api_base: Url,
+    open_browser: F,
+) -> Result<GitHubLoginPayload, CommandError>
+where
+    F: FnOnce(&Url) -> AppResult<()>,
+{
+    let _login_guard = state
+        .try_begin_github_login()
+        .ok_or_else(github_login_in_progress)?;
+    let callback_port = listener
+        .local_addr()
+        .map_err(|_| github_login_callback())?
+        .port();
+    let callback_url = github_callback_url_for_port(callback_port);
+    let oauth_client = GitHubWebOAuthClient::with_endpoint_urls(
+        credentials.client_id.to_owned(),
+        credentials.client_secret.to_owned(),
+        callback_url,
+        authorize_endpoint,
+        token_endpoint,
+    );
+    let login_session = create_login_session();
+    let authorize_url =
+        oauth_client.authorize_url(&login_session.state, &login_session.code_challenge);
+    open_browser(&authorize_url).map_err(|_| github_login_browser())?;
+
+    let (mut stream, callback) = accept_github_callback(listener)
+        .await
+        .map_err(callback_command_error)?;
+    let accept_language = callback.accept_language.clone();
+    let result = finish_github_login_callback(
+        state,
+        app_data_dir,
+        &oauth_client,
+        login_session,
+        callback,
+        github_api_base,
+    )
+    .await;
+    let _ = write_html_response(&mut stream, result.is_ok(), accept_language.as_deref()).await;
+    result
+}
+
+async fn finish_github_login_callback(
+    state: &AppState,
+    app_data_dir: &Path,
+    oauth_client: &GitHubWebOAuthClient,
+    login_session: GitHubLoginSession,
+    callback: GitHubCallbackQuery,
     github_api_base: Url,
 ) -> Result<GitHubLoginPayload, CommandError> {
-    let pending = state
-        .github_device_logins()
-        .claim_for_completion(session_id)
-        .ok_or_else(github_login_failed)?;
-
-    let access_token = loop {
-        match pending.wait_for_next_poll().await {
-            GitHubPollWaitOutcome::Ready => {}
-            GitHubPollWaitOutcome::Cancelled => return Err(github_login_cancelled()),
-            GitHubPollWaitOutcome::Expired => {
-                state.github_device_logins().remove(session_id);
-                return Err(command_error(
-                    "github_login_expired",
-                    "GitHub device authorization expired. Start sign-in again.",
-                ));
-            }
-        }
-
-        match oauth_client.poll_access_token(&pending.device_code).await {
-            Ok(GitHubDeviceTokenPoll::Pending) => {}
-            Ok(GitHubDeviceTokenPoll::SlowDown) => {
-                pending.increase_poll_interval_for_slow_down();
-            }
-            Ok(GitHubDeviceTokenPoll::Authorized(access_token)) => break access_token,
-            Err(error) => {
-                state.github_device_logins().remove(session_id);
-                return Err(device_flow_command_error(error));
-            }
-        }
-    };
-
-    if pending.is_cancelled() || !state.github_device_logins().finish_completion(session_id) {
-        return Err(github_login_cancelled());
+    if callback.error.is_some() {
+        return Err(github_login_denied());
     }
+    let code = callback
+        .code
+        .filter(|value| !value.trim().is_empty())
+        .ok_or_else(github_login_failed)?;
+    let callback_state = callback
+        .state
+        .filter(|value| !value.trim().is_empty())
+        .ok_or_else(github_login_failed)?;
+    if callback_state != login_session.state {
+        return Err(github_login_failed());
+    }
+
+    let access_token = oauth_client
+        .exchange_code(&code, &login_session.code_verifier)
+        .await
+        .map_err(|error| match error.kind() {
+            GitHubOAuthErrorKind::Transport => github_login_network(),
+            GitHubOAuthErrorKind::Http
+            | GitHubOAuthErrorKind::ResponseTooLarge
+            | GitHubOAuthErrorKind::MalformedResponse => github_login_failed(),
+        })?;
 
     persist_and_mount_github_session(
         state,
@@ -215,16 +235,6 @@ async fn persist_and_mount_github_session(
     })
 }
 
-#[doc(hidden)]
-pub fn cancel_github_login_payload(
-    state: &AppState,
-    session_id: &str,
-) -> GitHubDeviceLoginCancelPayload {
-    GitHubDeviceLoginCancelPayload {
-        cancelled: state.github_device_logins().cancel(session_id),
-    }
-}
-
 fn read_account_secret(state: &AppState, account_id: i64) -> AppResult<Option<String>> {
     state
         .secret_store
@@ -257,73 +267,70 @@ fn restore_target_account_secret(
     Ok(())
 }
 
-fn start_payload(
-    pending: &PendingGitHubLogin,
-    browser_opened: bool,
-) -> GitHubDeviceLoginStartPayload {
-    GitHubDeviceLoginStartPayload {
-        session_id: pending.session_id.clone(),
-        user_code: pending.user_code.clone(),
-        verification_uri: pending.verification_uri.to_string(),
-        expires_at_ts: pending.expires_at_ts,
-        interval_seconds: pending.poll_interval().as_secs(),
-        browser_opened,
+fn callback_command_error(error: GitHubCallbackError) -> CommandError {
+    match error {
+        GitHubCallbackError::Timeout => github_login_timeout(),
+        GitHubCallbackError::Invalid | GitHubCallbackError::Io => github_login_callback(),
     }
 }
 
-fn validate_github_verification_uri(value: &str) -> Result<Url, CommandError> {
-    let parsed = Url::parse(value).map_err(|_| github_login_failed())?;
-    let valid = parsed.scheme() == "https"
-        && parsed.host_str() == Some("github.com")
-        && parsed.path() == "/login/device"
-        && parsed.username().is_empty()
-        && parsed.password().is_none()
-        && parsed.fragment().is_none();
-    valid.then_some(parsed).ok_or_else(github_login_failed)
-}
-
-fn device_flow_command_error(error: GitHubDeviceFlowError) -> CommandError {
-    match error.kind() {
-        GitHubDeviceFlowErrorKind::Expired => command_error(
-            "github_login_expired",
-            "GitHub device authorization expired. Start sign-in again.",
-        ),
-        GitHubDeviceFlowErrorKind::AccessDenied => command_error(
-            "github_login_denied",
-            "GitHub device authorization was denied.",
-        ),
-        GitHubDeviceFlowErrorKind::DeviceFlowDisabled => command_error(
-            "github_device_flow_disabled",
-            "GitHub Device Flow is disabled for this OAuth application.",
-        ),
-        GitHubDeviceFlowErrorKind::InvalidClient => command_error(
-            "github_invalid_client",
-            "The GitHub OAuth client ID is invalid.",
-        ),
-        GitHubDeviceFlowErrorKind::Transport | GitHubDeviceFlowErrorKind::Http => command_error(
-            "github_login_network",
-            "Could not connect to GitHub. Check the network and try again.",
-        ),
-        GitHubDeviceFlowErrorKind::ResponseTooLarge
-        | GitHubDeviceFlowErrorKind::MalformedResponse => github_login_failed(),
-    }
-}
-
-fn github_login_failed() -> CommandError {
+fn github_login_unavailable() -> CommandError {
     command_error(
-        "github_login_failed",
-        "GitHub sign-in could not be completed. Start sign-in again.",
+        "github_login_unavailable",
+        "GitHub sign-in is unavailable in this build.",
     )
 }
 
-fn github_login_cancelled() -> CommandError {
-    command_error("github_login_cancelled", "GitHub sign-in was cancelled.")
+fn github_login_in_progress() -> CommandError {
+    command_error(
+        "github_login_in_progress",
+        "GitHub sign-in is already in progress.",
+    )
+}
+
+fn github_login_browser() -> CommandError {
+    command_error(
+        "github_login_browser",
+        "Could not open the GitHub sign-in page.",
+    )
+}
+
+fn github_login_callback() -> CommandError {
+    command_error(
+        "github_login_callback",
+        "Could not receive the GitHub sign-in callback.",
+    )
+}
+
+fn github_login_timeout() -> CommandError {
+    command_error(
+        "github_login_timeout",
+        "GitHub sign-in timed out. Start sign-in again.",
+    )
+}
+
+fn github_login_denied() -> CommandError {
+    command_error("github_login_denied", "GitHub authorization was denied.")
+}
+
+fn github_login_network() -> CommandError {
+    command_error(
+        "github_login_network",
+        "Could not connect to GitHub. Check the network and try again.",
+    )
 }
 
 fn github_login_storage() -> CommandError {
     command_error(
         "github_login_storage",
         "GitHub sign-in credentials could not be stored.",
+    )
+}
+
+fn github_login_failed() -> CommandError {
+    command_error(
+        "github_login_failed",
+        "GitHub sign-in could not be completed. Start sign-in again.",
     )
 }
 

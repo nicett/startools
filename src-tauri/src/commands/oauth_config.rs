@@ -3,9 +3,9 @@ use std::fmt;
 include!(concat!(env!("OUT_DIR"), "/github_oauth_config.rs"));
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) struct EmbeddedGitHubOAuthConfig {
-    pub(super) client_id: &'static str,
-    pub(super) client_secret: &'static str,
+pub struct EmbeddedGitHubOAuthConfig {
+    pub client_id: &'static str,
+    pub client_secret: &'static str,
 }
 
 impl fmt::Debug for EmbeddedGitHubOAuthConfig {
@@ -17,8 +17,6 @@ impl fmt::Debug for EmbeddedGitHubOAuthConfig {
             .finish()
     }
 }
-
-pub(super) const OFFICIAL_GITHUB_CLIENT_ID: &str = "Ov23li6lfP9lDSfpnrLW";
 
 pub(super) fn embedded_github_oauth_config_from_pair(
     client_id: Option<&'static str>,
@@ -35,10 +33,4 @@ pub(super) fn embedded_github_oauth_config_from_pair(
 
 pub(super) fn embedded_github_oauth_config() -> Option<EmbeddedGitHubOAuthConfig> {
     embedded_github_oauth_config_from_pair(GITHUB_CLIENT_ID, GITHUB_CLIENT_SECRET)
-}
-
-pub(super) fn embedded_github_client_id() -> String {
-    embedded_github_oauth_config()
-        .map(|config| config.client_id.to_owned())
-        .unwrap_or_else(|| OFFICIAL_GITHUB_CLIENT_ID.to_owned())
 }
