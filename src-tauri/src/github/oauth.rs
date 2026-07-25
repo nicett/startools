@@ -93,7 +93,10 @@ impl GitHubOAuthClient {
             .execute(self.device_code_request()?)
             .await
             .map_err(|_| transport_error())?;
-        let body = read_success_response(response).await?;
+        let (status, body) = read_response(response).await?;
+        if !status.is_success() {
+            return Err(map_http_oauth_error(status, &body).unwrap_or_else(http_error));
+        }
         let wire_response = serde_json::from_slice::<GitHubDeviceCodeWireResponse>(&body)
             .map_err(|_| malformed_response_error())?;
         if !is_valid_wire_string(&wire_response.device_code)
@@ -123,7 +126,13 @@ impl GitHubOAuthClient {
             .execute(self.token_poll_request(device_code)?)
             .await
             .map_err(|_| transport_error())?;
-        let body = read_success_response(response).await?;
+        let (status, body) = read_response(response).await?;
+        if !status.is_success() {
+            return match map_http_oauth_result(status, &body) {
+                Some(result) => result,
+                None => Err(http_error()),
+            };
+        }
         let wire_response = serde_json::from_slice::<serde_json::Value>(&body)
             .map_err(|_| malformed_response_error())?;
         let serde_json::Value::Object(mut fields) = wire_response else {
@@ -161,15 +170,10 @@ impl GitHubOAuthClient {
     }
 }
 
-async fn read_success_response(
+async fn read_response(
     mut response: reqwest::Response,
-) -> Result<Vec<u8>, GitHubDeviceFlowError> {
-    if !response.status().is_success() {
-        return Err(GitHubDeviceFlowError::new(
-            GitHubDeviceFlowErrorKind::Http,
-            HTTP_MESSAGE,
-        ));
-    }
+) -> Result<(reqwest::StatusCode, Vec<u8>), GitHubDeviceFlowError> {
+    let status = response.status();
     if response
         .content_length()
         .is_some_and(|length| length > MAX_OAUTH_RESPONSE_BYTES as u64)
@@ -190,11 +194,42 @@ async fn read_success_response(
         }
         body.extend_from_slice(&chunk);
     }
-    Ok(body)
+    Ok((status, body))
 }
 
 fn map_oauth_error(error: &str) -> Result<GitHubDeviceTokenPoll, GitHubDeviceFlowError> {
-    match error {
+    map_known_oauth_error(error).unwrap_or_else(|| Err(malformed_response_error()))
+}
+
+fn map_http_oauth_error(status: reqwest::StatusCode, body: &[u8]) -> Option<GitHubDeviceFlowError> {
+    map_http_oauth_result(status, body)?.err()
+}
+
+fn map_http_oauth_result(
+    status: reqwest::StatusCode,
+    body: &[u8],
+) -> Option<Result<GitHubDeviceTokenPoll, GitHubDeviceFlowError>> {
+    if !status.is_client_error() {
+        return None;
+    }
+
+    let serde_json::Value::Object(fields) = serde_json::from_slice(body).ok()? else {
+        return None;
+    };
+    let Some(serde_json::Value::String(error)) = fields.get("error") else {
+        return None;
+    };
+    if error.is_empty() {
+        return None;
+    }
+
+    map_known_oauth_error(error)
+}
+
+fn map_known_oauth_error(
+    error: &str,
+) -> Option<Result<GitHubDeviceTokenPoll, GitHubDeviceFlowError>> {
+    let result = match error {
         "authorization_pending" => Ok(GitHubDeviceTokenPoll::Pending),
         "slow_down" => Ok(GitHubDeviceTokenPoll::SlowDown),
         "expired_token" => Err(GitHubDeviceFlowError::new(
@@ -217,8 +252,9 @@ fn map_oauth_error(error: &str) -> Result<GitHubDeviceTokenPoll, GitHubDeviceFlo
             GitHubDeviceFlowErrorKind::Expired,
             "GitHub device authorization code is invalid or expired",
         )),
-        _ => Err(malformed_response_error()),
-    }
+        _ => return None,
+    };
+    Some(result)
 }
 
 fn oauth_http_client() -> reqwest::Client {
@@ -232,6 +268,10 @@ fn oauth_http_client() -> reqwest::Client {
 
 fn transport_error() -> GitHubDeviceFlowError {
     GitHubDeviceFlowError::new(GitHubDeviceFlowErrorKind::Transport, TRANSPORT_MESSAGE)
+}
+
+fn http_error() -> GitHubDeviceFlowError {
+    GitHubDeviceFlowError::new(GitHubDeviceFlowErrorKind::Http, HTTP_MESSAGE)
 }
 
 fn malformed_response_error() -> GitHubDeviceFlowError {

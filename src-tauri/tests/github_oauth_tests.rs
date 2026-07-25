@@ -413,6 +413,52 @@ async fn non_success_http_status_returns_safe_http_error() {
 }
 
 #[tokio::test]
+async fn device_code_http_400_maps_device_flow_disabled() {
+    let raw_body = r#"{"error":"device_flow_disabled","error_description":"sensitive detail"}"#;
+    let (client, server) = client_with_response("400 Bad Request", raw_body.to_string()).await;
+
+    let result = client.request_device_code().await;
+    server.await.unwrap();
+
+    assert_safe_error(
+        result.unwrap_err(),
+        GitHubDeviceFlowErrorKind::DeviceFlowDisabled,
+        &[raw_body, "sensitive detail", DEVICE_CODE, ACCESS_TOKEN],
+    );
+}
+
+#[tokio::test]
+async fn device_code_http_400_maps_incorrect_client_credentials() {
+    let raw_body =
+        r#"{"error":"incorrect_client_credentials","error_description":"sensitive detail"}"#;
+    let (client, server) = client_with_response("400 Bad Request", raw_body.to_string()).await;
+
+    let result = client.request_device_code().await;
+    server.await.unwrap();
+
+    assert_safe_error(
+        result.unwrap_err(),
+        GitHubDeviceFlowErrorKind::InvalidClient,
+        &[raw_body, "sensitive detail", DEVICE_CODE, ACCESS_TOKEN],
+    );
+}
+
+#[tokio::test]
+async fn device_code_unknown_http_400_remains_safe_http_error() {
+    let raw_body = r#"{"error":"unexpected_error","error_description":"sensitive detail"}"#;
+    let (client, server) = client_with_response("400 Bad Request", raw_body.to_string()).await;
+
+    let result = client.request_device_code().await;
+    server.await.unwrap();
+
+    assert_safe_error(
+        result.unwrap_err(),
+        GitHubDeviceFlowErrorKind::Http,
+        &[raw_body, "sensitive detail", DEVICE_CODE, ACCESS_TOKEN],
+    );
+}
+
+#[tokio::test]
 async fn transport_failure_returns_safe_transport_error() {
     let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
     let address = listener.local_addr().unwrap();
