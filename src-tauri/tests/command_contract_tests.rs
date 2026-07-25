@@ -317,10 +317,17 @@ async fn await_fixture_task<T>(task: JoinHandle<T>) -> T {
         .expect("fixture task failed")
 }
 
+#[derive(Clone, Copy)]
+enum CallbackState<'a> {
+    Expected,
+    Value(&'a str),
+    Missing,
+}
+
 async fn send_github_callback(
     authorize_url: &Url,
     code: Option<&str>,
-    state_override: Option<&str>,
+    callback_state: CallbackState<'_>,
     error: Option<&str>,
 ) -> String {
     let authorize_fields = authorize_url
@@ -338,7 +345,15 @@ async fn send_github_callback(
         if let Some(code) = code {
             pairs.append_pair("code", code);
         }
-        pairs.append_pair("state", state_override.unwrap_or(expected_state));
+        match callback_state {
+            CallbackState::Expected => {
+                pairs.append_pair("state", expected_state);
+            }
+            CallbackState::Value(state) => {
+                pairs.append_pair("state", state);
+            }
+            CallbackState::Missing => {}
+        }
         if let Some(error) = error {
             pairs.append_pair("error", error);
         }
@@ -430,7 +445,13 @@ async fn github_web_login_success_persists_mounts_and_returns_safe_payload() {
         .expect("authorize URL watchdog elapsed")
         .expect("authorize URL sender dropped");
     assert_eq!(authorize_url.host_str(), Some("github.com"));
-    let callback_response = send_github_callback(&authorize_url, Some(WEB_CODE), None, None).await;
+    let callback_response = send_github_callback(
+        &authorize_url,
+        Some(WEB_CODE),
+        CallbackState::Expected,
+        None,
+    )
+    .await;
     let payload = await_fixture_task(login).await.unwrap();
     await_fixture_task(token_server).await;
     await_fixture_task(api_server).await;
@@ -551,7 +572,7 @@ async fn github_web_login_rejects_mismatched_state_without_token_exchange() {
     let callback_response = send_github_callback(
         &authorize_url,
         Some(WEB_CODE),
-        Some("mismatched-state"),
+        CallbackState::Value("mismatched-state"),
         None,
     )
     .await;
@@ -598,12 +619,88 @@ async fn github_web_login_access_denied_makes_no_token_request() {
         .await
         .expect("authorize URL watchdog elapsed")
         .expect("authorize URL sender dropped");
-    let callback_response =
-        send_github_callback(&authorize_url, None, None, Some("access_denied")).await;
+    let callback_response = send_github_callback(
+        &authorize_url,
+        None,
+        CallbackState::Expected,
+        Some("access_denied"),
+    )
+    .await;
     let error = await_fixture_task(login).await.unwrap_err();
 
     assert_eq!(error.kind, "github_login_denied");
     assert!(!error.message.contains("access_denied"));
+    assert!(callback_response.starts_with("HTTP/1.1 400 Bad Request"));
+    assert_listener_not_contacted(token_listener).await;
+}
+
+#[tokio::test]
+async fn github_web_login_access_denied_requires_exact_nonblank_state() {
+    for callback_state in [
+        CallbackState::Missing,
+        CallbackState::Value(""),
+        CallbackState::Value("fixture-mismatched-error-state"),
+    ] {
+        assert_github_callback_error_kind(callback_state, "access_denied", "github_login_failed")
+            .await;
+    }
+}
+
+#[tokio::test]
+async fn github_web_login_non_denial_callback_error_is_failed_with_valid_state() {
+    assert_github_callback_error_kind(
+        CallbackState::Expected,
+        "server_error",
+        "github_login_failed",
+    )
+    .await;
+}
+
+async fn assert_github_callback_error_kind(
+    callback_state: CallbackState<'static>,
+    oauth_error: &'static str,
+    expected_kind: &'static str,
+) {
+    let state = github_login_state().await;
+    let callback_listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+    let token_listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+    let token_endpoint = Url::parse(&format!(
+        "http://{}/oauth",
+        token_listener.local_addr().unwrap()
+    ))
+    .unwrap();
+    let (authorize_tx, authorize_rx) = tokio::sync::oneshot::channel();
+    let login_state = state.clone();
+    let login = tokio::spawn(async move {
+        github_login_payload_with_dependencies(
+            &login_state,
+            Path::new("unused"),
+            web_credentials(),
+            callback_listener,
+            Url::parse("https://github.com/login/oauth/authorize").unwrap(),
+            token_endpoint,
+            Url::parse("http://127.0.0.1:9/").unwrap(),
+            move |url| {
+                authorize_tx
+                    .send(url.clone())
+                    .map_err(|_| AppError::Config("fixture browser channel closed".to_string()))
+            },
+        )
+        .await
+    });
+    let authorize_url = timeout(WEB_TEST_WATCHDOG, authorize_rx)
+        .await
+        .expect("authorize URL watchdog elapsed")
+        .expect("authorize URL sender dropped");
+    let callback_response =
+        send_github_callback(&authorize_url, None, callback_state, Some(oauth_error)).await;
+    let error = await_fixture_task(login).await.unwrap_err();
+
+    assert_eq!(error.kind, expected_kind);
+    assert!(!error.message.contains(oauth_error));
+    if let CallbackState::Value(value) = callback_state {
+        assert!(value.is_empty() || !error.message.contains(value));
+    }
     assert!(callback_response.starts_with("HTTP/1.1 400 Bad Request"));
     assert_listener_not_contacted(token_listener).await;
 }
@@ -695,7 +792,13 @@ async fn github_web_login_concurrent_attempt_is_rejected_immediately_and_gate_re
     assert_eq!(second.kind, "github_login_in_progress");
     assert!(!second_browser_called.load(Ordering::SeqCst));
 
-    send_github_callback(&authorize_url, None, None, Some("access_denied")).await;
+    send_github_callback(
+        &authorize_url,
+        None,
+        CallbackState::Expected,
+        Some("access_denied"),
+    )
+    .await;
     assert_eq!(
         await_fixture_task(first).await.unwrap_err().kind,
         "github_login_denied"
@@ -743,7 +846,13 @@ async fn github_web_login_token_transport_failure_maps_to_network() {
         .await
         .expect("authorize URL watchdog elapsed")
         .expect("authorize URL sender dropped");
-    let callback_response = send_github_callback(&authorize_url, Some(WEB_CODE), None, None).await;
+    let callback_response = send_github_callback(
+        &authorize_url,
+        Some(WEB_CODE),
+        CallbackState::Expected,
+        None,
+    )
+    .await;
     let error = await_fixture_task(login).await.unwrap_err();
     await_fixture_task(token_server).await;
 
@@ -818,7 +927,13 @@ async fn github_web_login_mount_failure_restores_account_tokens_and_mount() {
         .await
         .expect("authorize URL watchdog elapsed")
         .expect("authorize URL sender dropped");
-    send_github_callback(&authorize_url, Some(WEB_CODE), None, None).await;
+    send_github_callback(
+        &authorize_url,
+        Some(WEB_CODE),
+        CallbackState::Expected,
+        None,
+    )
+    .await;
     let error = await_fixture_task(login).await.unwrap_err();
     await_fixture_task(token_server).await;
     await_fixture_task(api_server).await;
@@ -921,7 +1036,13 @@ async fn github_web_login_reauthorization_retains_account_library_and_paths() {
         .await
         .expect("authorize URL watchdog elapsed")
         .expect("authorize URL sender dropped");
-    send_github_callback(&authorize_url, Some(WEB_CODE), None, None).await;
+    send_github_callback(
+        &authorize_url,
+        Some(WEB_CODE),
+        CallbackState::Expected,
+        None,
+    )
+    .await;
     let payload = await_fixture_task(login).await.unwrap();
     await_fixture_task(token_server).await;
     await_fixture_task(api_server).await;

@@ -119,13 +119,6 @@ async fn finish_github_login_callback(
     callback: GitHubCallbackQuery,
     github_api_base: Url,
 ) -> Result<GitHubLoginPayload, CommandError> {
-    if callback.error.is_some() {
-        return Err(github_login_denied());
-    }
-    let code = callback
-        .code
-        .filter(|value| !value.trim().is_empty())
-        .ok_or_else(github_login_failed)?;
     let callback_state = callback
         .state
         .filter(|value| !value.trim().is_empty())
@@ -133,6 +126,15 @@ async fn finish_github_login_callback(
     if callback_state != login_session.state {
         return Err(github_login_failed());
     }
+    match callback.error.as_deref() {
+        Some("access_denied") => return Err(github_login_denied()),
+        Some(_) => return Err(github_login_failed()),
+        None => {}
+    }
+    let code = callback
+        .code
+        .filter(|value| !value.trim().is_empty())
+        .ok_or_else(github_login_failed)?;
 
     let access_token = oauth_client
         .exchange_code(&code, &login_session.code_verifier)
