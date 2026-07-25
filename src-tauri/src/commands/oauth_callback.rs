@@ -142,7 +142,11 @@ fn parse_request(request: &[u8]) -> Result<GitHubCallbackQuery, GitHubCallbackEr
     if method != "GET" || version != "HTTP/1.1" {
         return Err(GitHubCallbackError::Invalid);
     }
-    if !target.starts_with('/') || target.starts_with("//") {
+    if target.contains('#') {
+        return Err(GitHubCallbackError::Invalid);
+    }
+    let raw_path = target.split_once('?').map_or(target, |(path, _)| path);
+    if raw_path != GITHUB_CALLBACK_PATH {
         return Err(GitHubCallbackError::Invalid);
     }
 
@@ -299,6 +303,19 @@ mod tests {
         let result = parse_request(b"GET /github/oauth/other HTTP/1.1\r\n\r\n");
 
         assert!(matches!(result, Err(GitHubCallbackError::Invalid)));
+    }
+
+    #[tokio::test]
+    async fn rejects_non_exact_raw_callback_paths_before_url_normalization() {
+        for request in [
+            b"GET /github/oauth/../oauth/callback?code=secret HTTP/1.1\r\n\r\n".as_slice(),
+            b"GET /github\\oauth\\callback?state=secret HTTP/1.1\r\n\r\n".as_slice(),
+            b"GET /github/oauth/callback#fragment?error=secret HTTP/1.1\r\n\r\n".as_slice(),
+        ] {
+            let result = parse_request(request);
+
+            assert!(matches!(result, Err(GitHubCallbackError::Invalid)));
+        }
     }
 
     #[tokio::test]
