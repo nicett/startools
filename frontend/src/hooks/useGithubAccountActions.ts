@@ -42,12 +42,12 @@ function githubLoginFailureReason(kind: string | null): GitHubDeviceLoginFailure
 
 function githubLoginStatusMessage(kind: string): MessageDescriptor {
   if (kind === "github_login_expired") {
-    return { key: "app.githubLoginExpired" };
+    return { key: "login.device.status.expired" };
   }
   if (kind === "github_login_denied") {
-    return { key: "app.githubLoginDenied" };
+    return { key: "login.device.status.denied" };
   }
-  return { key: `app.githubLoginFailure.${githubLoginFailureReason(kind)}` };
+  return { key: `login.device.failure.${githubLoginFailureReason(kind)}` };
 }
 
 type UseGithubAccountActionsInput = {
@@ -128,14 +128,14 @@ export function useGithubAccountActions({
     }
     if (kind === "github_login_expired") {
       updateGitHubDeviceLogin({ status: "expired", session });
-      onStatusMessage({ key: "app.githubLoginExpired" });
+      onStatusMessage({ key: "login.device.status.expired" });
     } else if (kind === "github_login_denied") {
       updateGitHubDeviceLogin({ status: "denied", session });
-      onStatusMessage({ key: "app.githubLoginDenied" });
+      onStatusMessage({ key: "login.device.status.denied" });
     } else {
       const reason = githubLoginFailureReason(kind);
       updateGitHubDeviceLogin({ status: "failed", session, reason });
-      onStatusMessage({ key: `app.githubLoginFailure.${reason}` });
+      onStatusMessage({ key: `login.device.failure.${reason}` });
     }
     onCurrentStage({ key: "app.githubSignInFailed" });
   }

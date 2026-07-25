@@ -560,12 +560,35 @@ describe("App home shell", () => {
     apiMocks.hasTauriRuntime.mockReturnValue(true);
     apiMocks.getSettings.mockResolvedValue(disconnectedSettings);
     apiMocks.getDashboard.mockResolvedValue(emptyDashboard);
+    apiMocks.completeGitHubLogin.mockReturnValue(new Promise(() => undefined));
 
     render(<App />);
 
-    await user.click(await screen.findByRole("button", { name: "Continue with GitHub" }));
+    const connect = await screen.findByRole("button", { name: "Continue with GitHub" });
+    await user.dblClick(connect);
 
     await waitFor(() => expect(apiMocks.startGitHubLogin).toHaveBeenCalledTimes(1));
+    expect(await screen.findByRole("dialog", { name: "Authorize GitHub" })).toBeInTheDocument();
+    expect(screen.getByText("ABCD-EFGH")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(apiMocks.cancelGitHubLogin).toHaveBeenCalledWith("opaque-session-id");
+  });
+
+  it("explains that reauthorization keeps the existing local library", async () => {
+    apiMocks.hasTauriRuntime.mockReturnValue(true);
+    apiMocks.getSettings.mockResolvedValue({
+      ...disconnectedSettings,
+      github_authorization_state: "reauthorization_required",
+    });
+    apiMocks.getDashboard.mockResolvedValue(emptyDashboard);
+
+    render(<App />);
+
+    expect(
+      await screen.findByText(
+        "Your local library is still available. Authorize GitHub again to resume syncing.",
+      ),
+    ).toBeInTheDocument();
   });
 
   it("opens settings after a fresh login that has no AI configuration", async () => {
@@ -585,6 +608,9 @@ describe("App home shell", () => {
 
     await waitFor(() => expect(apiMocks.startGitHubLogin).toHaveBeenCalledTimes(1));
     expect(await screen.findByRole("heading", { name: "Settings" })).toBeInTheDocument();
+    expect(screen.getByRole("dialog", { name: "Authorize GitHub" })).toHaveTextContent(
+      "GitHub account octo connected",
+    );
     expect(
       screen.getAllByText("GitHub connected. Configure AI before syncing or analyzing repositories.")
         .length,

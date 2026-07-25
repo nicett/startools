@@ -2,8 +2,10 @@ import { FolderGit2 } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
 import type { AppLocale } from "../i18n/locale";
+import type { GitHubAuthorizationState } from "../types";
 
 interface LoginPageProps {
+  authorizationState: GitHubAuthorizationState;
   currentLocale: AppLocale;
   isLoadingSession: boolean;
   isSigningIn: boolean;
@@ -17,6 +19,7 @@ const primaryButtonClassName =
   "inline-flex min-h-10 items-center justify-center gap-2 rounded-md border border-foreground bg-foreground px-4 text-sm font-medium text-background transition-colors hover:bg-foreground/90 disabled:cursor-not-allowed disabled:opacity-60";
 
 export function LoginPage({
+  authorizationState,
   currentLocale,
   isLoadingSession,
   isSigningIn,
@@ -44,7 +47,11 @@ export function LoginPage({
             <h2 id="login-title" className="text-xl font-semibold">
               {t("login.title")}
             </h2>
-            <p className="text-sm text-muted-foreground">{t("login.description")}</p>
+            <p className="text-sm text-muted-foreground">
+              {authorizationState === "reauthorization_required"
+                ? t("login.device.reauthorization")
+                : t("login.description")}
+            </p>
           </div>
 
           <button

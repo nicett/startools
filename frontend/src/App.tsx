@@ -6,6 +6,7 @@ import { AppShell } from "./components/AppShell";
 import { RepositoryBrowser } from "./components/RepositoryBrowser";
 import { RepositoryDetailPage } from "./components/RepositoryDetailPage";
 import { JobCenterPage } from "./components/JobCenterPage";
+import { GitHubDeviceLoginDialog } from "./components/GitHubDeviceLoginDialog";
 import { LoginPage } from "./components/LoginPage";
 import { SettingsPage } from "./components/SettingsPage";
 import { WorkspaceContent } from "./components/WorkspaceContent";
@@ -233,14 +234,22 @@ export function App() {
 
   if (!settings.github_configured) {
     return (
-      <LoginPage
-        currentLocale={currentLocale}
-        isLoadingSession={isInitialSessionLoading}
-        isSigningIn={githubAccount.isSigningIn}
-        statusMessage={formattedStatusMessage}
-        onLocaleChange={handleLocaleChange}
-        onSignInWithGitHub={githubAccount.handleGitHubLogin}
-      />
+      <>
+        <LoginPage
+          authorizationState={settings.github_authorization_state}
+          currentLocale={currentLocale}
+          isLoadingSession={isInitialSessionLoading}
+          isSigningIn={githubAccount.isSigningIn}
+          statusMessage={formattedStatusMessage}
+          onLocaleChange={handleLocaleChange}
+          onSignInWithGitHub={githubAccount.handleGitHubLogin}
+        />
+        <GitHubDeviceLoginDialog
+          state={githubAccount.githubDeviceLogin}
+          onClose={githubAccount.closeGitHubLoginDialog}
+          onOpenBrowser={handleOpenExternalUrl}
+        />
+      </>
     );
   }
 
@@ -402,21 +411,28 @@ export function App() {
   );
 
   return (
-    <AppShell
-      activeView={activeView}
-      homeMode={homeMode}
-      workspaceTitle={workspaceTitle}
-      toolbar={workspaceToolbar}
-      drawers={workspaceDrawers}
-      onSwitchHomeMode={switchToHomeMode}
-      onOpenJobs={() => {
-        jobCenter.setJobCenterFilter("all");
-        setActiveView("jobs");
-      }}
-      onOpenSettings={() => setActiveView("settings")}
-    >
-      {isSettingsOpen ? settingsView : isJobCenterOpen ? jobCenterView : homeView}
-    </AppShell>
+    <>
+      <AppShell
+        activeView={activeView}
+        homeMode={homeMode}
+        workspaceTitle={workspaceTitle}
+        toolbar={workspaceToolbar}
+        drawers={workspaceDrawers}
+        onSwitchHomeMode={switchToHomeMode}
+        onOpenJobs={() => {
+          jobCenter.setJobCenterFilter("all");
+          setActiveView("jobs");
+        }}
+        onOpenSettings={() => setActiveView("settings")}
+      >
+        {isSettingsOpen ? settingsView : isJobCenterOpen ? jobCenterView : homeView}
+      </AppShell>
+      <GitHubDeviceLoginDialog
+        state={githubAccount.githubDeviceLogin}
+        onClose={githubAccount.closeGitHubLoginDialog}
+        onOpenBrowser={handleOpenExternalUrl}
+      />
+    </>
   );
 }
 

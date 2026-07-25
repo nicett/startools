@@ -175,7 +175,7 @@ test("maps a start failure by stable kind instead of displaying backend English"
 
   expect(result.current.githubDeviceLogin.status).toBe("idle");
   expect(input.onStatusMessage).toHaveBeenLastCalledWith({
-    key: "app.githubLoginFailure.network",
+    key: "login.device.failure.network",
   });
   expect(input.onStatusMessage).not.toHaveBeenCalledWith("backend English");
 });
