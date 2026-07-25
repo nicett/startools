@@ -6,8 +6,6 @@ import type {
   AnalyzeRepositoryPayload,
   ChatTestPayload,
   DashboardPayload,
-  GitHubDeviceLoginCancelPayload,
-  GitHubDeviceLoginStartPayload,
   GitHubLoginPayload,
   JobCenterPayload,
   JobMaintenancePayload,
@@ -72,16 +70,8 @@ export function saveSettings(input: SaveSettingsInput): Promise<SettingsPayload>
   return invoke<SettingsPayload>("save_settings", { input });
 }
 
-export function startGitHubLogin(): Promise<GitHubDeviceLoginStartPayload> {
-  return invoke<GitHubDeviceLoginStartPayload>("start_github_login");
-}
-
-export function completeGitHubLogin(sessionId: string): Promise<GitHubLoginPayload> {
-  return invoke<GitHubLoginPayload>("complete_github_login", { sessionId });
-}
-
-export function cancelGitHubLogin(sessionId: string): Promise<GitHubDeviceLoginCancelPayload> {
-  return invoke<GitHubDeviceLoginCancelPayload>("cancel_github_login", { sessionId });
+export function startGitHubLogin(): Promise<GitHubLoginPayload> {
+  return invoke<GitHubLoginPayload>("start_github_login");
 }
 
 export function signOutCurrentAccount(): Promise<SettingsPayload> {

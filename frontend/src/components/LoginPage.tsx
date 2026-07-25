@@ -49,7 +49,7 @@ export function LoginPage({
             </h2>
             <p className="text-sm text-muted-foreground">
               {authorizationState === "reauthorization_required"
-                ? t("login.device.reauthorization")
+                ? t("login.reauthorization")
                 : t("login.description")}
             </p>
           </div>

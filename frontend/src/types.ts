@@ -492,42 +492,6 @@ export type GitHubAuthorizationState =
   | "connected"
   | "reauthorization_required";
 
-export interface GitHubDeviceLoginStartPayload {
-  session_id: string;
-  user_code: string;
-  verification_uri: string;
-  expires_at_ts: number;
-  interval_seconds: number;
-  browser_opened: boolean;
-}
-
-export interface GitHubDeviceLoginCancelPayload {
-  cancelled: boolean;
-}
-
-export type GitHubDeviceLoginFailureReason =
-  | "device_flow_disabled"
-  | "invalid_client"
-  | "network"
-  | "storage"
-  | "generic";
-
-export type GitHubDeviceLoginState =
-  | { status: "idle" }
-  | { status: "waiting"; session: GitHubDeviceLoginStartPayload }
-  | {
-      status: "success";
-      session: GitHubDeviceLoginStartPayload;
-      github_login: string;
-    }
-  | { status: "cancelled"; session: GitHubDeviceLoginStartPayload }
-  | { status: "expired" | "denied"; session: GitHubDeviceLoginStartPayload }
-  | {
-      status: "failed";
-      session: GitHubDeviceLoginStartPayload;
-      reason: GitHubDeviceLoginFailureReason;
-    };
-
 export interface SyncRequestPayload {
   accepted: boolean;
   current_run_id: number | null;

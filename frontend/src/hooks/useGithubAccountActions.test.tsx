@@ -1,16 +1,10 @@
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 
-import type {
-  GitHubDeviceLoginStartPayload,
-  GitHubLoginPayload,
-  SettingsPayload,
-} from "../types";
+import type { GitHubLoginPayload, SettingsPayload } from "../types";
 import { useGithubAccountActions } from "./useGithubAccountActions";
 
 const apiMocks = vi.hoisted(() => ({
-  cancelGitHubLogin: vi.fn(),
-  completeGitHubLogin: vi.fn(),
   purgeCurrentAccountAndSignOut: vi.fn(),
   requestGitHubStarSync: vi.fn(),
   signOutCurrentAccount: vi.fn(),
@@ -18,15 +12,6 @@ const apiMocks = vi.hoisted(() => ({
 }));
 
 vi.mock("../lib/api", () => apiMocks);
-
-const deviceSession: GitHubDeviceLoginStartPayload = {
-  session_id: "opaque-session-id",
-  user_code: "ABCD-EFGH",
-  verification_uri: "https://github.com/login/device",
-  expires_at_ts: 1_900_000_000,
-  interval_seconds: 5,
-  browser_opened: true,
-};
 
 const settings: SettingsPayload = {
   github_configured: false,
@@ -116,8 +101,7 @@ function makeInput(overrides: Partial<SettingsPayload> = {}) {
 }
 
 beforeEach(() => {
-  apiMocks.startGitHubLogin.mockResolvedValue(deviceSession);
-  apiMocks.cancelGitHubLogin.mockResolvedValue({ cancelled: true });
+  apiMocks.startGitHubLogin.mockResolvedValue({ github_login: "octo" });
 });
 
 afterEach(() => {
@@ -125,9 +109,9 @@ afterEach(() => {
   vi.clearAllMocks();
 });
 
-test("starts once, exposes the safe session, and completes login", async () => {
-  const completion = deferred<GitHubLoginPayload>();
-  apiMocks.completeGitHubLogin.mockReturnValue(completion.promise);
+test("starts one browser login while in flight and refreshes state after success", async () => {
+  const login = deferred<GitHubLoginPayload>();
+  apiMocks.startGitHubLogin.mockReturnValue(login.promise);
   const input = makeInput();
   const { result } = renderHook(() => useGithubAccountActions(input));
 
@@ -136,89 +120,83 @@ test("starts once, exposes the safe session, and completes login", async () => {
     void result.current.handleGitHubLogin();
   });
 
-  await waitFor(() => expect(result.current.githubDeviceLogin.status).toBe("waiting"));
   expect(apiMocks.startGitHubLogin).toHaveBeenCalledTimes(1);
-  expect(apiMocks.completeGitHubLogin).toHaveBeenCalledWith(deviceSession.session_id);
-  expect(result.current.githubDeviceLogin).toEqual({ status: "waiting", session: deviceSession });
+  expect(result.current.isSigningIn).toBe(true);
+  expect(input.onCurrentStage).toHaveBeenCalledWith({ key: "app.waitingForGithubSignIn" });
+  expect(input.onStatusMessage).toHaveBeenCalledWith({ key: "app.openingGithubBrowser" });
 
-  completion.resolve({ github_login: "octo" });
-  await waitFor(() => expect(result.current.githubDeviceLogin.status).toBe("success"));
+  login.resolve({ github_login: "octo" });
+  await waitFor(() => expect(result.current.isSigningIn).toBe(false));
   expect(input.onRefreshLocalState).toHaveBeenCalledTimes(1);
   expect(input.onRefreshJobCenter).toHaveBeenCalledTimes(1);
   expect(input.onRefreshActivityCenter).toHaveBeenCalledTimes(1);
+  expect(input.onCurrentStage).toHaveBeenLastCalledWith({
+    key: "app.githubConnected",
+    values: { login: "octo" },
+  });
   expect(input.onReloadBrowseResults).toHaveBeenCalledTimes(1);
 });
 
 test("routes to AI settings after a successful login when configuration is incomplete", async () => {
-  apiMocks.completeGitHubLogin.mockResolvedValue({ github_login: "octo" });
   const input = makeInput({ chat_configured: false });
   const { result } = renderHook(() => useGithubAccountActions(input));
 
   await act(async () => result.current.handleGitHubLogin());
 
-  expect(result.current.githubDeviceLogin.status).toBe("success");
   expect(input.onActiveView).toHaveBeenCalledWith("settings");
   expect(input.onStatusMessage).toHaveBeenLastCalledWith({
     key: "app.configureAiBeforeSync",
   });
 });
 
-test("maps a start failure by stable kind instead of displaying backend English", async () => {
-  apiMocks.startGitHubLogin.mockRejectedValue({
-    kind: "github_login_network",
-    message: "backend English",
-  });
-  const input = makeInput();
-  const { result } = renderHook(() => useGithubAccountActions(input));
-
-  await act(async () => result.current.handleGitHubLogin());
-
-  expect(result.current.githubDeviceLogin.status).toBe("idle");
-  expect(input.onStatusMessage).toHaveBeenLastCalledWith({
-    key: "login.device.failure.network",
-  });
-  expect(input.onStatusMessage).not.toHaveBeenCalledWith("backend English");
-});
-
-test("cancels the opaque waiting session and ignores a racing completion error", async () => {
-  const completion = deferred<GitHubLoginPayload>();
-  apiMocks.completeGitHubLogin.mockReturnValue(completion.promise);
-  const input = makeInput();
-  const { result } = renderHook(() => useGithubAccountActions(input));
-  act(() => {
-    void result.current.handleGitHubLogin();
-  });
-  await waitFor(() => expect(result.current.githubDeviceLogin.status).toBe("waiting"));
-
-  await act(async () => result.current.closeGitHubLoginDialog());
-  expect(apiMocks.cancelGitHubLogin).toHaveBeenCalledWith(deviceSession.session_id);
-  expect(result.current.githubDeviceLogin.status).toBe("cancelled");
-
-  completion.reject({ kind: "github_login_cancelled", message: "cancelled" });
-  await act(async () => Promise.resolve());
-  expect(result.current.githubDeviceLogin.status).toBe("cancelled");
-});
-
 describe.each([
-  ["github_login_expired", "expired", null],
-  ["github_login_denied", "denied", null],
-  ["github_device_flow_disabled", "failed", "device_flow_disabled"],
-  ["github_invalid_client", "failed", "invalid_client"],
-  ["github_login_network", "failed", "network"],
-  ["github_login_storage", "failed", "storage"],
-  ["github_login_failed", "failed", "generic"],
-] as const)("completion error %s", (kind, expectedStatus, expectedReason) => {
-  test("maps to typed device-login state without displaying backend text", async () => {
-    apiMocks.completeGitHubLogin.mockRejectedValue({ kind, message: "backend English" });
+  ["github_login_unavailable", "login.oauth.failure.unavailable"],
+  ["github_login_in_progress", "login.oauth.failure.inProgress"],
+  ["github_login_browser", "login.oauth.failure.browser"],
+  ["github_login_callback", "login.oauth.failure.callback"],
+  ["github_login_timeout", "login.oauth.failure.timeout"],
+  ["github_login_denied", "login.oauth.failure.denied"],
+  ["github_login_network", "login.oauth.failure.network"],
+  ["github_login_storage", "login.oauth.failure.storage"],
+  ["github_login_failed", "login.oauth.failure.generic"],
+  ["unknown", "login.oauth.failure.generic"],
+] as const)("browser login failure %s", (kind, key) => {
+  test("uses the localized error key without backend English", async () => {
+    apiMocks.startGitHubLogin.mockRejectedValue({ kind, message: "backend English error" });
     const input = makeInput();
     const { result } = renderHook(() => useGithubAccountActions(input));
 
     await act(async () => result.current.handleGitHubLogin());
 
-    expect(result.current.githubDeviceLogin.status).toBe(expectedStatus);
-    if (expectedReason !== null && result.current.githubDeviceLogin.status === "failed") {
-      expect(result.current.githubDeviceLogin.reason).toBe(expectedReason);
-    }
-    expect(input.onStatusMessage).not.toHaveBeenCalledWith("backend English");
+    expect(input.onStatusMessage).toHaveBeenLastCalledWith({ key });
+    expect(input.onStatusMessage).not.toHaveBeenCalledWith("backend English error");
+    expect(result.current.isSigningIn).toBe(false);
   });
+});
+
+test("does not call the API outside the Tauri runtime", async () => {
+  const input = { ...makeInput(), tauriRuntime: false };
+  const { result } = renderHook(() => useGithubAccountActions(input));
+
+  await act(async () => result.current.handleGitHubLogin());
+
+  expect(apiMocks.startGitHubLogin).not.toHaveBeenCalled();
+  expect(input.onStatusMessage).toHaveBeenCalledWith({ key: "app.githubDesktopOnly" });
+});
+
+test("releases the login lock after failure so a later click can retry", async () => {
+  apiMocks.startGitHubLogin.mockRejectedValueOnce({
+    kind: "github_login_network",
+    message: "backend English error",
+  });
+  apiMocks.startGitHubLogin.mockResolvedValueOnce({ github_login: "octo" });
+  const input = makeInput();
+  const { result } = renderHook(() => useGithubAccountActions(input));
+
+  await act(async () => result.current.handleGitHubLogin());
+  expect(result.current.isSigningIn).toBe(false);
+
+  await act(async () => result.current.handleGitHubLogin());
+  expect(apiMocks.startGitHubLogin).toHaveBeenCalledTimes(2);
+  expect(input.onReloadBrowseResults).toHaveBeenCalledTimes(1);
 });

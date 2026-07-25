@@ -548,36 +548,20 @@ export const resources = {
         "title": "Sign in with GitHub",
         "description": "Connect your GitHub account before opening the StarTools workspace.",
         "continueWithGitHub": "Continue with GitHub",
-        "waitingForBrowser": "Waiting for device authorization",
+        "waitingForBrowser": "Waiting for GitHub authorization",
         "loadingSession": "Checking local session",
-        "device": {
-          "title": "Authorize GitHub",
-          "description": "Enter this one-time code on GitHub to authorize StarTools.",
-          "reauthorization": "Your local library is still available. Authorize GitHub again to resume syncing.",
-          "codeLabel": "One-time code",
-          "copy": "Copy code",
-          "copyStatus": {
-            "copied": "Code copied",
-            "failed": "Could not copy the code"
-          },
-          "openGithub": "Open GitHub",
-          "browserOpenFailed": "GitHub did not open automatically.",
-          "expiryLabel": "Expires at {{time}}",
-          "cancel": "Cancel",
-          "close": "Close",
-          "status": {
-            "waiting": "Waiting for authorization",
-            "cancelled": "Authorization cancelled",
-            "success": "GitHub account {{login}} connected",
-            "expired": "Authorization expired",
-            "denied": "Authorization denied"
-          },
+        "reauthorization": "Your local library is still available. Authorize GitHub again to resume syncing.",
+        "oauth": {
           "failure": {
-            "device_flow_disabled": "Device Flow is disabled for this GitHub OAuth app",
-            "invalid_client": "The GitHub OAuth client ID is invalid",
-            "network": "Could not connect to GitHub",
-            "storage": "Could not store the GitHub authorization securely",
-            "generic": "GitHub authorization could not be completed"
+            "unavailable": "GitHub sign-in is unavailable right now.",
+            "inProgress": "A GitHub sign-in is already in progress.",
+            "browser": "Could not open your browser for GitHub sign-in.",
+            "callback": "GitHub sign-in could not be completed.",
+            "timeout": "GitHub sign-in timed out. Please try again.",
+            "denied": "GitHub sign-in was denied.",
+            "network": "Could not connect to GitHub.",
+            "storage": "Could not save your GitHub sign-in.",
+            "generic": "GitHub sign-in could not be completed."
           }
         }
       },
@@ -1281,36 +1265,20 @@ export const resources = {
         "title": "\u4f7f\u7528 GitHub \u767b\u5f55",
         "description": "\u8bf7\u5148\u8fde\u63a5 GitHub \u8d26\u53f7\uff0c\u518d\u8fdb\u5165 StarTools \u5de5\u4f5c\u533a\u3002",
         "continueWithGitHub": "\u4f7f\u7528 GitHub \u7ee7\u7eed",
-        "waitingForBrowser": "\u7b49\u5f85\u8bbe\u5907\u6388\u6743",
+        "waitingForBrowser": "\u6b63\u5728\u7b49\u5f85 GitHub \u6388\u6743",
         "loadingSession": "\u6b63\u5728\u68c0\u67e5\u672c\u5730\u4f1a\u8bdd",
-        "device": {
-          "title": "\u6388\u6743 GitHub",
-          "description": "\u5728 GitHub \u4e2d\u8f93\u5165\u6b64\u4e00\u6b21\u6027\u4ee3\u7801\uff0c\u4ee5\u6388\u6743 StarTools\u3002",
-          "reauthorization": "\u672c\u5730\u8d44\u6599\u5e93\u4ecd\u7136\u4fdd\u7559\u3002\u8bf7\u91cd\u65b0\u6388\u6743 GitHub \u4ee5\u6062\u590d\u540c\u6b65\u3002",
-          "codeLabel": "\u4e00\u6b21\u6027\u4ee3\u7801",
-          "copy": "\u590d\u5236\u4ee3\u7801",
-          "copyStatus": {
-            "copied": "\u4ee3\u7801\u5df2\u590d\u5236",
-            "failed": "\u65e0\u6cd5\u590d\u5236\u4ee3\u7801"
-          },
-          "openGithub": "\u6253\u5f00 GitHub",
-          "browserOpenFailed": "GitHub \u672a\u81ea\u52a8\u6253\u5f00\u3002",
-          "expiryLabel": "\u5931\u6548\u65f6\u95f4\uff1a{{time}}",
-          "cancel": "\u53d6\u6d88",
-          "close": "\u5173\u95ed",
-          "status": {
-            "waiting": "\u7b49\u5f85\u6388\u6743",
-            "cancelled": "\u6388\u6743\u5df2\u53d6\u6d88",
-            "success": "GitHub \u8d26\u53f7 {{login}} \u5df2\u8fde\u63a5",
-            "expired": "\u6388\u6743\u5df2\u8fc7\u671f",
-            "denied": "\u6388\u6743\u5df2\u62d2\u7edd"
-          },
+        "reauthorization": "\u672c\u5730\u8d44\u6599\u5e93\u4ecd\u7136\u4fdd\u7559\u3002\u8bf7\u91cd\u65b0\u6388\u6743 GitHub \u4ee5\u6062\u590d\u540c\u6b65\u3002",
+        "oauth": {
           "failure": {
-            "device_flow_disabled": "\u6b64 GitHub OAuth \u5e94\u7528\u672a\u542f\u7528\u8bbe\u5907\u6d41\u7a0b",
-            "invalid_client": "GitHub OAuth Client ID \u65e0\u6548",
-            "network": "\u65e0\u6cd5\u8fde\u63a5 GitHub",
-            "storage": "\u65e0\u6cd5\u5b89\u5168\u4fdd\u5b58 GitHub \u6388\u6743",
-            "generic": "\u65e0\u6cd5\u5b8c\u6210 GitHub \u6388\u6743"
+            "unavailable": "GitHub \u767b\u5f55\u6682\u65f6\u4e0d\u53ef\u7528\u3002",
+            "inProgress": "GitHub \u767b\u5f55\u6b63\u5728\u8fdb\u884c\u4e2d\u3002",
+            "browser": "\u65e0\u6cd5\u6253\u5f00\u6d4f\u89c8\u5668\u4ee5\u767b\u5f55 GitHub\u3002",
+            "callback": "\u65e0\u6cd5\u5b8c\u6210 GitHub \u767b\u5f55\u3002",
+            "timeout": "GitHub \u767b\u5f55\u8d85\u65f6\uff0c\u8bf7\u91cd\u8bd5\u3002",
+            "denied": "GitHub \u767b\u5f55\u5df2\u88ab\u62d2\u7edd\u3002",
+            "network": "\u65e0\u6cd5\u8fde\u63a5 GitHub\u3002",
+            "storage": "\u65e0\u6cd5\u4fdd\u5b58 GitHub \u767b\u5f55\u72b6\u6001\u3002",
+            "generic": "\u65e0\u6cd5\u5b8c\u6210 GitHub \u767b\u5f55\u3002"
           }
         }
       },
