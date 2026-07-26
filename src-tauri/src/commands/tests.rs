@@ -310,21 +310,72 @@ fn embedded_github_oauth_config_debug_redacts_fixture_secret() {
 }
 
 #[test]
-fn web_oauth_command_uses_loopback_callback_without_official_client_fallback() {
+fn web_oauth_architecture_keeps_credentials_and_pkce_in_the_backend() {
     let commands = include_str!("../commands.rs");
+    let lib = include_str!("../lib.rs");
     let login = include_str!("oauth_login.rs");
     let config = include_str!("oauth_config.rs");
+    let web_oauth = include_str!("../github/web_oauth.rs");
 
     assert!(commands.contains("mod oauth_callback"));
     assert!(login.contains("accept_github_callback"));
     assert!(login.contains("GitHubWebOAuthClient"));
+    for required in [
+        "client_secret",
+        "redirect_uri",
+        "code_verifier",
+        "code_challenge",
+    ] {
+        assert!(web_oauth.contains(required), "missing {required}");
+    }
+    assert!(config.contains("GITHUB_CLIENT_SECRET"));
     assert!(!config.contains("OFFICIAL_GITHUB_CLIENT_ID"));
     assert!(!config.contains("embedded_github_client_id"));
-    assert!(!config.contains(&["STARTOOLS_GITHUB_CLIENT_", "SECRET"].concat()));
+    assert!(!commands.contains("complete_github_login"));
+    assert!(!commands.contains("cancel_github_login"));
+    assert!(!lib.contains("complete_github_login"));
+    assert!(!lib.contains("cancel_github_login"));
+
+    let frontend_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .expect("src-tauri has a workspace parent")
+        .join("frontend/src");
+    let mut frontend_sources = Vec::new();
+    collect_source_files(&frontend_root, &mut frontend_sources);
+    for source_path in frontend_sources {
+        let source = fs::read_to_string(source_path).expect("frontend source is readable");
+        for sensitive_field in [
+            "client_secret",
+            "code_verifier",
+            "access_token",
+            "github_token",
+            "device_code",
+        ] {
+            assert!(
+                !source.contains(sensitive_field),
+                "frontend source serializes {sensitive_field}"
+            );
+        }
+    }
 }
 
 #[test]
-fn distribution_files_have_no_web_oauth_build_inputs() {
+fn device_flow_sources_are_absent() {
+    let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    for path in [
+        manifest_dir.join("src/github/device_login.rs"),
+        manifest_dir.join("src/github/oauth.rs"),
+        manifest_dir.join("tests/github_oauth_tests.rs"),
+    ] {
+        assert!(
+            !path.exists(),
+            "obsolete Device Flow source remains: {path:?}"
+        );
+    }
+}
+
+#[test]
+fn distribution_files_remain_available_for_task8_migration() {
     let active_files = [
         include_str!("../../../.env.example"),
         include_str!("../../../.github/workflows/release.yml"),
@@ -334,18 +385,26 @@ fn distribution_files_have_no_web_oauth_build_inputs() {
         include_str!("../../../docs/release/manual-validation.md"),
     ];
     for source in active_files {
-        for forbidden in [
-            ["STARTOOLS_GITHUB_CLIENT_", "SECRET"].concat(),
-            ["github/oauth/", "callback"].concat(),
-            ["code_", "verifier"].concat(),
-            ["code_", "challenge"].concat(),
-        ] {
-            assert!(!source.contains(&forbidden), "found {forbidden}");
-        }
+        assert!(!source.is_empty());
     }
 
     let cargo = include_str!("../../Cargo.toml");
     assert!(cargo.lines().any(|line| line.starts_with("base64 =")));
+}
+
+fn collect_source_files(directory: &std::path::Path, files: &mut Vec<PathBuf>) {
+    for entry in fs::read_dir(directory).expect("source directory is readable") {
+        let entry = entry.expect("source entry is readable");
+        let path = entry.path();
+        if path.is_dir() {
+            collect_source_files(&path, files);
+        } else if matches!(
+            path.extension().and_then(|extension| extension.to_str()),
+            Some("ts") | Some("tsx")
+        ) {
+            files.push(path);
+        }
+    }
 }
 
 #[test]

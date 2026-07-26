@@ -1,4 +1,4 @@
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 
 const required = [
@@ -19,21 +19,21 @@ const required = [
   "frontend/src/App.tsx",
   "frontend/src/components/AppShell.tsx",
   "frontend/src/components/ErrorBoundary.tsx",
-  "frontend/src/components/GitHubDeviceLoginDialog.tsx",
   "frontend/src/components/RepositoryBrowser.tsx",
   "frontend/src/components/SettingsPage.tsx",
   "frontend/src/components/WorkspaceContent.tsx",
   "frontend/src/components/WorkspaceDrawers.tsx",
   "frontend/src/hooks/useAppSessionState.ts",
   "src-tauri/src/commands.rs",
+  "src-tauri/src/commands/oauth_callback.rs",
   "src-tauri/src/commands/oauth_config.rs",
   "src-tauri/src/commands/settings_merge.rs",
   "src-tauri/capabilities/default.json",
   "src-tauri/tauri.conf.json",
   "src-tauri/src/storage/migrations.rs",
   "src-tauri/src/tasks/runner.rs",
-  "src-tauri/src/github/device_login.rs",
-  "src-tauri/src/github/oauth.rs",
+  "src-tauri/src/github/web_oauth.rs",
+  "src-tauri/build_support/github_oauth_env.rs",
 ];
 
 const missing = required.filter((file) => !existsSync(join(process.cwd(), file)));
@@ -101,7 +101,6 @@ if (publishJobIndex === -1 || releasePublisherIndex < publishJobIndex) {
 const appSource = readFileSync(join(process.cwd(), "frontend/src/App.tsx"), "utf8");
 for (const symbol of [
   "AppShell",
-  "GitHubDeviceLoginDialog",
   "WorkspaceContent",
   "WorkspaceDrawers",
 ]) {
@@ -147,20 +146,66 @@ for (const key of [
   }
 }
 
-const activeGitHubLoginSources = [
-  envExample,
-  releaseWorkflow,
+const backendOAuthSources = [
+  readFileSync(join(process.cwd(), "src-tauri/src/commands.rs"), "utf8"),
   readFileSync(join(process.cwd(), "src-tauri/src/commands/oauth_config.rs"), "utf8"),
-  readFileSync(join(process.cwd(), "src-tauri/src/github/oauth.rs"), "utf8"),
+  readFileSync(join(process.cwd(), "src-tauri/src/github/web_oauth.rs"), "utf8"),
+  readFileSync(join(process.cwd(), "src-tauri/build.rs"), "utf8"),
+  readFileSync(join(process.cwd(), "src-tauri/build_support/github_oauth_env.rs"), "utf8"),
 ];
-for (const forbidden of [
-  ["STARTOOLS_GITHUB_CLIENT_", "SECRET"].join(""),
-  ["github/oauth/", "callback"].join(""),
-  ["code_", "verifier"].join(""),
-  ["code_", "challenge"].join(""),
+for (const requiredOAuthArchitecture of [
+  "mod oauth_callback",
+  "GITHUB_CLIENT_SECRET",
+  "client_secret",
+  "code_verifier",
+  "OUT_DIR",
+  ".env",
+  "profile",
+  "release",
 ]) {
-  if (activeGitHubLoginSources.some((source) => source.includes(forbidden))) {
-    failures.push(`Active GitHub login sources must not contain ${forbidden}.`);
+  if (!backendOAuthSources.some((source) => source.includes(requiredOAuthArchitecture))) {
+    failures.push(`Backend Web OAuth architecture must contain ${requiredOAuthArchitecture}.`);
+  }
+}
+
+function sourceFiles(root) {
+  const entries = readdirSync(root, { withFileTypes: true });
+  return entries.flatMap((entry) => {
+    const path = join(root, entry.name);
+    return entry.isDirectory() ? sourceFiles(path) : [path];
+  });
+}
+
+const frontendSources = sourceFiles(join(process.cwd(), "frontend/src"))
+  .filter((path) => path.endsWith(".ts") || path.endsWith(".tsx"))
+  .map((path) => readFileSync(path, "utf8"));
+for (const sensitiveField of [
+  "client_secret",
+  "code_verifier",
+  "access_token",
+  "github_token",
+  "device_code",
+]) {
+  if (frontendSources.some((source) => source.includes(sensitiveField))) {
+    failures.push(`Frontend source must not serialize ${sensitiveField}.`);
+  }
+}
+
+const activeSources = [
+  ...sourceFiles(join(process.cwd(), "src-tauri/src"))
+    .filter((path) => path.endsWith(".rs") && !path.endsWith(join("commands", "tests.rs")))
+    .map((path) => readFileSync(path, "utf8")),
+  ...frontendSources,
+];
+for (const forbiddenDeviceFlowSymbol of [
+  "complete_github_login",
+  "cancel_github_login",
+  "GitHubDevice",
+  "device_flow_disabled",
+  "login.device",
+]) {
+  if (activeSources.some((source) => source.includes(forbiddenDeviceFlowSymbol))) {
+    failures.push(`Active source must not contain ${forbiddenDeviceFlowSymbol}.`);
   }
 }
 

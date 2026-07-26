@@ -6,7 +6,6 @@ pub mod app_state;
 pub mod commands;
 pub mod domain;
 pub mod error;
-#[allow(dead_code)]
 pub mod github;
 pub mod http_client;
 pub mod job_events;
