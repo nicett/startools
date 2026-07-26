@@ -236,6 +236,23 @@ const frontendTextExtensions = new Set([
   ".html",
   ".svg",
 ]);
+const deviceFlowMarkers = [
+  "device_code",
+  "device_login",
+  "device_flow_disabled",
+  "GitHubDevice",
+  "complete_github_login",
+  "cancel_github_login",
+  "login.device",
+  "GitHubDeviceLoginStore",
+  "PendingGitHubLogin",
+  "GitHubPollWaitOutcome",
+  "GitHubDeviceCode",
+  "GitHubDeviceTokenPoll",
+  "GitHubDeviceFlowError",
+  "GitHubDeviceFlowErrorKind",
+  "GitHubOAuthClient",
+];
 const frontendSources = sourceFiles(join(process.cwd(), "frontend/src"))
   .filter((path) => frontendTextExtensions.has(path.slice(path.lastIndexOf(".")).toLowerCase()))
   .map(readSourceFile)
@@ -245,13 +262,8 @@ for (const forbiddenFrontendSymbol of [
   "code_verifier",
   "access_token",
   "github_token",
-  "device_code",
-  "complete_github_login",
-  "cancel_github_login",
-  "GitHubDevice",
   "GitHubDeviceLoginDialog",
-  "device_flow_disabled",
-  "login.device",
+  ...deviceFlowMarkers,
 ]) {
   const sourceWithSymbol = frontendSources.find(({ source }) => source.includes(forbiddenFrontendSymbol));
   if (sourceWithSymbol) {
@@ -265,15 +277,7 @@ const activeRustSources = sourceFiles(join(process.cwd(), "src-tauri/src"))
   .filter((path) => path.endsWith(".rs"))
   .map(readSourceFile)
   .filter(Boolean);
-for (const forbiddenDeviceFlowSymbol of [
-  "device_code",
-  "device_login",
-  "device_flow_disabled",
-  "GitHubDevice",
-  "complete_github_login",
-  "cancel_github_login",
-  "login.device",
-]) {
+for (const forbiddenDeviceFlowSymbol of deviceFlowMarkers) {
   const sourceWithSymbol = activeRustSources.find(({ source }) => source.includes(forbiddenDeviceFlowSymbol));
   if (sourceWithSymbol) {
     failures.push(

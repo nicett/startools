@@ -376,6 +376,25 @@ fn device_flow_sources_are_absent() {
 }
 
 #[test]
+fn active_rust_sources_have_no_device_flow_remnants() {
+    let rust_root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut rust_sources = Vec::new();
+    collect_rust_source_files(&rust_root, &mut rust_sources);
+
+    for source_path in rust_sources {
+        let source = fs::read_to_string(&source_path)
+            .unwrap_or_else(|_| panic!("Rust source is unreadable: {}", source_path.display()));
+        for marker in device_flow_markers() {
+            assert!(
+                !source.contains(&marker),
+                "Rust source contains {marker}: {}",
+                source_path.display()
+            );
+        }
+    }
+}
+
+#[test]
 fn distribution_files_remain_available_for_task8_migration() {
     let active_files = [
         include_str!("../../../.env.example"),
@@ -426,6 +445,29 @@ fn collect_source_files(directory: &std::path::Path, files: &mut Vec<PathBuf>) {
     }
 }
 
+fn collect_rust_source_files(directory: &std::path::Path, files: &mut Vec<PathBuf>) {
+    let entries = fs::read_dir(directory).unwrap_or_else(|_| {
+        panic!(
+            "Rust source directory is unreadable: {}",
+            directory.display()
+        )
+    });
+    for entry in entries {
+        let entry = entry.unwrap_or_else(|_| {
+            panic!(
+                "Rust source directory entry is unreadable: {}",
+                directory.display()
+            )
+        });
+        let path = entry.path();
+        if path.is_dir() {
+            collect_rust_source_files(&path, files);
+        } else if path.extension().and_then(|extension| extension.to_str()) == Some("rs") {
+            files.push(path);
+        }
+    }
+}
+
 fn frontend_forbidden_fields() -> Vec<String> {
     vec![
         "client_secret".to_string(),
@@ -439,6 +481,26 @@ fn frontend_forbidden_fields() -> Vec<String> {
         ["GitHub", "Device", "Login", "Dialog"].concat(),
         ["device", "flow", "disabled"].join("_"),
         ["login", "device"].join("."),
+    ]
+}
+
+fn device_flow_markers() -> Vec<String> {
+    vec![
+        ["device", "code"].join("_"),
+        ["device", "login"].join("_"),
+        ["device", "flow", "disabled"].join("_"),
+        ["GitHub", "Device"].concat(),
+        ["complete", "github", "login"].join("_"),
+        ["cancel", "github", "login"].join("_"),
+        ["login", "device"].join("."),
+        ["GitHub", "Device", "Login", "Store"].concat(),
+        ["Pending", "GitHub", "Login"].concat(),
+        ["GitHub", "Poll", "Wait", "Outcome"].concat(),
+        ["GitHub", "Device", "Code"].concat(),
+        ["GitHub", "Device", "Token", "Poll"].concat(),
+        ["GitHub", "Device", "Flow", "Error"].concat(),
+        ["GitHub", "Device", "Flow", "Error", "Kind"].concat(),
+        ["GitHub", "OAuth", "Client"].concat(),
     ]
 }
 
