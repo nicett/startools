@@ -397,21 +397,150 @@ fn active_rust_sources_have_no_device_flow_remnants() {
 #[test]
 fn distribution_files_document_web_oauth_build_inputs() {
     let env_example = include_str!("../../../.env.example");
-    let release_workflow = include_str!("../../../.github/workflows/release.yml");
-    let contributing = include_str!("../../../CONTRIBUTING.md");
-    for source in [env_example, release_workflow, contributing] {
-        assert!(source.contains("STARTOOLS_GITHUB_CLIENT_ID"));
-        assert!(source.contains("STARTOOLS_GITHUB_CLIENT_SECRET"));
+    for key in [
+        "STARTOOLS_GITHUB_CLIENT_ID",
+        "STARTOOLS_GITHUB_CLIENT_SECRET",
+    ] {
+        let assignment = format!("{key}=");
+        let exported_assignment = format!("export {key}=");
+        let matches = env_example
+            .lines()
+            .filter(|line| {
+                let trimmed = line.trim_start();
+                trimmed.starts_with(&assignment) || trimmed.starts_with(&exported_assignment)
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            matches,
+            [assignment.as_str()],
+            "{key} must be an empty placeholder"
+        );
     }
 
+    let gitignore = include_str!("../../../.gitignore");
+    let gitignore_lines = gitignore.lines().collect::<Vec<_>>();
+    let env_wildcard = gitignore_lines
+        .iter()
+        .position(|line| *line == ".env.*")
+        .expect(".gitignore must ignore .env.*");
+    let env_example_exception = gitignore_lines
+        .iter()
+        .position(|line| *line == "!.env.example")
+        .expect(".gitignore must explicitly allow .env.example");
+    assert!(env_example_exception > env_wildcard);
+
+    let release_workflow = include_str!("../../../.github/workflows/release.yml");
+    let workflow_lines = release_workflow.lines().collect::<Vec<_>>();
+    let build_step_start = workflow_lines
+        .iter()
+        .position(|line| *line == "      - name: Build Tauri bundle")
+        .expect("release workflow must contain the Build Tauri bundle step");
+    let build_step_end = workflow_lines[build_step_start + 1..]
+        .iter()
+        .position(|line| line.starts_with("      - name:"))
+        .map_or(workflow_lines.len(), |offset| build_step_start + 1 + offset);
+    let build_step = &workflow_lines[build_step_start..build_step_end];
+    let env_start = build_step
+        .iter()
+        .position(|line| line.trim() == "env:")
+        .expect("Build Tauri bundle must have an env block");
+    let build_env = build_step[env_start + 1..]
+        .iter()
+        .take_while(|line| line.starts_with("          "))
+        .map(|line| line.trim())
+        .collect::<Vec<_>>();
+    for mapping in [
+        "STARTOOLS_GITHUB_CLIENT_ID: ${{ secrets.STARTOOLS_GITHUB_CLIENT_ID }}",
+        "STARTOOLS_GITHUB_CLIENT_SECRET: ${{ secrets.STARTOOLS_GITHUB_CLIENT_SECRET }}",
+    ] {
+        assert_eq!(
+            build_env.iter().filter(|line| **line == mapping).count(),
+            1,
+            "Build Tauri bundle env must contain exactly one {mapping} mapping"
+        );
+    }
+
+    let contributing = include_str!("../../../CONTRIBUTING.md");
     let readme = include_str!("../../../README.md");
     let readme_zh_cn = include_str!("../../../README.zh-CN.md");
     let manual_validation = include_str!("../../../docs/release/manual-validation.md");
-    for source in [readme, readme_zh_cn, contributing, manual_validation] {
-        assert!(source.contains("127.0.0.1"));
-        assert!(source.contains("Client Secret"));
+
+    for (name, source) in [
+        ("README.md", readme),
+        ("README.zh-CN.md", readme_zh_cn),
+        ("CONTRIBUTING.md", contributing),
+    ] {
+        for phrase in [
+            "Copy-Item .env.example .env",
+            "STARTOOLS_GITHUB_CLIENT_ID",
+            "STARTOOLS_GITHUB_CLIENT_SECRET",
+            "http://127.0.0.1/github/oauth/callback",
+            "Client Secret",
+        ] {
+            assert!(source.contains(phrase), "{name} is missing {phrase}");
+        }
     }
 
+    for (name, source, markers) in [
+        (
+            "README.md",
+            readme,
+            &[
+                "**Process environment precedence:**",
+                "**Release credential pair:**",
+                "**Separate OAuth Apps:**",
+                "**Exposed Secret revocation:**",
+            ][..],
+        ),
+        (
+            "README.zh-CN.md",
+            readme_zh_cn,
+            &[
+                "**进程环境变量优先级：**",
+                "**发布双变量要求：**",
+                "**独立 OAuth App：**",
+                "**泄露 Secret 撤销：**",
+            ][..],
+        ),
+        (
+            "CONTRIBUTING.md",
+            contributing,
+            &[
+                "**Process environment precedence:**",
+                "**Release credential pair:**",
+                "**Separate OAuth Apps:**",
+                "**Exposed Secret revocation:**",
+            ][..],
+        ),
+    ] {
+        for marker in markers {
+            assert!(
+                source.contains(marker),
+                "{name} is missing contract marker {marker}"
+            );
+        }
+    }
+
+    for marker in [
+        "**Authorization denial:**",
+        "**Authorization timeout:**",
+        "**Concurrent sign-in click:**",
+        "**Restart persistence:**",
+        "**Real sync:**",
+        "**Missing-token reauthorization preserves library:**",
+        "**Keyring equality:**",
+        "**SQLite legacy columns empty:**",
+        "**No credentials in WebView or logs:**",
+    ] {
+        assert!(
+            manual_validation.contains(marker),
+            "manual validation is missing contract marker {marker}"
+        );
+    }
+
+    assert!(env_example.contains("http://127.0.0.1/github/oauth/callback"));
+    assert!(manual_validation.contains("http://127.0.0.1/github/oauth/callback"));
+    assert!(manual_validation.contains("Client Secret"));
     assert!(manual_validation.contains("GitHub Web OAuth"));
     assert!(!manual_validation.contains("GitHub Device Flow"));
 }

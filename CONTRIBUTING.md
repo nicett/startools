@@ -22,10 +22,18 @@ Copy-Item .env.example .env
 npm run dev
 ```
 
-Process environment variables override matching `.env` values. Because the credentials are build
-inputs, restart `npm run dev` or rebuild after changing them. Ignoring `.env` prevents accidental
-commits but cannot keep a Client Secret embedded in a desktop app confidential. Revoke and replace
-any Client Secret that has been committed, logged, shared, or included in a published build.
+**Process environment precedence:** Process environment variables override matching `.env` values.
+Because the credentials are build inputs, restart `npm run dev` or rebuild after changing them.
+
+**Release credential pair:** Every release build must receive both OAuth variables as repository
+Secrets.
+
+**Separate OAuth Apps:** Official releases use the official project's OAuth App, while fork
+maintainers must create and configure their own OAuth App.
+
+**Exposed Secret revocation:** Ignoring `.env` prevents accidental commits but cannot keep a Client
+Secret embedded in a desktop app confidential. Revoke and replace any Client Secret that has been
+committed, logged, shared, or included in a published build.
 
 ## Before Opening a Pull Request
 

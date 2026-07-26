@@ -48,12 +48,17 @@ http://127.0.0.1/github/oauth/callback
 Copy-Item .env.example .env
 ```
 
-进程环境变量会覆盖 `.env` 中对应的值。OAuth 凭据会编译进桌面应用，修改后必须重新运行
-`npm run dev` 或重新构建。官方发布和 Fork 必须各自使用自己的 OAuth App；每次 release
-构建都必须通过 repository Secrets 同时提供两个变量。
+**进程环境变量优先级：** 进程环境变量会覆盖 `.env` 中对应的值。OAuth 凭据会编译进桌面
+应用，修改后必须重新运行 `npm run dev` 或重新构建。
 
-忽略 `.env` 只能防止意外提交到源码仓库，无法使桌面应用中的 Client Secret 保密。任何曾
-被提交、记录到日志、共享或包含在已发布构建中的 Client Secret 都必须撤销并替换。
+**发布双变量要求：** 每次 release 构建都必须通过 repository Secrets 同时提供两个 OAuth
+变量。
+
+**独立 OAuth App：** 官方发布和 Fork 必须各自使用自己的 OAuth App。
+
+**泄露 Secret 撤销：** 忽略 `.env` 只能防止意外提交到源码仓库，无法使桌面应用中的
+Client Secret 保密。任何曾被提交、记录到日志、共享或包含在已发布构建中的 Client Secret
+都必须撤销并替换。
 
 启动应用：
 

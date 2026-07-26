@@ -144,14 +144,50 @@ if (!Array.isArray(defaultCapability.permissions) || defaultCapability.permissio
 }
 
 const envExample = readFileSync(join(process.cwd(), ".env.example"), "utf8");
-for (const key of [
-  "STARTOOLS_GITHUB_CLIENT_ID",
-  "STARTOOLS_GITHUB_CLIENT_SECRET",
-  "STARTOOLS_BOOTSTRAP_GITHUB_USER_ID",
-  "STARTOOLS_BOOTSTRAP_GITHUB_LOGIN",
+for (const key of ["STARTOOLS_GITHUB_CLIENT_ID", "STARTOOLS_GITHUB_CLIENT_SECRET"]) {
+  const assignment = `${key}=`;
+  const exportedAssignment = `export ${key}=`;
+  const matches = envExample.split(/\r?\n/).filter((line) => {
+    const trimmed = line.trimStart();
+    return trimmed.startsWith(assignment) || trimmed.startsWith(exportedAssignment);
+  });
+  if (matches.length !== 1 || matches[0] !== assignment) {
+    failures.push(`.env.example must contain exactly one empty ${key} placeholder.`);
+  }
+}
+
+const gitignoreLines = readFileSync(join(process.cwd(), ".gitignore"), "utf8").split(/\r?\n/);
+const envWildcardIndex = gitignoreLines.indexOf(".env.*");
+const envExampleExceptionIndex = gitignoreLines.indexOf("!.env.example");
+if (envWildcardIndex < 0 || envExampleExceptionIndex <= envWildcardIndex) {
+  failures.push(".gitignore must explicitly allow !.env.example after .env.*.");
+}
+
+const releaseWorkflowLines = readFileSync(
+  join(process.cwd(), ".github/workflows/release.yml"),
+  "utf8",
+).split(/\r?\n/);
+const buildStepStart = releaseWorkflowLines.indexOf("      - name: Build Tauri bundle");
+const buildStepEnd = releaseWorkflowLines.findIndex(
+  (line, index) => index > buildStepStart && line.startsWith("      - name:"),
+);
+const buildStep = releaseWorkflowLines.slice(
+  buildStepStart,
+  buildStepEnd < 0 ? releaseWorkflowLines.length : buildStepEnd,
+);
+const buildEnvStart = buildStep.findIndex((line) => line.trim() === "env:");
+const buildEnvLines = [];
+for (const line of buildStep.slice(buildEnvStart + 1)) {
+  if (!line.startsWith("          ")) break;
+  buildEnvLines.push(line.trim());
+}
+for (const mapping of [
+  "STARTOOLS_GITHUB_CLIENT_ID: ${{ secrets.STARTOOLS_GITHUB_CLIENT_ID }}",
+  "STARTOOLS_GITHUB_CLIENT_SECRET: ${{ secrets.STARTOOLS_GITHUB_CLIENT_SECRET }}",
 ]) {
-  if (!envExample.includes(key)) {
-    failures.push(`.env.example is missing ${key}.`);
+  const mappingCount = buildEnvLines.filter((line) => line === mapping).length;
+  if (buildStepStart < 0 || buildEnvStart < 0 || mappingCount !== 1) {
+    failures.push(`Build Tauri bundle env must contain exactly one ${mapping} mapping.`);
   }
 }
 
@@ -305,6 +341,15 @@ for (const phrase of [
   "GitHub Web OAuth",
   "http://127.0.0.1/github/oauth/callback",
   "Client Secret",
+  "**Authorization denial:**",
+  "**Authorization timeout:**",
+  "**Concurrent sign-in click:**",
+  "**Restart persistence:**",
+  "**Real sync:**",
+  "**Missing-token reauthorization preserves library:**",
+  "**Keyring equality:**",
+  "**SQLite legacy columns empty:**",
+  "**No credentials in WebView or logs:**",
   "Credential Boundaries",
   "Ollama Without API Key",
   "Release Installers",
@@ -315,11 +360,33 @@ for (const phrase of [
 }
 
 const oauthSetupDocs = [
-  ["README.md", readFileSync(join(process.cwd(), "README.md"), "utf8")],
-  ["README.zh-CN.md", readFileSync(join(process.cwd(), "README.zh-CN.md"), "utf8")],
-  ["CONTRIBUTING.md", readFileSync(join(process.cwd(), "CONTRIBUTING.md"), "utf8")],
+  [
+    "README.md",
+    readFileSync(join(process.cwd(), "README.md"), "utf8"),
+    [
+      "**Process environment precedence:**",
+      "**Release credential pair:**",
+      "**Separate OAuth Apps:**",
+      "**Exposed Secret revocation:**",
+    ],
+  ],
+  [
+    "README.zh-CN.md",
+    readFileSync(join(process.cwd(), "README.zh-CN.md"), "utf8"),
+    ["**进程环境变量优先级：**", "**发布双变量要求：**", "**独立 OAuth App：**", "**泄露 Secret 撤销：**"],
+  ],
+  [
+    "CONTRIBUTING.md",
+    readFileSync(join(process.cwd(), "CONTRIBUTING.md"), "utf8"),
+    [
+      "**Process environment precedence:**",
+      "**Release credential pair:**",
+      "**Separate OAuth Apps:**",
+      "**Exposed Secret revocation:**",
+    ],
+  ],
 ];
-for (const [path, source] of oauthSetupDocs) {
+for (const [path, source, contractMarkers] of oauthSetupDocs) {
   for (const phrase of [
     "Copy-Item .env.example .env",
     "STARTOOLS_GITHUB_CLIENT_ID",
@@ -331,9 +398,17 @@ for (const [path, source] of oauthSetupDocs) {
       failures.push(`${path} must mention ${phrase}.`);
     }
   }
+  for (const marker of contractMarkers) {
+    if (!source.includes(marker)) {
+      failures.push(`${path} must contain contract marker ${marker}.`);
+    }
+  }
 }
 
-for (const [path, source] of [...oauthSetupDocs, ["docs/release/manual-validation.md", manualValidationDoc]]) {
+for (const [path, source] of [
+  ...oauthSetupDocs,
+  ["docs/release/manual-validation.md", manualValidationDoc],
+]) {
   if (source.includes("GitHub Device Flow")) {
     failures.push(`${path} must not document GitHub Device Flow.`);
   }

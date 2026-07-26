@@ -48,14 +48,18 @@ Create an ignored local configuration file, then edit `.env` and fill in both
 Copy-Item .env.example .env
 ```
 
-Process environment variables override matching `.env` values. OAuth credentials are compiled
-into the desktop app, so run `npm run dev` again or rebuild after changing them. Official releases
-and forks must each use their own OAuth App, and every release build must receive both variables as
-repository Secrets.
+**Process environment precedence:** Process environment variables override matching `.env` values.
+OAuth credentials are compiled into the desktop app, so run `npm run dev` again or rebuild after
+changing them.
 
-Ignoring `.env` only prevents accidental source-control commits; it cannot keep a desktop Client
-Secret confidential. Revoke and replace any Client Secret that has been committed, logged, shared,
-or included in a published build.
+**Release credential pair:** Every release build must receive both OAuth variables as repository
+Secrets.
+
+**Separate OAuth Apps:** Official releases and forks must each use their own OAuth App.
+
+**Exposed Secret revocation:** Ignoring `.env` only prevents accidental source-control commits; it
+cannot keep a desktop Client Secret confidential. Revoke and replace any Client Secret that has
+been committed, logged, shared, or included in a published build.
 
 Run the app:
 
