@@ -146,6 +146,7 @@ if (!Array.isArray(defaultCapability.permissions) || defaultCapability.permissio
 const envExample = readFileSync(join(process.cwd(), ".env.example"), "utf8");
 for (const key of [
   "STARTOOLS_GITHUB_CLIENT_ID",
+  "STARTOOLS_GITHUB_CLIENT_SECRET",
   "STARTOOLS_BOOTSTRAP_GITHUB_USER_ID",
   "STARTOOLS_BOOTSTRAP_GITHUB_LOGIN",
 ]) {
@@ -301,13 +302,40 @@ const manualValidationDoc = readFileSync(
   "utf8",
 );
 for (const phrase of [
-  "GitHub Device Flow",
+  "GitHub Web OAuth",
+  "http://127.0.0.1/github/oauth/callback",
+  "Client Secret",
   "Credential Boundaries",
   "Ollama Without API Key",
   "Release Installers",
 ]) {
   if (!manualValidationDoc.includes(phrase)) {
     failures.push(`Manual validation documentation must mention ${phrase}.`);
+  }
+}
+
+const oauthSetupDocs = [
+  ["README.md", readFileSync(join(process.cwd(), "README.md"), "utf8")],
+  ["README.zh-CN.md", readFileSync(join(process.cwd(), "README.zh-CN.md"), "utf8")],
+  ["CONTRIBUTING.md", readFileSync(join(process.cwd(), "CONTRIBUTING.md"), "utf8")],
+];
+for (const [path, source] of oauthSetupDocs) {
+  for (const phrase of [
+    "Copy-Item .env.example .env",
+    "STARTOOLS_GITHUB_CLIENT_ID",
+    "STARTOOLS_GITHUB_CLIENT_SECRET",
+    "http://127.0.0.1/github/oauth/callback",
+    "Client Secret",
+  ]) {
+    if (!source.includes(phrase)) {
+      failures.push(`${path} must mention ${phrase}.`);
+    }
+  }
+}
+
+for (const [path, source] of [...oauthSetupDocs, ["docs/release/manual-validation.md", manualValidationDoc]]) {
+  if (source.includes("GitHub Device Flow")) {
+    failures.push(`${path} must not document GitHub Device Flow.`);
   }
 }
 

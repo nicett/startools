@@ -35,16 +35,27 @@ Install frontend dependencies:
 npm --prefix frontend ci
 ```
 
-StarTools uses GitHub OAuth Device Flow. Official builds include the public OAuth client ID and do
-not use a callback URL or client secret. Fork maintainers should create a GitHub OAuth App, enable
-Device Flow, and provide their public client ID at Rust compile time:
+StarTools uses GitHub Web OAuth. Create a GitHub OAuth App and register this exact callback URL:
 
-```powershell
-$env:STARTOOLS_GITHUB_CLIENT_ID='your-client-id'
-npm run dev
+```text
+http://127.0.0.1/github/oauth/callback
 ```
 
-The override is optional for official builds. Restart the Tauri dev/build command after changing it.
+Create an ignored local configuration file, then edit `.env` and fill in both
+`STARTOOLS_GITHUB_CLIENT_ID` and `STARTOOLS_GITHUB_CLIENT_SECRET`:
+
+```powershell
+Copy-Item .env.example .env
+```
+
+Process environment variables override matching `.env` values. OAuth credentials are compiled
+into the desktop app, so run `npm run dev` again or rebuild after changing them. Official releases
+and forks must each use their own OAuth App, and every release build must receive both variables as
+repository Secrets.
+
+Ignoring `.env` only prevents accidental source-control commits; it cannot keep a desktop Client
+Secret confidential. Revoke and replace any Client Secret that has been committed, logged, shared,
+or included in a published build.
 
 Run the app:
 

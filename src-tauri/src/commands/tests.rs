@@ -395,21 +395,25 @@ fn active_rust_sources_have_no_device_flow_remnants() {
 }
 
 #[test]
-fn distribution_files_remain_available_for_task8_migration() {
-    let active_files = [
-        include_str!("../../../.env.example"),
-        include_str!("../../../.github/workflows/release.yml"),
-        include_str!("../../../README.md"),
-        include_str!("../../../README.zh-CN.md"),
-        include_str!("../../../CONTRIBUTING.md"),
-        include_str!("../../../docs/release/manual-validation.md"),
-    ];
-    for source in active_files {
-        assert!(!source.is_empty());
+fn distribution_files_document_web_oauth_build_inputs() {
+    let env_example = include_str!("../../../.env.example");
+    let release_workflow = include_str!("../../../.github/workflows/release.yml");
+    let contributing = include_str!("../../../CONTRIBUTING.md");
+    for source in [env_example, release_workflow, contributing] {
+        assert!(source.contains("STARTOOLS_GITHUB_CLIENT_ID"));
+        assert!(source.contains("STARTOOLS_GITHUB_CLIENT_SECRET"));
     }
 
-    let cargo = include_str!("../../Cargo.toml");
-    assert!(cargo.lines().any(|line| line.starts_with("base64 =")));
+    let readme = include_str!("../../../README.md");
+    let readme_zh_cn = include_str!("../../../README.zh-CN.md");
+    let manual_validation = include_str!("../../../docs/release/manual-validation.md");
+    for source in [readme, readme_zh_cn, contributing, manual_validation] {
+        assert!(source.contains("127.0.0.1"));
+        assert!(source.contains("Client Secret"));
+    }
+
+    assert!(manual_validation.contains("GitHub Web OAuth"));
+    assert!(!manual_validation.contains("GitHub Device Flow"));
 }
 
 fn collect_source_files(directory: &std::path::Path, files: &mut Vec<PathBuf>) {

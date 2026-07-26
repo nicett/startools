@@ -15,4 +15,5 @@ src-tauri/gen/
 startools-data/
 .env
 .env.*
+!.env.example
 *.tsbuildinfo

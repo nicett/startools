@@ -35,16 +35,25 @@ StarTools 是一个基于 Tauri 的桌面应用，用于把 GitHub Stars 变成�
 npm --prefix frontend ci
 ```
 
-StarTools 使用 GitHub OAuth Device Flow。官方构建内置公开的 OAuth Client ID，不使用回调
-URL 或 Client Secret。Fork 维护者应创建 GitHub OAuth App、启用 Device Flow，并在 Rust
-编译时提供自己的公开 Client ID：
+StarTools 使用 GitHub Web OAuth。请创建 GitHub OAuth App，并注册以下精确回调 URL：
 
-```powershell
-$env:STARTOOLS_GITHUB_CLIENT_ID='your-client-id'
-npm run dev
+```text
+http://127.0.0.1/github/oauth/callback
 ```
 
-官方构建无需设置该覆盖值。修改后请重新启动 Tauri 开发或构建命令。
+创建被忽略的本地配置文件，然后编辑 `.env`，同时填写
+`STARTOOLS_GITHUB_CLIENT_ID` 和 `STARTOOLS_GITHUB_CLIENT_SECRET`：
+
+```powershell
+Copy-Item .env.example .env
+```
+
+进程环境变量会覆盖 `.env` 中对应的值。OAuth 凭据会编译进桌面应用，修改后必须重新运行
+`npm run dev` 或重新构建。官方发布和 Fork 必须各自使用自己的 OAuth App；每次 release
+构建都必须通过 repository Secrets 同时提供两个变量。
+
+忽略 `.env` 只能防止意外提交到源码仓库，无法使桌面应用中的 Client Secret 保密。任何曾
+被提交、记录到日志、共享或包含在已发布构建中的 Client Secret 都必须撤销并替换。
 
 启动应用：
 

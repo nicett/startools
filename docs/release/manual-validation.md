@@ -3,27 +3,32 @@
 These checks require a real desktop session, external services, or platform packaging. Automated
 tests and CI do not replace this release gate.
 
-## GitHub Device Flow
+## GitHub Web OAuth
 
-- Confirm Device Flow is enabled for the OAuth App used by the build.
-- Confirm any previously exposed OAuth client secret has been revoked. Desktop builds do not use a
-  callback URL or client secret.
-- Start the Tauri app in a real Windows desktop session and select GitHub sign-in.
-- Confirm the browser opens automatically and the dialog shows only the user code, verification
-  URL, expiry, and safe status text.
-- Copy the code, complete authorization on GitHub, and confirm the authenticated account is shown.
-- Repeat with automatic browser opening blocked; use **Open GitHub** and complete authorization.
-- Cancel a pending login and confirm the current account, jobs, and local library are unchanged.
-- Exercise denied and expired authorization and confirm each produces the expected safe state.
-- Confirm an existing account reuses its account-scoped database and vector directory after login.
+- Confirm the OAuth App used by the build registers exactly
+  `http://127.0.0.1/github/oauth/callback` and that the build contains both the Client ID and Client
+  Secret for that app.
+- Start the Tauri app in a real desktop session, select GitHub sign-in, and confirm the default
+  browser opens automatically.
+- Authorize the app and confirm the loopback callback returns to StarTools automatically without
+  requiring the user to copy or enter a code.
+- Deny authorization and confirm StarTools reports a safe, actionable error without changing the
+  current account, jobs, tokens, or local library.
+- Abandon authorization for at least five minutes and confirm the login times out without changing
+  the current account, jobs, tokens, or local library.
+- Click GitHub sign-in repeatedly while authorization is pending and confirm only one attempt remains
+  active and the app does not open overlapping authorization sessions.
+- Complete authorization for an existing account and confirm its account-scoped database and vector
+  directory are reused.
 
 ## Persistence and Sync
 
 - Restart the app and confirm the authorized account remains mounted.
 - Run a real Star sync and confirm repositories, sync history, and background jobs update normally.
-- Remove either the controller-scoped or account-scoped GitHub token from the test keyring, restart,
-  and confirm reauthorization is requested while the account row and local library remain present.
-- Reauthorize and confirm the retained library is mounted without recreating or deleting it.
+- Remove either GitHub token from the test Keyring, restart, and confirm reauthorization is requested
+  while the account row and local library remain present.
+- Reauthorize and confirm the retained library is mounted without recreating or deleting it, then run
+  another real Star sync.
 
 ## Credential Boundaries
 
@@ -32,8 +37,8 @@ tests and CI do not replace this release gate.
   `app_settings.chat_api_key`, `app_settings.embedding_api_key`, and `accounts.github_token`.
 - Inspect the OS keyring. Confirm the GitHub token exists only in the expected controller-scoped and
   account-scoped entries, and both values match.
-- Confirm no device code, access token, or client secret appears in WebView payloads, logs, error
-  text, screenshots, or exported diagnostics.
+- Confirm no Client Secret, authorization code, PKCE verifier, access token, or callback query appears
+  in WebView payloads, logs, error text, screenshots, or exported diagnostics.
 
 ## Ollama Without API Key
 

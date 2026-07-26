@@ -8,20 +8,24 @@ Install dependencies:
 npm --prefix frontend ci
 ```
 
-Run the app:
+GitHub login uses GitHub Web OAuth. Create a GitHub OAuth App and register this exact callback URL:
+
+```text
+http://127.0.0.1/github/oauth/callback
+```
+
+Create the ignored local credential file, edit `.env`, and set both
+`STARTOOLS_GITHUB_CLIENT_ID` and `STARTOOLS_GITHUB_CLIENT_SECRET` before compiling:
 
 ```powershell
+Copy-Item .env.example .env
 npm run dev
 ```
 
-GitHub login uses OAuth Device Flow. Fork maintainers must create a GitHub OAuth App, enable Device
-Flow, and provide the app's public client ID at Rust compile time. Desktop builds do not use a
-callback URL or client secret:
-
-```powershell
-$env:STARTOOLS_GITHUB_CLIENT_ID='your-client-id'
-npm run dev
-```
+Process environment variables override matching `.env` values. Because the credentials are build
+inputs, restart `npm run dev` or rebuild after changing them. Ignoring `.env` prevents accidental
+commits but cannot keep a Client Secret embedded in a desktop app confidential. Revoke and replace
+any Client Secret that has been committed, logged, shared, or included in a published build.
 
 ## Before Opening a Pull Request
 
@@ -76,13 +80,14 @@ The release workflow first runs the verification gate, then builds a Windows NSI
 macOS DMG, and Linux DEB/AppImage packages. It publishes only after every platform bundle succeeds.
 Configure these repository secrets before creating the tag.
 
-Optional public OAuth build override:
+Required GitHub Web OAuth build credentials:
 
 - `STARTOOLS_GITHUB_CLIENT_ID`
+- `STARTOOLS_GITHUB_CLIENT_SECRET`
 
-Official builds use the repository's compiled public client ID when the override is absent. Revoke
-any client secret that was previously committed, logged, shared, or embedded in a desktop build;
-Device Flow does not require one.
+Both values must be configured as repository Secrets before a release build. Official releases use
+the official project's OAuth App, while fork maintainers must create and configure their own OAuth
+App. The registered callback URL remains `http://127.0.0.1/github/oauth/callback`.
 
 Windows signing:
 
