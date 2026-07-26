@@ -200,17 +200,46 @@ for (const forbiddenCommand of ["complete_github_login", "cancel_github_login"])
 }
 
 function sourceFiles(root) {
-  const entries = readdirSync(root, { withFileTypes: true });
+  let entries;
+  try {
+    entries = readdirSync(root, { withFileTypes: true });
+  } catch {
+    failures.push(`Unable to recursively scan source directory: ${root}.`);
+    return [];
+  }
   return entries.flatMap((entry) => {
     const path = join(root, entry.name);
     return entry.isDirectory() ? sourceFiles(path) : [path];
   });
 }
 
-const frontendTextExtensions = new Set([".ts", ".tsx", ".js", ".jsx", ".json", ".css", ".html"]);
+function readSourceFile(path) {
+  try {
+    return { path, source: readFileSync(path, "utf8") };
+  } catch {
+    failures.push(`Unable to read recursively scanned source: ${path}.`);
+    return null;
+  }
+}
+
+const frontendTextExtensions = new Set([
+  ".ts",
+  ".tsx",
+  ".js",
+  ".jsx",
+  ".mjs",
+  ".cjs",
+  ".mts",
+  ".cts",
+  ".json",
+  ".css",
+  ".html",
+  ".svg",
+]);
 const frontendSources = sourceFiles(join(process.cwd(), "frontend/src"))
   .filter((path) => frontendTextExtensions.has(path.slice(path.lastIndexOf(".")).toLowerCase()))
-  .map((path) => ({ path, source: readFileSync(path, "utf8") }));
+  .map(readSourceFile)
+  .filter(Boolean);
 for (const forbiddenFrontendSymbol of [
   "client_secret",
   "code_verifier",
@@ -232,21 +261,24 @@ for (const forbiddenFrontendSymbol of [
   }
 }
 
-const activeSources = [
-  ...sourceFiles(join(process.cwd(), "src-tauri/src"))
-    .filter((path) => path.endsWith(".rs") && !path.endsWith(join("commands", "tests.rs")))
-    .map((path) => readFileSync(path, "utf8")),
-  ...frontendSources.map(({ source }) => source),
-];
+const activeRustSources = sourceFiles(join(process.cwd(), "src-tauri/src"))
+  .filter((path) => path.endsWith(".rs"))
+  .map(readSourceFile)
+  .filter(Boolean);
 for (const forbiddenDeviceFlowSymbol of [
+  "device_code",
+  "device_login",
+  "device_flow_disabled",
+  "GitHubDevice",
   "complete_github_login",
   "cancel_github_login",
-  "GitHubDevice",
-  "device_flow_disabled",
   "login.device",
 ]) {
-  if (activeSources.some((source) => source.includes(forbiddenDeviceFlowSymbol))) {
-    failures.push(`Active source must not contain ${forbiddenDeviceFlowSymbol}.`);
+  const sourceWithSymbol = activeRustSources.find(({ source }) => source.includes(forbiddenDeviceFlowSymbol));
+  if (sourceWithSymbol) {
+    failures.push(
+      `Active Rust source must not contain ${forbiddenDeviceFlowSymbol}: ${sourceWithSymbol.path}.`,
+    );
   }
 }
 

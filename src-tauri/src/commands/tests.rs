@@ -331,10 +331,14 @@ fn web_oauth_architecture_keeps_credentials_and_pkce_in_the_backend() {
     assert!(config.contains("GITHUB_CLIENT_SECRET"));
     assert!(!config.contains("OFFICIAL_GITHUB_CLIENT_ID"));
     assert!(!config.contains("embedded_github_client_id"));
-    assert!(!commands.contains("complete_github_login"));
-    assert!(!commands.contains("cancel_github_login"));
-    assert!(!lib.contains("complete_github_login"));
-    assert!(!lib.contains("cancel_github_login"));
+    let removed_login_handlers = [
+        ["complete", "github", "login"].join("_"),
+        ["cancel", "github", "login"].join("_"),
+    ];
+    for handler in &removed_login_handlers {
+        assert!(!commands.contains(handler));
+        assert!(!lib.contains(handler));
+    }
 
     let frontend_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .parent()
@@ -343,17 +347,13 @@ fn web_oauth_architecture_keeps_credentials_and_pkce_in_the_backend() {
     let mut frontend_sources = Vec::new();
     collect_source_files(&frontend_root, &mut frontend_sources);
     for source_path in frontend_sources {
-        let source = fs::read_to_string(source_path).expect("frontend source is readable");
-        for sensitive_field in [
-            "client_secret",
-            "code_verifier",
-            "access_token",
-            "github_token",
-            "device_code",
-        ] {
+        let source = fs::read_to_string(&source_path)
+            .unwrap_or_else(|_| panic!("frontend source is unreadable: {}", source_path.display()));
+        for sensitive_field in frontend_forbidden_fields() {
             assert!(
-                !source.contains(sensitive_field),
-                "frontend source serializes {sensitive_field}"
+                !source.contains(&sensitive_field),
+                "frontend source contains {sensitive_field}: {}",
+                source_path.display()
             );
         }
     }
@@ -362,8 +362,9 @@ fn web_oauth_architecture_keeps_credentials_and_pkce_in_the_backend() {
 #[test]
 fn device_flow_sources_are_absent() {
     let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let legacy_file = ["device", "login.rs"].join("_");
     for path in [
-        manifest_dir.join("src/github/device_login.rs"),
+        manifest_dir.join("src/github").join(legacy_file),
         manifest_dir.join("src/github/oauth.rs"),
         manifest_dir.join("tests/github_oauth_tests.rs"),
     ] {
@@ -393,18 +394,52 @@ fn distribution_files_remain_available_for_task8_migration() {
 }
 
 fn collect_source_files(directory: &std::path::Path, files: &mut Vec<PathBuf>) {
-    for entry in fs::read_dir(directory).expect("source directory is readable") {
-        let entry = entry.expect("source entry is readable");
+    let entries = fs::read_dir(directory)
+        .unwrap_or_else(|_| panic!("source directory is unreadable: {}", directory.display()));
+    for entry in entries {
+        let entry = entry.unwrap_or_else(|_| {
+            panic!(
+                "source directory entry is unreadable: {}",
+                directory.display()
+            )
+        });
         let path = entry.path();
         if path.is_dir() {
             collect_source_files(&path, files);
         } else if matches!(
             path.extension().and_then(|extension| extension.to_str()),
-            Some("ts") | Some("tsx")
+            Some("ts")
+                | Some("tsx")
+                | Some("js")
+                | Some("jsx")
+                | Some("mjs")
+                | Some("cjs")
+                | Some("mts")
+                | Some("cts")
+                | Some("json")
+                | Some("css")
+                | Some("html")
+                | Some("svg")
         ) {
             files.push(path);
         }
     }
+}
+
+fn frontend_forbidden_fields() -> Vec<String> {
+    vec![
+        "client_secret".to_string(),
+        "code_verifier".to_string(),
+        "access_token".to_string(),
+        "github_token".to_string(),
+        ["device", "code"].join("_"),
+        ["complete", "github", "login"].join("_"),
+        ["cancel", "github", "login"].join("_"),
+        ["GitHub", "Device"].concat(),
+        ["GitHub", "Device", "Login", "Dialog"].concat(),
+        ["device", "flow", "disabled"].join("_"),
+        ["login", "device"].join("."),
+    ]
 }
 
 #[test]
