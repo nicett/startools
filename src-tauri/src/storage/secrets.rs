@@ -121,7 +121,36 @@ impl SecretStore for InMemorySecretStore {
 
 #[cfg(test)]
 mod tests {
-    use super::secret_key_for;
+    use super::{secret_key_for, KeyringSecretStore, SecretStore};
+
+    #[cfg(target_os = "windows")]
+    struct NativeKeyringTestCleanup<'a> {
+        store: &'a KeyringSecretStore,
+        key: String,
+    }
+
+    #[cfg(target_os = "windows")]
+    impl Drop for NativeKeyringTestCleanup<'_> {
+        fn drop(&mut self) {
+            let _ = self.store.delete_secret(&self.key);
+        }
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn native_keyring_persists_across_entry_instances() {
+        let writer = KeyringSecretStore::new();
+        let cleanup = NativeKeyringTestCleanup {
+            store: &writer,
+            key: format!("startools:test:native-keyring:{}", uuid::Uuid::new_v4()),
+        };
+        let fixture = "non-sensitive-keyring-fixture";
+
+        writer.set_secret(&cleanup.key, fixture).unwrap();
+        let stored = KeyringSecretStore::new().get_secret(&cleanup.key).unwrap();
+
+        assert_eq!(stored.as_deref(), Some(fixture));
+    }
 
     #[test]
     fn secret_store_keys_are_scoped_by_account_and_kind() {

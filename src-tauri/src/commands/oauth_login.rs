@@ -107,6 +107,9 @@ where
         github_api_base,
     )
     .await;
+    if let Err(error) = &result {
+        eprintln!("GitHub OAuth login failed with kind: {}", error.kind);
+    }
     let _ = write_html_response(&mut stream, result.is_ok(), accept_language.as_deref()).await;
     result
 }
@@ -136,15 +139,24 @@ async fn finish_github_login_callback(
         .filter(|value| !value.trim().is_empty())
         .ok_or_else(github_login_failed)?;
 
-    let access_token = oauth_client
+    let access_token = match oauth_client
         .exchange_code(&code, &login_session.code_verifier)
         .await
-        .map_err(|error| match error.kind() {
-            GitHubOAuthErrorKind::Transport => github_login_network(),
-            GitHubOAuthErrorKind::Http
-            | GitHubOAuthErrorKind::ResponseTooLarge
-            | GitHubOAuthErrorKind::MalformedResponse => github_login_failed(),
-        })?;
+    {
+        Ok(access_token) => access_token,
+        Err(error) => {
+            eprintln!(
+                "GitHub OAuth login failed during token exchange: {:?}",
+                error.kind()
+            );
+            return Err(match error.kind() {
+                GitHubOAuthErrorKind::Transport => github_login_network(),
+                GitHubOAuthErrorKind::Http
+                | GitHubOAuthErrorKind::ResponseTooLarge
+                | GitHubOAuthErrorKind::MalformedResponse => github_login_failed(),
+            });
+        }
+    };
 
     persist_and_mount_github_session(
         state,
