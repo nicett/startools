@@ -43,6 +43,14 @@ if (missing.length > 0) {
   process.exit(1);
 }
 
+const forbiddenPaths = [
+  "src-tauri/src/github/device_login.rs",
+  "src-tauri/src/github/oauth.rs",
+  "src-tauri/tests/github_oauth_tests.rs",
+  "frontend/src/components/GitHubDeviceLoginDialog.tsx",
+  "frontend/src/components/GitHubDeviceLoginDialog.test.tsx",
+];
+
 function readJson(path) {
   return JSON.parse(readFileSync(join(process.cwd(), path), "utf8"));
 }
@@ -146,25 +154,48 @@ for (const key of [
   }
 }
 
-const backendOAuthSources = [
-  readFileSync(join(process.cwd(), "src-tauri/src/commands.rs"), "utf8"),
-  readFileSync(join(process.cwd(), "src-tauri/src/commands/oauth_config.rs"), "utf8"),
-  readFileSync(join(process.cwd(), "src-tauri/src/github/web_oauth.rs"), "utf8"),
-  readFileSync(join(process.cwd(), "src-tauri/build.rs"), "utf8"),
-  readFileSync(join(process.cwd(), "src-tauri/build_support/github_oauth_env.rs"), "utf8"),
-];
-for (const requiredOAuthArchitecture of [
-  "mod oauth_callback",
-  "GITHUB_CLIENT_SECRET",
-  "client_secret",
-  "code_verifier",
+for (const path of forbiddenPaths) {
+  if (existsSync(join(process.cwd(), path))) {
+    failures.push(`Obsolete Device Flow path must be absent: ${path}.`);
+  }
+}
+
+const buildSource = readFileSync(join(process.cwd(), "src-tauri/build.rs"), "utf8");
+for (const requiredBuildSymbol of [
+  "build_support/github_oauth_env.rs",
   "OUT_DIR",
   ".env",
-  "profile",
-  "release",
+  "PROFILE",
 ]) {
-  if (!backendOAuthSources.some((source) => source.includes(requiredOAuthArchitecture))) {
-    failures.push(`Backend Web OAuth architecture must contain ${requiredOAuthArchitecture}.`);
+  if (!buildSource.includes(requiredBuildSymbol)) {
+    failures.push(`src-tauri/build.rs must contain ${requiredBuildSymbol}.`);
+  }
+}
+
+const webOAuthSource = readFileSync(join(process.cwd(), "src-tauri/src/github/web_oauth.rs"), "utf8");
+for (const requiredWebOAuthSymbol of [
+  "client_secret",
+  "redirect_uri",
+  "code_verifier",
+  "code_challenge",
+]) {
+  if (!webOAuthSource.includes(requiredWebOAuthSymbol)) {
+    failures.push(`src-tauri/src/github/web_oauth.rs must contain ${requiredWebOAuthSymbol}.`);
+  }
+}
+
+const oauthConfigSource = readFileSync(join(process.cwd(), "src-tauri/src/commands/oauth_config.rs"), "utf8");
+if (!oauthConfigSource.includes("GITHUB_CLIENT_SECRET")) {
+  failures.push("src-tauri/src/commands/oauth_config.rs must contain GITHUB_CLIENT_SECRET.");
+}
+
+const commandsSource = readFileSync(join(process.cwd(), "src-tauri/src/commands.rs"), "utf8");
+if (!commandsSource.includes("mod oauth_callback")) {
+  failures.push("src-tauri/src/commands.rs must contain mod oauth_callback.");
+}
+for (const forbiddenCommand of ["complete_github_login", "cancel_github_login"]) {
+  if (commandsSource.includes(forbiddenCommand)) {
+    failures.push(`src-tauri/src/commands.rs must not contain ${forbiddenCommand}.`);
   }
 }
 
@@ -176,18 +207,28 @@ function sourceFiles(root) {
   });
 }
 
+const frontendTextExtensions = new Set([".ts", ".tsx", ".js", ".jsx", ".json", ".css", ".html"]);
 const frontendSources = sourceFiles(join(process.cwd(), "frontend/src"))
-  .filter((path) => path.endsWith(".ts") || path.endsWith(".tsx"))
-  .map((path) => readFileSync(path, "utf8"));
-for (const sensitiveField of [
+  .filter((path) => frontendTextExtensions.has(path.slice(path.lastIndexOf(".")).toLowerCase()))
+  .map((path) => ({ path, source: readFileSync(path, "utf8") }));
+for (const forbiddenFrontendSymbol of [
   "client_secret",
   "code_verifier",
   "access_token",
   "github_token",
   "device_code",
+  "complete_github_login",
+  "cancel_github_login",
+  "GitHubDevice",
+  "GitHubDeviceLoginDialog",
+  "device_flow_disabled",
+  "login.device",
 ]) {
-  if (frontendSources.some((source) => source.includes(sensitiveField))) {
-    failures.push(`Frontend source must not serialize ${sensitiveField}.`);
+  const sourceWithSymbol = frontendSources.find(({ source }) => source.includes(forbiddenFrontendSymbol));
+  if (sourceWithSymbol) {
+    failures.push(
+      `Frontend source must not contain ${forbiddenFrontendSymbol}: ${sourceWithSymbol.path}.`,
+    );
   }
 }
 
@@ -195,7 +236,7 @@ const activeSources = [
   ...sourceFiles(join(process.cwd(), "src-tauri/src"))
     .filter((path) => path.endsWith(".rs") && !path.endsWith(join("commands", "tests.rs")))
     .map((path) => readFileSync(path, "utf8")),
-  ...frontendSources,
+  ...frontendSources.map(({ source }) => source),
 ];
 for (const forbiddenDeviceFlowSymbol of [
   "complete_github_login",
