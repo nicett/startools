@@ -410,10 +410,11 @@ fn distribution_files_document_web_oauth_build_inputs() {
                 trimmed.starts_with(&assignment) || trimmed.starts_with(&exported_assignment)
             })
             .collect::<Vec<_>>();
-        assert_eq!(
-            matches,
-            [assignment.as_str()],
-            "{key} must be an empty placeholder"
+        let is_single_empty_placeholder =
+            matches.first().copied() == Some(assignment.as_str()) && matches.len() == 1;
+        assert!(
+            is_single_empty_placeholder,
+            "{key} must appear once as an empty placeholder; value redacted"
         );
     }
 
@@ -449,14 +450,27 @@ fn distribution_files_document_web_oauth_build_inputs() {
         .take_while(|line| line.starts_with("          "))
         .map(|line| line.trim())
         .collect::<Vec<_>>();
-    for mapping in [
-        "STARTOOLS_GITHUB_CLIENT_ID: ${{ secrets.STARTOOLS_GITHUB_CLIENT_ID }}",
-        "STARTOOLS_GITHUB_CLIENT_SECRET: ${{ secrets.STARTOOLS_GITHUB_CLIENT_SECRET }}",
+    for (key, mapping) in [
+        (
+            "STARTOOLS_GITHUB_CLIENT_ID",
+            "STARTOOLS_GITHUB_CLIENT_ID: ${{ secrets.STARTOOLS_GITHUB_CLIENT_ID }}",
+        ),
+        (
+            "STARTOOLS_GITHUB_CLIENT_SECRET",
+            "STARTOOLS_GITHUB_CLIENT_SECRET: ${{ secrets.STARTOOLS_GITHUB_CLIENT_SECRET }}",
+        ),
     ] {
-        assert_eq!(
-            build_env.iter().filter(|line| **line == mapping).count(),
-            1,
-            "Build Tauri bundle env must contain exactly one {mapping} mapping"
+        let repository_secret_reference = format!("secrets.{key}");
+        assert!(
+            release_workflow
+                .matches(&repository_secret_reference)
+                .count()
+                == 1,
+            "release workflow must reference the {key} repository Secret exactly once"
+        );
+        assert!(
+            build_env.iter().filter(|line| **line == mapping).count() == 1,
+            "Build Tauri bundle must map the {key} repository Secret exactly once"
         );
     }
 
@@ -465,83 +479,85 @@ fn distribution_files_document_web_oauth_build_inputs() {
     let readme_zh_cn = include_str!("../../../README.zh-CN.md");
     let manual_validation = include_str!("../../../docs/release/manual-validation.md");
 
-    for (name, source) in [
-        ("README.md", readme),
-        ("README.zh-CN.md", readme_zh_cn),
-        ("CONTRIBUTING.md", contributing),
-    ] {
-        for phrase in [
-            "Copy-Item .env.example .env",
-            "STARTOOLS_GITHUB_CLIENT_ID",
-            "STARTOOLS_GITHUB_CLIENT_SECRET",
-            "http://127.0.0.1/github/oauth/callback",
-            "Client Secret",
-        ] {
-            assert!(source.contains(phrase), "{name} is missing {phrase}");
-        }
-    }
-
-    for (name, source, markers) in [
+    for (name, source, contracts) in [
         (
             "README.md",
             readme,
             &[
-                "**Process environment precedence:**",
-                "**Release credential pair:**",
-                "**Separate OAuth Apps:**",
-                "**Exposed Secret revocation:**",
+                "Copy-Item .env.example .env",
+                "STARTOOLS_GITHUB_CLIENT_ID",
+                "STARTOOLS_GITHUB_CLIENT_SECRET",
+                "http://127.0.0.1/github/oauth/callback",
+                "Process environment variables override",
+                "release build must receive both OAuth variables",
+                "must each use their own OAuth App",
+                "Revoke and replace any Client Secret",
             ][..],
         ),
         (
             "README.zh-CN.md",
             readme_zh_cn,
             &[
-                "**进程环境变量优先级：**",
-                "**发布双变量要求：**",
-                "**独立 OAuth App：**",
-                "**泄露 Secret 撤销：**",
+                "Copy-Item .env.example .env",
+                "STARTOOLS_GITHUB_CLIENT_ID",
+                "STARTOOLS_GITHUB_CLIENT_SECRET",
+                "http://127.0.0.1/github/oauth/callback",
+                "进程环境变量会覆盖",
+                "release 构建都必须",
+                "同时提供两个 OAuth 变量",
+                "必须各自使用自己的 OAuth App",
+                "都必须撤销并替换",
             ][..],
         ),
         (
             "CONTRIBUTING.md",
             contributing,
             &[
-                "**Process environment precedence:**",
-                "**Release credential pair:**",
-                "**Separate OAuth Apps:**",
-                "**Exposed Secret revocation:**",
+                "Copy-Item .env.example .env",
+                "STARTOOLS_GITHUB_CLIENT_ID",
+                "STARTOOLS_GITHUB_CLIENT_SECRET",
+                "http://127.0.0.1/github/oauth/callback",
+                "Process environment variables override",
+                "release build must receive both OAuth variables",
+                "Official releases use the official project's OAuth App",
+                "fork maintainers must create and configure their own OAuth App",
+                "Revoke and replace any Client Secret",
+            ][..],
+        ),
+        (
+            "docs/release/manual-validation.md",
+            manual_validation,
+            &[
+                "GitHub Web OAuth",
+                "http://127.0.0.1/github/oauth/callback",
+                "Deny authorization",
+                "at least five minutes",
+                "Click GitHub sign-in repeatedly",
+                "Restart the app",
+                "Run a real Star sync",
+                "reauthorization is requested",
+                "local library remain present",
+                "legacy plaintext columns are empty or NULL",
+                "both values match",
+                "WebView payloads, logs",
+                "Client Secret",
             ][..],
         ),
     ] {
-        for marker in markers {
+        let normalized = source
+            .replace(['*', '`'], "")
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        for (contract_index, contract) in contracts.iter().enumerate() {
             assert!(
-                source.contains(marker),
-                "{name} is missing contract marker {marker}"
+                normalized.contains(contract),
+                "{name} is missing documentation contract {}",
+                contract_index + 1
             );
         }
     }
 
-    for marker in [
-        "**Authorization denial:**",
-        "**Authorization timeout:**",
-        "**Concurrent sign-in click:**",
-        "**Restart persistence:**",
-        "**Real sync:**",
-        "**Missing-token reauthorization preserves library:**",
-        "**Keyring equality:**",
-        "**SQLite legacy columns empty:**",
-        "**No credentials in WebView or logs:**",
-    ] {
-        assert!(
-            manual_validation.contains(marker),
-            "manual validation is missing contract marker {marker}"
-        );
-    }
-
-    assert!(env_example.contains("http://127.0.0.1/github/oauth/callback"));
-    assert!(manual_validation.contains("http://127.0.0.1/github/oauth/callback"));
-    assert!(manual_validation.contains("Client Secret"));
-    assert!(manual_validation.contains("GitHub Web OAuth"));
     assert!(!manual_validation.contains("GitHub Device Flow"));
 }
 

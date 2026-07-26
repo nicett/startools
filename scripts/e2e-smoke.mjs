@@ -152,7 +152,7 @@ for (const key of ["STARTOOLS_GITHUB_CLIENT_ID", "STARTOOLS_GITHUB_CLIENT_SECRET
     return trimmed.startsWith(assignment) || trimmed.startsWith(exportedAssignment);
   });
   if (matches.length !== 1 || matches[0] !== assignment) {
-    failures.push(`.env.example must contain exactly one empty ${key} placeholder.`);
+    failures.push(`.env.example ${key} must appear once as an empty placeholder; value redacted.`);
   }
 }
 
@@ -163,10 +163,7 @@ if (envWildcardIndex < 0 || envExampleExceptionIndex <= envWildcardIndex) {
   failures.push(".gitignore must explicitly allow !.env.example after .env.*.");
 }
 
-const releaseWorkflowLines = readFileSync(
-  join(process.cwd(), ".github/workflows/release.yml"),
-  "utf8",
-).split(/\r?\n/);
+const releaseWorkflowLines = releaseWorkflow.split(/\r?\n/);
 const buildStepStart = releaseWorkflowLines.indexOf("      - name: Build Tauri bundle");
 const buildStepEnd = releaseWorkflowLines.findIndex(
   (line, index) => index > buildStepStart && line.startsWith("      - name:"),
@@ -181,13 +178,23 @@ for (const line of buildStep.slice(buildEnvStart + 1)) {
   if (!line.startsWith("          ")) break;
   buildEnvLines.push(line.trim());
 }
-for (const mapping of [
-  "STARTOOLS_GITHUB_CLIENT_ID: ${{ secrets.STARTOOLS_GITHUB_CLIENT_ID }}",
-  "STARTOOLS_GITHUB_CLIENT_SECRET: ${{ secrets.STARTOOLS_GITHUB_CLIENT_SECRET }}",
+for (const [key, mapping] of [
+  [
+    "STARTOOLS_GITHUB_CLIENT_ID",
+    "STARTOOLS_GITHUB_CLIENT_ID: ${{ secrets.STARTOOLS_GITHUB_CLIENT_ID }}",
+  ],
+  [
+    "STARTOOLS_GITHUB_CLIENT_SECRET",
+    "STARTOOLS_GITHUB_CLIENT_SECRET: ${{ secrets.STARTOOLS_GITHUB_CLIENT_SECRET }}",
+  ],
 ]) {
+  const repositorySecretReferenceCount = releaseWorkflow.split(`secrets.${key}`).length - 1;
   const mappingCount = buildEnvLines.filter((line) => line === mapping).length;
+  if (repositorySecretReferenceCount !== 1) {
+    failures.push(`Release workflow must reference the ${key} repository Secret exactly once.`);
+  }
   if (buildStepStart < 0 || buildEnvStart < 0 || mappingCount !== 1) {
-    failures.push(`Build Tauri bundle env must contain exactly one ${mapping} mapping.`);
+    failures.push(`Build Tauri bundle must map the ${key} repository Secret exactly once.`);
   }
 }
 
@@ -337,78 +344,86 @@ const manualValidationDoc = readFileSync(
   join(process.cwd(), "docs/release/manual-validation.md"),
   "utf8",
 );
-for (const phrase of [
-  "GitHub Web OAuth",
-  "http://127.0.0.1/github/oauth/callback",
-  "Client Secret",
-  "**Authorization denial:**",
-  "**Authorization timeout:**",
-  "**Concurrent sign-in click:**",
-  "**Restart persistence:**",
-  "**Real sync:**",
-  "**Missing-token reauthorization preserves library:**",
-  "**Keyring equality:**",
-  "**SQLite legacy columns empty:**",
-  "**No credentials in WebView or logs:**",
-  "Credential Boundaries",
-  "Ollama Without API Key",
-  "Release Installers",
-]) {
-  if (!manualValidationDoc.includes(phrase)) {
-    failures.push(`Manual validation documentation must mention ${phrase}.`);
-  }
-}
+const normalizeDocumentation = (source) => source.replace(/[*`]/g, "").replace(/\s+/g, " ").trim();
 
 const oauthSetupDocs = [
   [
     "README.md",
     readFileSync(join(process.cwd(), "README.md"), "utf8"),
     [
-      "**Process environment precedence:**",
-      "**Release credential pair:**",
-      "**Separate OAuth Apps:**",
-      "**Exposed Secret revocation:**",
+      "Copy-Item .env.example .env",
+      "STARTOOLS_GITHUB_CLIENT_ID",
+      "STARTOOLS_GITHUB_CLIENT_SECRET",
+      "http://127.0.0.1/github/oauth/callback",
+      "Process environment variables override",
+      "release build must receive both OAuth variables",
+      "must each use their own OAuth App",
+      "Revoke and replace any Client Secret",
     ],
   ],
   [
     "README.zh-CN.md",
     readFileSync(join(process.cwd(), "README.zh-CN.md"), "utf8"),
-    ["**进程环境变量优先级：**", "**发布双变量要求：**", "**独立 OAuth App：**", "**泄露 Secret 撤销：**"],
+    [
+      "Copy-Item .env.example .env",
+      "STARTOOLS_GITHUB_CLIENT_ID",
+      "STARTOOLS_GITHUB_CLIENT_SECRET",
+      "http://127.0.0.1/github/oauth/callback",
+      "进程环境变量会覆盖",
+      "release 构建都必须",
+      "同时提供两个 OAuth 变量",
+      "必须各自使用自己的 OAuth App",
+      "都必须撤销并替换",
+    ],
   ],
   [
     "CONTRIBUTING.md",
     readFileSync(join(process.cwd(), "CONTRIBUTING.md"), "utf8"),
     [
-      "**Process environment precedence:**",
-      "**Release credential pair:**",
-      "**Separate OAuth Apps:**",
-      "**Exposed Secret revocation:**",
+      "Copy-Item .env.example .env",
+      "STARTOOLS_GITHUB_CLIENT_ID",
+      "STARTOOLS_GITHUB_CLIENT_SECRET",
+      "http://127.0.0.1/github/oauth/callback",
+      "Process environment variables override",
+      "release build must receive both OAuth variables",
+      "Official releases use the official project's OAuth App",
+      "fork maintainers must create and configure their own OAuth App",
+      "Revoke and replace any Client Secret",
+    ],
+  ],
+  [
+    "docs/release/manual-validation.md",
+    manualValidationDoc,
+    [
+      "GitHub Web OAuth",
+      "http://127.0.0.1/github/oauth/callback",
+      "Deny authorization",
+      "at least five minutes",
+      "Click GitHub sign-in repeatedly",
+      "Restart the app",
+      "Run a real Star sync",
+      "reauthorization is requested",
+      "local library remain present",
+      "legacy plaintext columns are empty or NULL",
+      "both values match",
+      "WebView payloads, logs",
+      "Client Secret",
+      "Credential Boundaries",
+      "Ollama Without API Key",
+      "Release Installers",
     ],
   ],
 ];
 for (const [path, source, contractMarkers] of oauthSetupDocs) {
-  for (const phrase of [
-    "Copy-Item .env.example .env",
-    "STARTOOLS_GITHUB_CLIENT_ID",
-    "STARTOOLS_GITHUB_CLIENT_SECRET",
-    "http://127.0.0.1/github/oauth/callback",
-    "Client Secret",
-  ]) {
-    if (!source.includes(phrase)) {
-      failures.push(`${path} must mention ${phrase}.`);
-    }
-  }
-  for (const marker of contractMarkers) {
-    if (!source.includes(marker)) {
-      failures.push(`${path} must contain contract marker ${marker}.`);
+  const normalized = normalizeDocumentation(source);
+  for (const [contractIndex, contract] of contractMarkers.entries()) {
+    if (!normalized.includes(contract)) {
+      failures.push(`${path} is missing documentation contract ${contractIndex + 1}.`);
     }
   }
 }
 
-for (const [path, source] of [
-  ...oauthSetupDocs,
-  ["docs/release/manual-validation.md", manualValidationDoc],
-]) {
+for (const [path, source] of oauthSetupDocs) {
   if (source.includes("GitHub Device Flow")) {
     failures.push(`${path} must not document GitHub Device Flow.`);
   }
