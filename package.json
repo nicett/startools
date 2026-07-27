@@ -14,6 +14,8 @@
     "frontend:build": "npm --prefix frontend run build",
     "frontend:test": "npm --prefix frontend run test",
     "smoke": "node scripts/e2e-smoke.mjs",
+    "privacy:audit": "node scripts/privacy-audit.mjs",
+    "privacy:test": "node --test scripts/privacy-audit.test.mjs",
     "tauri:check": "cargo check --manifest-path src-tauri/Cargo.toml",
     "tauri:test": "cargo test --manifest-path src-tauri/Cargo.toml",
     "test": "npm run frontend:test && npm run tauri:test"
