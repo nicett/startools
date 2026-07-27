@@ -48,7 +48,7 @@ pub async fn get_job_center_payload_for_state(
         .filter(|item| item.status == "succeeded")
         .count() as i64;
     let workers = job_worker_summaries_from_items(&items);
-    failed_items.sort_by(|left, right| right.updated_at_ts.cmp(&left.updated_at_ts));
+    failed_items.sort_by_key(|item| std::cmp::Reverse(item.updated_at_ts));
     failed_items.truncate(100);
     items.truncate(100);
 

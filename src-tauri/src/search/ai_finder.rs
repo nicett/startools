@@ -376,10 +376,7 @@ fn merge_candidates(
     let mut merged = Vec::with_capacity(primary_candidates.len() + enhancement_candidates.len());
     let mut index_by_id = HashMap::new();
 
-    for candidate in primary_candidates
-        .into_iter()
-        .chain(enhancement_candidates.into_iter())
-    {
+    for candidate in primary_candidates.into_iter().chain(enhancement_candidates) {
         if let Some(existing_index) = index_by_id.get(&candidate.id).copied() {
             let existing = &mut merged[existing_index];
             merge_candidate(existing, candidate);
