@@ -65,7 +65,6 @@ const failures = [];
 const releaseWorkflow = readFileSync(join(process.cwd(), ".github/workflows/release.yml"), "utf8");
 const ciWorkflow = readFileSync(join(process.cwd(), ".github/workflows/ci.yml"), "utf8");
 for (const phrase of [
-  "gitleaks/gitleaks-action",
   "EmbarkStudios/cargo-deny-action",
   "npm run smoke",
   "cargo fmt --manifest-path src-tauri/Cargo.toml --check",
@@ -73,6 +72,15 @@ for (const phrase of [
   if (!ciWorkflow.includes(phrase)) {
     failures.push(`CI workflow must include ${phrase}.`);
   }
+}
+const gitleaksActionUses = ciWorkflow.match(
+  /^\s*uses:\s*gitleaks\/gitleaks-action@\S+\s*$/gm,
+) ?? [];
+if (
+  gitleaksActionUses.length !== 1 ||
+  gitleaksActionUses[0].trim() !== "uses: gitleaks/gitleaks-action@v3"
+) {
+  failures.push("CI workflow must use gitleaks/gitleaks-action@v3 exactly once.");
 }
 for (const phrase of ["windows-latest", "macos-latest", "ubuntu-latest", "npm run smoke"]) {
   if (!releaseWorkflow.includes(phrase)) {
