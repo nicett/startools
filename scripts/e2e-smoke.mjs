@@ -55,6 +55,20 @@ function readJson(path) {
   return JSON.parse(readFileSync(join(process.cwd(), path), "utf8"));
 }
 
+function workflowJobBlock(source, jobName) {
+  const lines = source.split(/\r?\n/);
+  const start = lines.findIndex((line) => line === `  ${jobName}:`);
+  if (start === -1) {
+    return "";
+  }
+
+  const nextJob = lines.findIndex(
+    (line, index) => index > start && /^  [a-zA-Z0-9_-]+:$/.test(line),
+  );
+  const end = nextJob === -1 ? lines.length : nextJob;
+  return lines.slice(start, end).join("\n");
+}
+
 const rootPackage = readJson("package.json");
 const frontendPackage = readJson("frontend/package.json");
 const tauriConfig = readJson("src-tauri/tauri.conf.json");
@@ -87,6 +101,26 @@ if (!/^  secret_scan:\r?\n    name: Secret scan\r?\n    runs-on: ubuntu-latest$/
 }
 if (!/^    permissions:\r?\n      contents: read\r?\n      pull-requests: read$/m.test(ciWorkflow)) {
   failures.push("CI secret scan must use read-only repository and pull request permissions.");
+}
+if (
+  !/^  dependency_policy:\r?\n    name: Rust dependency policy\r?\n    runs-on: ubuntu-latest\r?\n    permissions:\r?\n      contents: read$/m.test(
+    ciWorkflow,
+  )
+) {
+  failures.push("CI workflow must run Cargo Deny in a dedicated read-only Ubuntu job.");
+}
+const dependencyPolicyJob = workflowJobBlock(ciWorkflow, "dependency_policy");
+for (const phrase of [
+  "uses: EmbarkStudios/cargo-deny-action@v2",
+  "command: check licenses sources",
+  "manifest-path: src-tauri/Cargo.toml",
+]) {
+  if (!dependencyPolicyJob.includes(phrase)) {
+    failures.push(`CI dependency policy job must include ${phrase}.`);
+  }
+}
+if (workflowJobBlock(ciWorkflow, "verify").includes("EmbarkStudios/cargo-deny-action")) {
+  failures.push("CI Windows verify job must not run the Cargo Deny container action.");
 }
 for (const setting of [
   'GITLEAKS_ENABLE_COMMENTS: "false"',

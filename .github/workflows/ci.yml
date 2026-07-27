@@ -31,6 +31,22 @@ jobs:
           GITLEAKS_ENABLE_UPLOAD_ARTIFACT: "false"
           GITLEAKS_VERSION: "8.30.1"
 
+  dependency_policy:
+    name: Rust dependency policy
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Check Rust dependency licenses and sources
+        uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          command: check licenses sources
+          manifest-path: src-tauri/Cargo.toml
+
   verify:
     name: Verify
     runs-on: windows-latest
@@ -56,12 +72,6 @@ jobs:
 
       - name: Setup Rust
         uses: dtolnay/rust-toolchain@stable
-
-      - name: Check Rust dependency licenses and sources
-        uses: EmbarkStudios/cargo-deny-action@v2
-        with:
-          command: check licenses sources
-          manifest-path: src-tauri/Cargo.toml
 
       - name: Cache Rust dependencies
         uses: Swatinem/rust-cache@v2
