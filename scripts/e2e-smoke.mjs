@@ -82,6 +82,28 @@ if (
 ) {
   failures.push("CI workflow must use gitleaks/gitleaks-action@v3 exactly once.");
 }
+if (!/^  secret_scan:\r?\n    name: Secret scan\r?\n    runs-on: ubuntu-latest$/m.test(ciWorkflow)) {
+  failures.push("CI workflow must run the secret scan in a dedicated Ubuntu job.");
+}
+if (!/^    permissions:\r?\n      contents: read\r?\n      pull-requests: read$/m.test(ciWorkflow)) {
+  failures.push("CI secret scan must use read-only repository and pull request permissions.");
+}
+for (const setting of [
+  'GITLEAKS_ENABLE_COMMENTS: "false"',
+  'GITLEAKS_ENABLE_SUMMARY: "false"',
+  'GITLEAKS_ENABLE_UPLOAD_ARTIFACT: "false"',
+]) {
+  if (!ciWorkflow.includes(setting)) {
+    failures.push(`CI secret scan must include ${setting}.`);
+  }
+}
+const gitleaksVersionLines = ciWorkflow.match(/^\s*GITLEAKS_VERSION:\s*\S+\s*$/gm) ?? [];
+if (
+  gitleaksVersionLines.length !== 1 ||
+  gitleaksVersionLines[0].trim() !== 'GITLEAKS_VERSION: "8.30.1"'
+) {
+  failures.push('CI workflow must pin GITLEAKS_VERSION to "8.30.1" exactly once.');
+}
 for (const phrase of ["windows-latest", "macos-latest", "ubuntu-latest", "npm run smoke"]) {
   if (!releaseWorkflow.includes(phrase)) {
     failures.push(`Release workflow must mention ${phrase}.`);
