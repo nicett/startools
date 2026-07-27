@@ -23,6 +23,8 @@
 
 **Files:**
 - Create locally only: `.git/privacy-prewrite.bundle`
+- Create locally only: `.git/privacy-local-backup/`
+- Create locally only: `refs/privacy-backup/*`
 - Inspect: `.gitignore`
 - Inspect: all refs and working-tree status
 
@@ -50,7 +52,46 @@ git rev-list --objects --all | Select-String -Pattern ' \.env$'
 
 Expected: `.gitignore` ignores `.env`; both history commands produce no commit or object.
 
-- [ ] **Step 3: Create the local recovery bundle**
+- [ ] **Step 3: Protect stash, detached-worktree, and untracked state**
+
+Run:
+
+```powershell
+if (@(git for-each-ref --format='%(refname)' refs/privacy-backup).Count -ne 0) {
+  throw 'Privacy backup refs already exist.'
+}
+$stashEntries = @(git stash list --format='%gd')
+if ($stashEntries.Count -ne 3) { throw 'Unexpected stash count.' }
+for ($index = 0; $index -lt $stashEntries.Count; $index++) {
+  $oid = git rev-parse "stash@{$index}"
+  git update-ref "refs/privacy-backup/stash-$index" $oid
+}
+$detached = (Resolve-Path '.worktrees/review-temp-fastembed-parent').Path
+$detachedHead = git -C $detached rev-parse HEAD
+git update-ref refs/privacy-backup/detached-head $detachedHead
+$dirtySnapshot = git -C $detached stash create 'privacy rewrite safety snapshot'
+if (-not $dirtySnapshot) { throw 'Dirty detached snapshot was not created.' }
+git update-ref refs/privacy-backup/detached-dirty $dirtySnapshot
+
+$backupRoot = Join-Path (Resolve-Path .git) 'privacy-local-backup'
+$untrackedRoot = Join-Path $backupRoot 'untracked'
+New-Item -ItemType Directory -Path $untrackedRoot -Force | Out-Null
+$untracked = @(git ls-files --others --exclude-standard)
+if ($untracked.Count -ne 4) { throw 'Unexpected untracked-file count.' }
+foreach ($relative in $untracked) {
+  $destination = Join-Path $untrackedRoot $relative
+  New-Item -ItemType Directory -Path (Split-Path $destination -Parent) -Force |
+    Out-Null
+  Copy-Item -LiteralPath $relative -Destination $destination
+  $sourceHash = (Get-FileHash -LiteralPath $relative -Algorithm SHA256).Hash
+  $backupHash = (Get-FileHash -LiteralPath $destination -Algorithm SHA256).Hash
+  if ($sourceHash -ne $backupHash) { throw "Backup hash mismatch for $relative" }
+}
+```
+
+Expected: every stash entry, the detached HEAD, and the detached dirty state has a dedicated backup ref. All four untracked files have hash-identical copies under `.git/privacy-local-backup/`.
+
+- [ ] **Step 4: Create the local recovery bundle**
 
 Run:
 
@@ -60,9 +101,9 @@ git bundle create $bundle --all
 git bundle verify $bundle
 ```
 
-Expected: bundle verification reports every local branch and stash prerequisite as complete. The bundle is under `.git` and cannot be staged.
+Expected: bundle verification reports every local branch, stash backup, detached backup, and dirty snapshot as complete. The bundle is under `.git` and cannot be staged.
 
-- [ ] **Step 4: Record pre-rewrite invariants without printing private values**
+- [ ] **Step 5: Record pre-rewrite invariants without printing private values**
 
 Run:
 
@@ -70,30 +111,33 @@ Run:
 $branchCount = @(git for-each-ref --format='%(refname)' refs/heads).Count
 $stashCount = @(git stash list).Count
 $masterCount = git rev-list --count master
-"branches=$branchCount stashes=$stashCount master_commits=$masterCount"
+$backupRefCount = @(git for-each-ref --format='%(refname)' refs/privacy-backup).Count
+"branches=$branchCount stashes=$stashCount backup_refs=$backupRefCount master_commits=$masterCount"
 ```
 
-Expected: three branches, three stash entries, and the current `master` commit count. Save the counts in the task log, not in a tracked file.
+Expected: three branches, three stash entries, five backup refs, and the current `master` commit count. Save the counts in the task log, not in a tracked file.
 
 ### Task 2: Rewrite Publishable Git History
 
 **Files:**
 - Create locally only: `.git/privacy-mailmap`
 - Create locally only: `.git/privacy-replacements.txt`
+- Create temporarily: `.worktrees/privacy-rewrite-staging.git`
 - Rewrite: `refs/heads/master`
 - Rewrite: all other refs under `refs/heads/`
 - Preserve locally: `refs/stash`
+- Preserve unchanged: dirty detached linked worktrees
 
 - [ ] **Step 1: Install and identify `git-filter-repo`**
 
 Run:
 
 ```powershell
-py -m pip install --user git-filter-repo
+py -m pip install --user git-filter-repo==2.47.0
 py -m git_filter_repo --version
 ```
 
-Expected: installation succeeds and the second command prints a version identifier.
+Expected: installation succeeds and the installed package version is exactly `2.47.0`.
 
 - [ ] **Step 2: Generate a local-only mailmap from historical commit emails**
 
@@ -138,7 +182,7 @@ $rules = @(
   "regex:(?i)\\b$userPattern\\b==>developer"
   "regex:$digitPattern==>1000001"
 )
-$rules += $emails | ForEach-Object { "literal:$_`==>$noreply" }
+$rules += $emails | ForEach-Object { "literal:$($_)==>$noreply" }
 $replacementFile = Join-Path (Resolve-Path .git) 'privacy-replacements.txt'
 [IO.File]::WriteAllLines(
   $replacementFile,
@@ -150,22 +194,80 @@ $replacementFile = Join-Path (Resolve-Path .git) 'privacy-replacements.txt'
 
 Expected: rules cover the workstation username, compact or underscored numeric fixture, and every historical email. The command prints only the rule count.
 
-- [ ] **Step 4: Rewrite every local branch ref**
+- [ ] **Step 4: Rewrite every branch in an isolated bare mirror**
 
 Run:
 
 ```powershell
-$refs = @(git for-each-ref --format='%(refname)' refs/heads)
-if ($refs.Count -ne 3) { throw "Unexpected branch count: $($refs.Count)" }
+$staging = Join-Path (Resolve-Path .worktrees) 'privacy-rewrite-staging.git'
+if (Test-Path -LiteralPath $staging) {
+  throw 'Privacy rewrite staging repository already exists.'
+}
+git clone --mirror .git/privacy-prewrite.bundle $staging
+$refs = @(git -C $staging for-each-ref --format='%(refname)' refs/heads)
+if ($refs.Count -ne 3) { throw "Unexpected staged branch count: $($refs.Count)" }
+$repoRoot = (Resolve-Path '.').Path
+Push-Location $staging
+py -m git_filter_repo --force --dry-run `
+  --refs $refs `
+  --mailmap (Join-Path $repoRoot '.git/privacy-mailmap') `
+  --replace-text (Join-Path $repoRoot '.git/privacy-replacements.txt')
+$refMap = Join-Path $staging 'filter-repo/ref-map'
+if (-not (Test-Path -LiteralPath $refMap)) { throw 'Dry-run ref map is missing.' }
+$mappedHeads = @(Get-Content -LiteralPath $refMap | Select-String ' refs/heads/')
+if ($mappedHeads.Count -ne 3) { throw 'Dry-run did not map exactly three heads.' }
 py -m git_filter_repo --force `
   --refs $refs `
-  --mailmap .git/privacy-mailmap `
-  --replace-text .git/privacy-replacements.txt
+  --mailmap (Join-Path $repoRoot '.git/privacy-mailmap') `
+  --replace-text (Join-Path $repoRoot '.git/privacy-replacements.txt')
+Pop-Location
 ```
 
-Expected: all three branch refs are rewritten. `refs/stash` remains local and is not selected for publication.
+Expected: all three branch refs are rewritten inside the isolated mirror. The main repository, its linked worktrees, `refs/stash`, and the dirty detached worktree have not changed yet.
 
-- [ ] **Step 5: Set future repository-local commit identity**
+- [ ] **Step 5: Import and activate the rewritten branch heads**
+
+Run:
+
+```powershell
+$staging = Join-Path (Resolve-Path .worktrees) 'privacy-rewrite-staging.git'
+$branchMap = [ordered]@{
+  'master' = (Resolve-Path '.').Path
+  'feature/embedding-index-jobs' = (Resolve-Path '.worktrees/embedding-index-jobs').Path
+  'job-runtime-migration' = (Resolve-Path '.worktrees/job-runtime-migration').Path
+}
+$oldOids = @{}
+foreach ($entry in $branchMap.GetEnumerator()) {
+  $oldOids[$entry.Key] = git rev-parse "refs/heads/$($entry.Key)"
+}
+foreach ($entry in $branchMap.GetEnumerator()) {
+  $safeName = $entry.Key -replace '/', '-'
+  git -c maintenance.auto=false fetch `
+    --no-tags `
+    --no-write-fetch-head `
+    --no-recurse-submodules `
+    --no-auto-maintenance `
+    $staging `
+    "+refs/heads/$($entry.Key):refs/privacy-stage/heads/$safeName"
+  if ($LASTEXITCODE -ne 0) { throw "Failed to import $($entry.Key)." }
+}
+foreach ($entry in $branchMap.GetEnumerator()) {
+  $safeName = $entry.Key -replace '/', '-'
+  $status = @(git -C $entry.Value status --short --untracked-files=no)
+  if ($status.Count -ne 0) { throw "Worktree $($entry.Key) has tracked changes." }
+  $currentBranch = git -C $entry.Value branch --show-current
+  $currentOid = git -C $entry.Value rev-parse HEAD
+  if ($currentBranch -ne $entry.Key -or $currentOid -ne $oldOids[$entry.Key]) {
+    throw "Worktree $($entry.Key) moved after preflight."
+  }
+  git -C $entry.Value reset --keep "refs/privacy-stage/heads/$safeName"
+  if ($LASTEXITCODE -ne 0) { throw "Failed to activate $($entry.Key)." }
+}
+```
+
+Expected: `master` and both clean linked branch worktrees point to their rewritten commits. The detached dirty worktree remains on its original detached commit with its modification intact.
+
+- [ ] **Step 6: Set future repository-local commit identity**
 
 Run:
 
@@ -177,7 +279,7 @@ git config --local push.default simple
 
 Expected: local email ends in `@users.noreply.github.com` and `push.default` is `simple`.
 
-- [ ] **Step 6: Verify rewritten refs and remove temporary rule files**
+- [ ] **Step 7: Verify rewritten refs and remove temporary rewrite data**
 
 Run:
 
@@ -188,6 +290,12 @@ $badEmails = @(git log --branches --format='%ae%n%ce' | Where-Object {
 if ($badEmails.Count -ne 0) { throw 'Non-no-reply commit metadata remains.' }
 $branchCount = @(git for-each-ref --format='%(refname)' refs/heads).Count
 if ($branchCount -ne 3) { throw 'A local branch was lost during rewrite.' }
+$dirtyDetached = (Resolve-Path '.worktrees/review-temp-fastembed-parent').Path
+if (@(git -C $dirtyDetached status --short).Count -eq 0) {
+  throw 'Expected the detached worktree modification to remain untouched.'
+}
+git for-each-ref --format='%(refname)' refs/privacy-stage |
+  ForEach-Object { git update-ref -d $_ }
 $gitDir = Resolve-Path .git
 $mailmap = Join-Path $gitDir 'privacy-mailmap'
 $replacements = Join-Path $gitDir 'privacy-replacements.txt'
@@ -195,17 +303,37 @@ Remove-Item -LiteralPath $mailmap, $replacements
 git status --short --branch
 ```
 
-Expected: no disallowed branch commit email remains; all branches exist; only known untracked files remain. The recovery bundle stays in `.git`.
+Expected: all branch history uses no-reply metadata; temporary replacement inputs and imported refs are removed. Keep the isolated mirror and recovery data until the remote push has been verified.
 
 ### Task 3: Add A Privacy Regression Scanner
 
 **Files:**
+- Create temporarily: `.worktrees/public-privacy-cleanup`
 - Create: `scripts/privacy-audit.mjs`
 - Create: `scripts/privacy-audit.test.mjs`
 - Modify: `package.json`
 - Modify: `.github/workflows/ci.yml`
 
-- [ ] **Step 1: Write failing scanner unit tests**
+- [ ] **Step 1: Create and verify the isolated implementation worktree**
+
+Run from the main repository:
+
+```powershell
+git check-ignore -q .worktrees
+if ($LASTEXITCODE -ne 0) { throw '.worktrees must be ignored.' }
+$implementation = '.worktrees/public-privacy-cleanup'
+if (Test-Path -LiteralPath $implementation) {
+  throw 'Implementation worktree already exists.'
+}
+git worktree add $implementation -b codex/public-privacy-cleanup master
+npm --prefix "$implementation/frontend" ci
+npm --prefix $implementation run smoke
+npm --prefix $implementation run frontend:test
+```
+
+Expected: the worktree is created on `codex/public-privacy-cleanup`; dependencies install; smoke and frontend baseline tests pass.
+
+- [ ] **Step 2: Write failing scanner unit tests**
 
 Create `scripts/privacy-audit.test.mjs` with Node's built-in test runner. Test these exact contracts:
 
@@ -253,7 +381,7 @@ test("history mode accepts only GitHub no-reply metadata", () => {
 });
 ```
 
-- [ ] **Step 2: Run the tests and verify they fail**
+- [ ] **Step 3: Run the tests and verify they fail**
 
 Run:
 
@@ -263,7 +391,7 @@ node --test scripts/privacy-audit.test.mjs
 
 Expected: FAIL because `scripts/privacy-audit.mjs` does not exist.
 
-- [ ] **Step 3: Implement the scanner**
+- [ ] **Step 4: Implement the scanner**
 
 Create `scripts/privacy-audit.mjs` with these interfaces and behavior:
 
@@ -351,7 +479,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
 }
 ```
 
-- [ ] **Step 4: Run scanner tests and confirm they pass**
+- [ ] **Step 5: Run scanner tests and confirm they pass**
 
 Run:
 
@@ -361,7 +489,7 @@ node --test scripts/privacy-audit.test.mjs
 
 Expected: four tests pass.
 
-- [ ] **Step 5: Wire scripts into npm and CI**
+- [ ] **Step 6: Wire scripts into npm and CI**
 
 Add to the root `package.json` scripts:
 
@@ -377,7 +505,7 @@ Add this step after checkout and before Gitleaks in `.github/workflows/ci.yml`:
         run: npm run privacy:audit
 ```
 
-- [ ] **Step 6: Run both tracked-tree and history audits**
+- [ ] **Step 7: Run both tracked-tree and history audits**
 
 Run:
 
@@ -389,7 +517,7 @@ node scripts/privacy-audit.mjs --history
 
 Expected: all commands pass without printing private values.
 
-- [ ] **Step 7: Commit the regression guard**
+- [ ] **Step 8: Commit the regression guard**
 
 Run:
 
@@ -400,6 +528,18 @@ git commit -m "chore: guard public repository privacy"
 ```
 
 Expected: exactly four files are committed with the repository-local no-reply identity.
+
+- [ ] **Step 9: Fast-forward master and remove the implementation worktree**
+
+After specification and code-quality reviews approve the implementation, run from the main repository:
+
+```powershell
+git merge --ff-only codex/public-privacy-cleanup
+git worktree remove .worktrees/public-privacy-cleanup
+git branch -d codex/public-privacy-cleanup
+```
+
+Expected: `master` contains the privacy guard commit; the temporary worktree and feature branch are removed; the three pre-existing branch refs remain.
 
 ### Task 4: Verify Current Tree And Rewritten History
 
@@ -520,7 +660,10 @@ Expected: no tracked changes, no tags, current commit uses the no-reply identity
 Run:
 
 ```powershell
-git ls-remote --heads --tags https://github.com/nicett/startools.git
+$remoteRefs = @(git ls-remote --heads --tags https://github.com/nicett/startools.git)
+if ($remoteRefs.Count -ne 0) {
+  throw 'Remote repository is not empty; stop before configuring origin.'
+}
 ```
 
 Expected: no conflicting `master` history. If the repository contains any unexpected branch or tag, stop before adding the remote.
@@ -542,7 +685,7 @@ Expected: URL is exact and push mode is `simple`.
 Run:
 
 ```powershell
-git push --dry-run origin master:master
+git push --dry-run --no-follow-tags origin refs/heads/master:refs/heads/master
 ```
 
 Expected: only `master -> master` is listed. No branch, tag, stash, or release ref appears.
@@ -552,7 +695,7 @@ Expected: only `master -> master` is listed. No branch, tag, stash, or release r
 Run:
 
 ```powershell
-git push --set-upstream origin master:master
+git push --set-upstream --no-follow-tags origin refs/heads/master:refs/heads/master
 ```
 
 Expected: the rewritten `master` is published successfully.
@@ -568,5 +711,27 @@ git status --short --branch
 ```
 
 Expected: remote has `refs/heads/master`, no tag is present, local `master` tracks `origin/master`, and the four local untracked files remain unpushed.
+
+- [ ] **Step 6: Remove temporary rewrite refs and mirror after remote verification**
+
+Run:
+
+```powershell
+git bundle verify .git/privacy-prewrite.bundle
+git for-each-ref --format='%(refname)' refs/privacy-backup |
+  ForEach-Object { git update-ref -d $_ }
+$worktreeRoot = (Resolve-Path .worktrees).Path
+$staging = Join-Path $worktreeRoot 'privacy-rewrite-staging.git'
+$resolvedStaging = (Resolve-Path $staging).Path
+if (-not $resolvedStaging.StartsWith(
+  $worktreeRoot + [IO.Path]::DirectorySeparatorChar,
+  [StringComparison]::OrdinalIgnoreCase
+)) {
+  throw 'Refusing to remove staging repository outside .worktrees.'
+}
+Remove-Item -LiteralPath $resolvedStaging -Recurse -Force
+```
+
+Expected: the temporary mirror and backup refs are removed only after successful publication. The verified recovery bundle and hash-identical untracked-file backup remain local under `.git` until the user confirms they can be deleted.
 
 No `git tag`, GitHub Release, version bump, release workflow dispatch, `git push --all`, `git push --tags`, or `git push --mirror` command is permitted in this plan.
