@@ -22,7 +22,7 @@ base64 = "0.22"
 arrow-array = "=56.2.0"
 arrow-schema = "=56.2.0"
 chrono = { version = "0.4", features = ["serde"] }
-fastembed = { version = "=5.13.3", default-features = false, features = ["ort-download-binaries-rustls-tls", "hf-hub-rustls-tls"] }
+fastembed = { version = "=5.17.3", default-features = false, features = ["ort-download-binaries-rustls-tls", "hf-hub-rustls-tls"] }
 futures = "0.3"
 keyring = { version = "3", features = ["apple-native", "crypto-rust", "linux-native-sync-persistent", "windows-native"] }
 lancedb = { version = "=0.23.1", default-features = false }
